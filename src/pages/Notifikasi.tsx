@@ -255,7 +255,7 @@ export default function Notifikasi() {
   const handleMarkAllRead = async () => {
     if (!orders.length) return;
     const ok = await confirm({
-      icon: '✓',
+      icon: 'check',
       title: 'Tandai Semua Dibaca?',
       message: `${orders.length} notifikasi akan ditandai sebagai sudah dibaca.`,
       okText: 'Ya, Tandai',

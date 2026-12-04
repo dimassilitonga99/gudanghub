@@ -85,7 +85,7 @@ export default function Profil() {
 
   const handleLogout = async () => {
     const ok = await confirm({
-      icon: '🚪',
+      icon: 'sign-out-alt',
       title: 'Keluar dari GudangHub?',
       message: 'Anda akan diarahkan ke halaman login.',
       okText: 'Ya, Keluar',

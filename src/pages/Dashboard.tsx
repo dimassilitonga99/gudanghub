@@ -680,7 +680,7 @@ function EditModal({
   const editQuantity = async (idx: number) => {
     const it = items[idx];
     const res = await prompt({
-      icon: '✏️',
+      icon: 'edit',
       title: 'Ubah Quantity',
       message: `${displayKode(it.kode)} — ${it.nama}\nQty asli: ${it.originalQty}\nQty saat ini: ${it.qty}`,
       placeholder: 'Keterangan perubahan (opsional)...',
@@ -706,7 +706,7 @@ function EditModal({
       return;
     }
     const res = await prompt({
-      icon: '🚫',
+      icon: 'ban',
       title: 'Tolak Item',
       message: `${displayKode(it.kode)} — ${it.nama}\nQty: ${it.qty}\nIsi alasan wajib:`,
       placeholder: 'Contoh: Stok tidak cukup...',
@@ -726,7 +726,7 @@ function EditModal({
       return;
     }
     const res = await prompt({
-      icon: '🗑️',
+      icon: 'trash',
       title: 'Hapus Item',
       message: `${displayKode(it.kode)} — ${it.nama}\nQty: ${it.qty}\nIsi alasan wajib:`,
       placeholder: 'Contoh: Barang tidak tersedia...',
@@ -840,14 +840,14 @@ function EditModal({
     const ok = await confirm(
       sendEmail
         ? {
-            icon: '📧',
+            icon: 'envelope',
             title: 'Approve & Kirim Email?',
             message: `Order ${order.ORDER_ID}\nStatus: ${statusNow}\nEmail dikirim ke cabang.\n\n${approved} disetujui (${edited} diedit)\n${rejected} ditolak\n${deleted} dihapus\nTotal: ${formatRupiah(total)}`,
             okText: 'Approve & Kirim',
             okVariant: 'secondary',
           }
         : {
-            icon: '💾',
+            icon: 'disk',
             title: 'Simpan Perubahan?',
             message: `Order ${order.ORDER_ID}\nStatus TETAP.\n\n${approved} disetujui (${edited} diedit)\n${rejected} ditolak\n${deleted} dihapus\nTotal: ${formatRupiah(total)}`,
             okText: 'Ya, Simpan',
@@ -1625,7 +1625,7 @@ export default function Dashboard() {
   const quickApprove = async (order: Order) => {
     const cabang = cabangById(cabangMap, order.ID_CABANG);
     const ok = await confirm({
-      icon: '✅',
+      icon: 'check-circle',
       title: 'Setujui Pesanan?',
       message: `Order ${order.ORDER_ID}\nCabang: ${cabang ? `${cabang.nama} (${cabang.pic})` : order.ID_CABANG}\n\nSemua item akan disetujui. Email akan dikirim ke cabang.`,
       okText: 'Ya, Setujui',
@@ -1637,7 +1637,7 @@ export default function Dashboard() {
   const quickReject = async (order: Order) => {
     const cabang = cabangById(cabangMap, order.ID_CABANG);
     const alasan = await prompt({
-      icon: '❌',
+      icon: 'circle-xmark',
       title: 'Tolak Seluruh Pesanan',
       message: `Order ${order.ORDER_ID}\nCabang: ${cabang ? `${cabang.nama} (${cabang.pic})` : order.ID_CABANG}\n\nIsi alasan penolakan:`,
       placeholder: 'Contoh: Stok habis...',
@@ -1886,7 +1886,7 @@ export default function Dashboard() {
             <Card>
               <CardContent className="p-4">
                 <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold">
-                  <span className="text-brand">◔</span> Status Order
+                  <Icon name="chart-pie" size={14} className="text-brand" /> Status Order
                 </h2>
                 <DonutChart
                   segments={[

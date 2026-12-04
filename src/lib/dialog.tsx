@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { Icon } from '@/components/ui/icon';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -13,6 +14,7 @@ import {
 } from '@/components/ui/dialog';
 
 export interface ConfirmOptions {
+  /** Nama ikon uicons (mis. `trash`, `triangle-warning`). Bukan emoji. */
   icon?: string;
   title?: string;
   message?: string;
@@ -93,7 +95,9 @@ function ConfirmBody({
   return (
     <>
       <DialogHeader>
-        <div className="text-center text-4xl">{options.icon || '⚠️'}</div>
+        <div className="flex justify-center text-4xl text-muted-foreground">
+          <Icon name={options.icon || 'triangle-warning'} size={36} />
+        </div>
         <DialogTitle className="text-center text-base">{options.title || 'Konfirmasi'}</DialogTitle>
         <DialogDescription className="whitespace-pre-line text-left">
           {options.message || 'Apakah Anda yakin?'}
@@ -139,7 +143,9 @@ function PromptBody({
   return (
     <>
       <DialogHeader>
-        <div className="text-center text-4xl">{options.icon || '📝'}</div>
+        <div className="flex justify-center text-4xl text-muted-foreground">
+          <Icon name={options.icon || 'pencil'} size={36} />
+        </div>
         <DialogTitle className="text-center text-base">{options.title || 'Input'}</DialogTitle>
         <DialogDescription className="whitespace-pre-line text-left">
           {options.message || ''}

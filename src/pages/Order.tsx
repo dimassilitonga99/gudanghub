@@ -12,7 +12,7 @@ import {
   APP,
   KATEGORI_MANUAL,
   SATUAN_OPTIONS,
-  getKategoriIcon,
+  getKategoriIconName,
   getStatusInfo,
   type Barang,
   type Order,
@@ -203,10 +203,16 @@ function ProductImage({ kode, nama, kategori }: { kode: string; nama: string; ka
   const src = `./images/produk/${String(kode).toUpperCase()}.webp`;
   const hoverSrc = src.replace('.webp', '_2.webp');
 
+  // Tidak ada gambar sama sekali: tampilkan ikon kategori saja.
+  // Tanpa teks dan tanpa emoji - satu keluarga ikon (uicons solid rounded).
   if (failed) {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-muted/40 text-4xl">
-        {getKategoriIcon(kategori)}
+      <div
+        ref={ref}
+        className="flex h-full w-full items-center justify-center rounded-lg bg-muted/40 text-muted-foreground/50"
+        aria-label={nama}
+      >
+        <Icon name={getKategoriIconName(kategori)} size={34} />
       </div>
     );
   }
@@ -466,7 +472,9 @@ function ManualForm({
       <Card>
         <CardContent className="space-y-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-bold">📷 Scan Foto Form Order</div>
+            <div className="flex items-center gap-1.5 text-sm font-bold">
+              <Icon name="camera" size={16} /> Scan Foto Form Order
+            </div>
             <input
               ref={scanFileRef}
               type="file"
@@ -544,7 +552,10 @@ function ManualForm({
       <Card>
         <CardContent className="space-y-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-bold">{isEditing ? '✏️ Edit Barang Manual' : '➕ Tambah Barang Manual'}</div>
+            <div className="flex items-center gap-1.5 text-sm font-bold">
+              <Icon name={isEditing ? 'edit' : 'plus'} size={16} />
+              {isEditing ? 'Edit Barang Manual' : 'Tambah Barang Manual'}
+            </div>
             {isEditing && (
               <Button variant="ghost" size="sm" onClick={onCancelEdit}>
                 <Icon name="circle-xmark" size={16} /> Batal Edit
@@ -1727,7 +1738,7 @@ function HistoryTab({
                         (st === 'REJECTED' || st === 'PICKED') && 'border-danger/40 bg-danger/15 text-danger',
                       )}
                     >
-                      {st === 'PENDING' ? '⏳' : st === 'APPROVED' ? '✅' : st === 'REJECTED' ? '❌' : '📋'} {info.label}
+                      <Icon name={info.iconName} size={12} /> {info.label}
                     </Badge>
                   </div>
                   <div className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -2555,16 +2566,16 @@ export default function Order() {
 
   const handleResetOrders = async () => {
     const ok = await confirm({
-      icon: '⚠️',
+      icon: 'triangle-warning',
       title: 'Reset Semua Order?',
       message:
-        'PERHATIAN! Tindakan ini akan:\n\n• Menghapus SEMUA order dari sistem\n• Nomor order kembali ke 01\n• Data tidak bisa dikembalikan\n\nApakah Anda yakin ingin mereset total?\n\n🔒 Dibutuhkan PASSWORD ADMIN untuk melanjutkan.',
+        'PERHATIAN! Tindakan ini akan:\n\n- Menghapus SEMUA order dari sistem\n- Nomor order kembali ke 01\n- Data tidak bisa dikembalikan\n\nApakah Anda yakin ingin mereset total?\n\nDibutuhkan PASSWORD ADMIN untuk melanjutkan.',
       okText: 'Ya, Lanjutkan',
       okVariant: 'destructive',
     });
     if (!ok) return;
     const password = await prompt({
-      icon: '🔒',
+      icon: 'lock',
       title: 'Masukkan Password Admin',
       message: 'Ketik password admin gudang untuk mengkonfirmasi reset.\n\nPassword ini WAJIB benar untuk melanjutkan.',
       placeholder: 'Password admin...',
@@ -2986,7 +2997,7 @@ function CatalogTabBody({
               category === k ? 'border-brand bg-brand/10 text-brand' : 'border-border text-muted-foreground',
             )}
           >
-            {getKategoriIcon(k)} {k}
+            <Icon name={getKategoriIconName(k)} size={14} /> {k}
           </button>
         ))}
       </div>

@@ -171,7 +171,7 @@ export default function Settings() {
 
   const handleClearCache = async () => {
     const ok = await confirm({
-      icon: '🗑️',
+      icon: 'trash',
       title: 'Hapus Cache Lokal?',
       message:
         'Semua data lokal akan dihapus:\n• Preferensi\n• Riwayat notifikasi\n• Cache API\n\nAnda TIDAK akan logout.',
@@ -196,7 +196,7 @@ export default function Settings() {
 
   const handleResetPrefs = async () => {
     const ok = await confirm({
-      icon: '🔄',
+      icon: 'refresh',
       title: 'Reset ke Default?',
       message: 'Semua preferensi akan dikembalikan ke pengaturan default.',
       okText: 'Ya, Reset',
@@ -226,7 +226,7 @@ export default function Settings() {
         return;
       }
       const ok = await confirm({
-        icon: '🧹',
+        icon: 'broom',
         title: 'Hapus Gambar Yatim?',
         message:
           `${jumlah} gambar tidak dipakai barang mana pun ` +

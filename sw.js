@@ -1,7 +1,7 @@
-/* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-   SERVICE WORKER â€” GudangHub v3.0
+/* ═══════════════════════════════════════════════════════════════════════
+   SERVICE WORKER — GudangHub v3.0
    Offline support + smart caching + update notification
-   â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
+   ═══════════════════════════════════════════════════════════════════════ */
 
 // Versi diisi otomatis saat build (scripts/build-sw.mjs). Nilai manual tidak
 // lagi dipakai supaya cache tidak pernah tertinggal di versi lama.
@@ -34,9 +34,9 @@ const FONT_DOMAINS = [
   'fonts.gstatic.com',
 ];
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// INSTALL â€” Precache shell aplikasi
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----------------------------------------------------------------------
+// INSTALL — Precache shell aplikasi
+// ----------------------------------------------------------------------
 
 self.addEventListener('install', (event) => {
   console.log('[SW] Installing version:', APP_VERSION);
@@ -62,9 +62,9 @@ self.addEventListener('install', (event) => {
   );
 });
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// ACTIVATE â€” Cleanup cache lama
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----------------------------------------------------------------------
+// ACTIVATE — Cleanup cache lama
+// ----------------------------------------------------------------------
 
 self.addEventListener('activate', (event) => {
   console.log('[SW] Activating version:', APP_VERSION);
@@ -104,9 +104,9 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// FETCH â€” Smart caching strategies
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----------------------------------------------------------------------
+// FETCH — Smart caching strategies
+// ----------------------------------------------------------------------
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
@@ -125,34 +125,34 @@ self.addEventListener('fetch', (event) => {
 
   if (!isSameOrigin && !isApi && !isFont) return;
 
-  // â”€â”€â”€ STRATEGY 1: API â€” Network First (fresh data prioritized) â”€â”€â”€
+  // ─── STRATEGY 1: API — Network First (fresh data prioritized) ───
   // API TIDAK di-cache oleh Service Worker: isinya milik akun, dan salinan lama
   // di Cache Storage bisa tampil ke akun berikutnya di perangkat yang sama.
   // Cache data sudah ditangani lapisan aplikasi (per-akun, di localStorage).
   if (isApi) return;
 
-  // â”€â”€â”€ STRATEGY 2: Fonts â€” Cache First (jarang berubah) â”€â”€â”€
+  // ─── STRATEGY 2: Fonts — Cache First (jarang berubah) ───
   if (isFont) {
     event.respondWith(cacheFirst(request, DYNAMIC_CACHE));
     return;
   }
 
-  // â”€â”€â”€ STRATEGY 3: HTML pages â€” Network First (fresh content) â”€â”€â”€
+  // ─── STRATEGY 3: HTML pages — Network First (fresh content) ───
   if (request.destination === 'document' || request.headers.get('accept')?.includes('text/html')) {
     event.respondWith(networkFirst(request, STATIC_CACHE));
     return;
   }
 
-  // â”€â”€â”€ STRATEGY 4: Assets (CSS, JS, images) â€” Cache First with revalidation â”€â”€â”€
+  // ─── STRATEGY 4: Assets (CSS, JS, images) — Cache First with revalidation ───
   event.respondWith(staleWhileRevalidate(request, DYNAMIC_CACHE));
 });
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----------------------------------------------------------------------
 // CACHING STRATEGIES
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----------------------------------------------------------------------
 
 /**
- * Network First â€” coba network dulu, fallback ke cache
+ * Network First — coba network dulu, fallback ke cache
  * Cocok untuk: API, HTML pages
  */
 async function networkFirst(request, cacheName) {
@@ -169,7 +169,7 @@ async function networkFirst(request, cacheName) {
 
     return networkResponse;
   } catch (error) {
-    // Network gagal â†’ fallback ke cache
+    // Network gagal → fallback ke cache
     console.log('[SW] Network failed, using cache:', request.url);
     const cachedResponse = await cache.match(request);
 
@@ -177,7 +177,7 @@ async function networkFirst(request, cacheName) {
       return cachedResponse;
     }
 
-    // Cache juga tidak ada â†’ fallback ke offline page
+    // Cache juga tidak ada → fallback ke offline page
     if (request.destination === 'document') {
       return caches.match('./index.html');
     }
@@ -198,7 +198,7 @@ async function networkFirst(request, cacheName) {
 }
 
 /**
- * Cache First â€” coba cache dulu, fallback ke network
+ * Cache First — coba cache dulu, fallback ke network
  * Cocok untuk: fonts, static images
  */
 async function cacheFirst(request, cacheName) {
@@ -224,7 +224,7 @@ async function cacheFirst(request, cacheName) {
 }
 
 /**
- * Stale While Revalidate â€” return cache immediately, update in background
+ * Stale While Revalidate — return cache immediately, update in background
  * Cocok untuk: CSS, JS, images (yang bisa berubah tapi cache OK)
  */
 async function staleWhileRevalidate(request, cacheName) {
@@ -245,9 +245,9 @@ async function staleWhileRevalidate(request, cacheName) {
   return cachedResponse || fetchPromise;
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----------------------------------------------------------------------
 // HELPERS
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----------------------------------------------------------------------
 
 function fetchWithTimeout(request, timeout = 45000) {
   return new Promise((resolve, reject) => {
@@ -267,9 +267,9 @@ function fetchWithTimeout(request, timeout = 45000) {
   });
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// MESSAGES â€” Handle commands from client
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----------------------------------------------------------------------
+// MESSAGES — Handle commands from client
+// ----------------------------------------------------------------------
 
 self.addEventListener('message', (event) => {
   if (!event.data) return;
@@ -304,9 +304,9 @@ async function clearAllCaches() {
   console.log('[SW] All caches cleared');
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----------------------------------------------------------------------
 // PUSH NOTIFICATION (untuk masa depan)
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----------------------------------------------------------------------
 
 self.addEventListener('push', (event) => {
   if (!event.data) return;

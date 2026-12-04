@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Icon } from '@/components/ui/icon';
 
 interface Props {
   children: ReactNode;
@@ -40,8 +41,8 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-6">
         <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 text-center shadow-sm">
-          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-danger/10 text-2xl">
-            ⚠️
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-danger/10 text-danger">
+            <Icon name="triangle-warning" size={24} />
           </div>
           <h1 className="text-lg font-bold">Halaman gagal ditampilkan</h1>
           <p className="mt-1 text-sm text-muted-foreground">

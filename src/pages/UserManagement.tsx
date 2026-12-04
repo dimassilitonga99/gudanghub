@@ -101,7 +101,7 @@ export default function UserManagement() {
 
   const hapusUser = async (u: UserRow) => {
     const ok = await confirm({
-      icon: '🗑️',
+      icon: 'trash',
       title: 'Hapus user?',
       message: `Akun "${u.username}" (${u.nama}) akan dihapus permanen.`,
       okText: 'Ya, hapus',
@@ -119,7 +119,7 @@ export default function UserManagement() {
 
   const resetPassword = async (u: UserRow) => {
     const ok = await confirm({
-      icon: '🔑',
+      icon: 'key',
       title: 'Reset password?',
       message: `Password baru untuk "${u.username}" akan dibuat dan semua sesinya diputus.`,
       okText: 'Ya, reset',
@@ -157,7 +157,7 @@ export default function UserManagement() {
 
   const hapusCabang = async (c: CabangRow) => {
     const ok = await confirm({
-      icon: '🗑️',
+      icon: 'trash',
       title: 'Hapus cabang?',
       message: `Cabang "${c.id} — ${c.nama}" akan dihapus. Hanya bisa kalau belum ada user/order yang menempel.`,
       okText: 'Ya, hapus',

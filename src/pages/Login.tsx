@@ -361,7 +361,7 @@ export default function Login() {
 
           <p className="mt-5 text-center text-xs text-white/50">
             <Link to="/" className="transition hover:text-white/80">
-              ← Kembali ke beranda
+              Kembali ke beranda
             </Link>
           </p>
         </div>

@@ -34,7 +34,7 @@ function mergeRows(rows: unknown): CabangMap {
       id,
       nama: String(r.NAMA_CABANG ?? r.nama ?? base?.nama ?? id),
       pic: String(r.PIC ?? r.pic ?? base?.pic ?? ''),
-      icon: base?.icon || 'store',
+      icon: base?.icon || 'shop',
       color: base?.color || PALETTE[i % PALETTE.length],
       telepon: String(r.TELEPON ?? r.telepon ?? base?.telepon ?? ''),
       alamat: String(r.ALAMAT ?? r.alamat ?? base?.alamat ?? ''),

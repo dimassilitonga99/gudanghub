@@ -32,7 +32,7 @@ export const CABANG: Record<string, CabangInfo> = {
     id: 'CB001',
     nama: 'Toko Nasional Eltari',
     pic: 'Arfa',
-    icon: 'store',
+    icon: 'shop',
     color: '#ff6b00',
     telepon: '081234567001',
     alamat: 'Jl. Eltari, Kupang',
@@ -41,7 +41,7 @@ export const CABANG: Record<string, CabangInfo> = {
     id: 'CB002',
     nama: 'Toko Perabot Mama Oesapa',
     pic: 'Akmal',
-    icon: 'store',
+    icon: 'shop',
     color: '#22c55e',
     telepon: '081234567002',
     alamat: 'Jl. Oesapa, Kupang',
@@ -50,7 +50,7 @@ export const CABANG: Record<string, CabangInfo> = {
     id: 'CB003',
     nama: 'Toko Perabot Mama TDM',
     pic: 'Shally',
-    icon: 'store',
+    icon: 'shop',
     color: '#3b82f6',
     telepon: '081234567003',
     alamat: 'Jl. TDM, Kupang',
@@ -59,7 +59,7 @@ export const CABANG: Record<string, CabangInfo> = {
     id: 'CB004',
     nama: 'Toko Perabot Mama Kefamenanu',
     pic: 'Fajar',
-    icon: 'store',
+    icon: 'shop',
     color: '#f59e0b',
     telepon: '081234567004',
     alamat: 'Jl. Utama, Kefamenanu',
@@ -87,12 +87,12 @@ export const KATEGORI_MANUAL = [
 ];
 
 export const KATEGORI_MARQUEE: { name: string; iconName: string }[] = [
-  { name: 'Kursi', iconName: 'armchair' },
+  { name: 'Kursi', iconName: 'chair' },
   { name: 'Kasur', iconName: 'bed' },
-  { name: 'Meja', iconName: 'utensils' },
-  { name: 'Elektronik', iconName: 'monitor' },
-  { name: 'Peralatan Dapur', iconName: 'cooking' },
-  { name: 'Peralatan Makan', iconName: 'utensils' },
+  { name: 'Meja', iconName: 'table' },
+  { name: 'Elektronik', iconName: 'plug' },
+  { name: 'Peralatan Dapur', iconName: 'utensils' },
+  { name: 'Peralatan Makan', iconName: 'spoon' },
   { name: 'Peralatan Mandi', iconName: 'sparkles' },
   { name: 'Lemari', iconName: 'boxes' },
   { name: 'Loker', iconName: 'boxes' },
@@ -101,57 +101,125 @@ export const KATEGORI_MARQUEE: { name: string; iconName: string }[] = [
   { name: 'Dekorasi', iconName: 'palette' },
 ];
 
-export const KATEGORI_ICONS: Record<string, string> = {
-  Kursi: 'ðŸª‘',
-  Meja: 'ðŸ½ï¸',
-  Lemari: 'ðŸ—„ï¸',
-  Sofa: 'ðŸ›‹ï¸',
-  Kasur: 'ðŸ›ï¸',
-  Rak: 'ðŸ“š',
-  Bufet: 'ðŸªŸ',
-  Dapur: 'ðŸ³',
-  Elektronik: 'ðŸ“º',
-  Dekorasi: 'ðŸŽ¨',
-  'Peralatan Dapur': 'ðŸ³',
-  'Peralatan Makan': 'ðŸ´',
-  'Peralatan Mandi': 'ðŸš¿',
-  Loker: 'ðŸ—ƒï¸',
-  'Rak Buku': 'ðŸ“š',
-  default: 'ðŸ“¦',
-};
-
+/**
+ * Pemetaan kategori -> nama ikon uicons (satu-satunya sumber ikon kategori).
+ *
+ * Pemetaan ini menutup kategori yang benar-benar ada di tabel `barang`
+ * (material: PLASTIK, STAINLESS STEEL, ALUMUNIUM, KACA, BATU, ELEKTRONIK, ...)
+ * sekaligus nama furnitur lama, sehingga chip kategori tidak jatuh ke ikon
+ * default semua.
+ *
+ * PENTING: hanya nama yang benar-benar terdaftar di `all.rounded.css` yang
+ * boleh dipakai. Nama yang tidak ada akan tampil sebagai kotak kosong.
+ */
 export const KATEGORI_ICON_NAMES: Record<string, string> = {
-  Kursi: 'armchair',
-  Meja: 'utensils',
+  // Material (kategori nyata di DB)
+  PLASTIK: 'box',
+  ALUMUNIUM: 'utensils',
+  ALUMINIUM: 'utensils',
+  'STAINLESS STEEL': 'utensils',
+  STAINLESS: 'utensils',
+  KACA: 'glass',
+  BATU: 'mountain',
+  KERAMIK: 'plate',
+  KAIN: 'palette',
+  BESI: 'tools',
+  KAYU: 'tree',
+  ELEKTRONIK: 'plug',
+  ACCESORIES: 'tags',
+  ACCESSORIES: 'tags',
+  // Furnitur & perlengkapan
+  KURSI: 'chair',
+  Kursi: 'chair',
+  MEJA: 'table',
+  Meja: 'table',
+  LEMARI: 'boxes',
   Lemari: 'boxes',
+  SOFA: 'sofa',
   Sofa: 'sofa',
+  KASUR: 'bed',
   Kasur: 'bed',
+  BANTAL: 'bed',
+  Bantal: 'bed',
+  RAK: 'boxes',
   Rak: 'boxes',
-  Bufet: 'boxes',
-  Dapur: 'chef-hat',
-  Elektronik: 'monitor',
-  Dekorasi: 'palette',
-  'Peralatan Dapur': 'cooking',
-  'Peralatan Makan': 'utensils',
-  'Peralatan Mandi': 'sparkles',
-  Loker: 'boxes',
   'Rak Buku': 'boxes',
+  BUFET: 'boxes',
+  Bufet: 'boxes',
+  LOKER: 'boxes',
+  Loker: 'boxes',
+  DAPUR: 'utensils',
+  Dapur: 'utensils',
+  'Peralatan Dapur': 'utensils',
+  'PERALATAN DAPUR': 'utensils',
+  'Peralatan Makan': 'spoon',
+  'PERALATAN MAKAN': 'spoon',
+  'Peralatan Mandi': 'sparkles',
+  'PERALATAN MANDI': 'sparkles',
+  DEKORASI: 'palette',
+  Dekorasi: 'palette',
+  'VASE BUNGA': 'flower',
+  Vase: 'flower',
+  PIRING: 'plate',
+  Piring: 'plate',
+  SUTIL: 'spoon',
+  Sutil: 'spoon',
+  PISAU: 'knife',
+  Pisau: 'knife',
+  NAMPAN: 'plate',
+  Nampan: 'plate',
+  KOMPOR: 'pot',
+  Kompor: 'pot',
+  DISPENSER: 'bottle',
+  Dispenser: 'bottle',
+  JUICER: 'blender',
+  Juicer: 'blender',
+  POLIBOX: 'box',
+  Polibox: 'box',
+  'KANTONG SAMPAH': 'trash',
+  'Kantong Sampah': 'trash',
+  'PAINTING SET': 'palette',
+  'Painting Set': 'palette',
+  LAINNYA: 'package',
   default: 'package',
 };
 
-export function getKategoriIcon(kategori: string): string {
-  return KATEGORI_ICONS[kategori] || KATEGORI_ICONS.default;
+/** Normalisasi nama kategori: rapikan spasi, jangan ubah besar-kecil huruf. */
+function normalisasiKategori(kategori: string): string {
+  return String(kategori || '')
+    .trim()
+    .replace(/\s+/g, ' ');
 }
 
+/**
+ * Nama ikon untuk sebuah kategori. Selalu mengembalikan nama ikon yang valid,
+ * termasuk untuk nilai kosong atau kategori yang belum dipetakan.
+ */
 export function getKategoriIconName(kategori: string): string {
-  return KATEGORI_ICON_NAMES[kategori] || KATEGORI_ICON_NAMES.default;
+  const key = normalisasiKategori(kategori);
+  if (!key) return KATEGORI_ICON_NAMES.default;
+
+  const langsung = KATEGORI_ICON_NAMES[key];
+  if (langsung) return langsung;
+
+  const upper = KATEGORI_ICON_NAMES[key.toUpperCase()];
+  if (upper) return upper;
+
+  // Pencocokan kata kunci, mis. "STAINLESS STEEL 18/10" -> "STAINLESS STEEL".
+  const upperKey = key.toUpperCase();
+  for (const [nama, ikon] of Object.entries(KATEGORI_ICON_NAMES)) {
+    if (nama === 'default') continue;
+    const namaUpper = nama.toUpperCase();
+    if (namaUpper.length >= 4 && upperKey.includes(namaUpper)) return ikon;
+  }
+
+  return KATEGORI_ICON_NAMES.default;
 }
 
 export type OrderStatus = 'PENDING' | 'PICKED' | 'APPROVED' | 'REJECTED';
 
 export interface StatusInfo {
   label: string;
-  icon: string;
   iconName: string;
   color: 'warning' | 'info' | 'success' | 'danger';
   badge: string;
@@ -160,29 +228,25 @@ export interface StatusInfo {
 export const STATUS: Record<OrderStatus, StatusInfo> = {
   PENDING: {
     label: 'Tertunda',
-    icon: 'â³',
     iconName: 'clock',
     color: 'warning',
     badge: 'badge-warning',
   },
   PICKED: {
     label: 'Diverifikasi Picker',
-    icon: 'ðŸ“‹',
-    iconName: 'check-check',
+    iconName: 'check-double',
     color: 'info',
     badge: 'badge-info',
   },
   APPROVED: {
     label: 'Disetujui',
-    icon: 'âœ…',
     iconName: 'check-circle',
     color: 'success',
     badge: 'badge-success',
   },
   REJECTED: {
     label: 'Ditolak',
-    icon: 'âŒ',
-    iconName: 'x-circle',
+    iconName: 'circle-xmark',
     color: 'danger',
     badge: 'badge-danger',
   },
@@ -193,11 +257,11 @@ export function getStatusInfo(status: string): StatusInfo {
   return STATUS[key] || STATUS.PENDING;
 }
 
-export const ITEM_STATUS: Record<string, { label: string; icon: string; iconName: string; color: string }> = {
-  APPROVED: { label: 'Disetujui', icon: 'âœ…', iconName: 'check-circle', color: 'success' },
-  REJECTED: { label: 'Ditolak', icon: 'ðŸš«', iconName: 'ban', color: 'warning' },
-  DELETED: { label: 'Dihapus', icon: 'ðŸ—‘ï¸', iconName: 'trash', color: 'danger' },
-  EDITED: { label: 'Diedit', icon: 'âœï¸', iconName: 'edit-2', color: 'info' },
+export const ITEM_STATUS: Record<string, { label: string; iconName: string; color: string }> = {
+  APPROVED: { label: 'Disetujui', iconName: 'check-circle', color: 'success' },
+  REJECTED: { label: 'Ditolak', iconName: 'ban', color: 'warning' },
+  DELETED: { label: 'Dihapus', iconName: 'trash', color: 'danger' },
+  EDITED: { label: 'Diedit', iconName: 'edit', color: 'info' },
 };
 
 export const ROUTES = {

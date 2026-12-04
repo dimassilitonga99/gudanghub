@@ -7,6 +7,7 @@ import { callApi } from '@/lib/api';
 import { ROUTES } from '@/lib/config';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { Icon } from '@/components/ui/icon';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -97,11 +98,11 @@ export function FeedbackLogout({ children }: FeedbackLogoutProps) {
                   onClick={() => setRating(star)}
                   aria-label={`Beri ${star} bintang`}
                   className={cn(
-                    'h-6 w-6 rounded-full text-lg transition-colors hover:bg-accent',
+                    'flex h-6 w-6 items-center justify-center rounded-full transition-colors hover:bg-accent',
                     star <= rating ? 'text-yellow-400' : 'text-gray-300',
                   )}
                 >
-                  ★
+                  <Icon name="star" size={14} />
                 </button>
               ))}
             </div>

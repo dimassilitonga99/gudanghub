@@ -338,7 +338,7 @@ export default function Picker() {
     const isResubmit = String(order.STATUS || '').toUpperCase() === 'PICKED';
 
     const ok = await confirm({
-      icon: isResubmit ? '🔄' : '📋',
+      icon: isResubmit ? 'refresh' : 'clipboard-list',
       title: isResubmit ? 'Update Verifikasi?' : 'Kirim Verifikasi?',
       message: `Order ${orderId}\n\n${filledCount} dari ${details.length} item sudah diisi.\n\n${
         isResubmit ? 'Perubahan akan langsung terkirim ke Admin.' : 'Status akan berubah menjadi PICKED.'
@@ -708,7 +708,7 @@ export default function Picker() {
                                   const v = e.target.value.trim();
                                   if (v !== '') {
                                     setItemValue(String(order.ORDER_ID), idx, v);
-                                    toastSuccess('Item dikunci ✓', { duration: 1000 });
+                                    toastSuccess('Item dikunci.', { duration: 1000 });
                                   }
                                 }}
                                 onKeyDown={(e) => {
@@ -730,7 +730,7 @@ export default function Picker() {
                                       const key = `${order.ORDER_ID}_${idx}`;
                                       const data = pickerDataRef.current[key];
                                       const ok = await confirm({
-                                        icon: '🔓',
+                                        icon: 'unlock',
                                         title: 'Edit Kembali?',
                                         message: `Item ini sudah dikunci dengan nilai: ${data?.value ?? ''}\n\nRiwayat edit: ${data?.history.length ?? 0} kali\n\nApakah Anda yakin ingin mengedit kembali?`,
                                         okText: 'Ya, Edit',
@@ -757,7 +757,7 @@ export default function Picker() {
                                     if (data?.locked) return;
                                     if (data && data.value.trim() !== '') {
                                       setItemValue(String(order.ORDER_ID), idx, data.value.trim());
-                                      toastSuccess('Item dikunci ✓', { duration: 1000 });
+                                      toastSuccess('Item dikunci.', { duration: 1000 });
                                     }
                                   }}
                                 >

@@ -218,7 +218,7 @@ export default function ItemManagement() {
 
   const handleDeletePhoto = async (kode: string) => {
     const ok = await confirm({
-      icon: '🗑️',
+      icon: 'trash',
       title: 'Hapus Foto Item?',
       message: 'Foto item ini akan dihapus permanen. Data item (kode/nama/harga) tetap utuh.',
       okText: 'Ya, Hapus Foto',
@@ -320,18 +320,18 @@ export default function ItemManagement() {
                 <Card key={item.KODE_BARANG} className="overflow-hidden transition-all hover:shadow-lg">
                   <div className="relative h-48 bg-muted overflow-hidden">
                     <div className="flex h-full items-center justify-center text-muted-foreground">
-                      <Icon name="image" size={48} />
+                      <Icon name="images" size={48} />
                     </div>
                     <BarangImage kode={item.KODE_BARANG} />
                   </div>
                   <CardContent className="p-6">
                     <h3 className="font-semibold text-lg break-words">{item.NAMA_BARANG}</h3>
                     <p className="text-sm text-muted-foreground mt-1 flex items-center gap-1">
-                      <Icon name="tag" size={12} />
+                      <Icon name="tags" size={12} />
                       {item.KODE_BARANG}
                     </p>
                     <p className="text-sm text-muted-foreground mt-1 flex items-center gap-1">
-                      <Icon name="price-tag" size={12} />
+                      <Icon name="money-bill-simple" size={12} />
                       {formatRupiah(Number(item.HARGA) || 0)}
                     </p>
                     <p className="text-xs text-muted-foreground mt-1">

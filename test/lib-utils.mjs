@@ -1,6 +1,7 @@
 // Tes logika murni untuk helper yang dipakai lintas halaman.
 // Jalankan: node test/lib-utils.mjs
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { loadTsModule } from './helpers/load-ts.mjs';
@@ -102,6 +103,74 @@ tes('format sah & unik', () => {
   const b = utils.clientOrderId();
   assert.match(a, /^CO-[A-Z0-9]+-[A-Z0-9]{6}$/);
   assert.notEqual(a, b);
+});
+
+// ---------------------------------------------------------------------------
+// Ikon kategori: kartu katalog tanpa gambar memakai ikon, bukan emoji.
+// Yang diuji bukan sekadar "ada nilai", tapi bahwa SETIAP nama ikon yang
+// dikembalikan benar-benar terdaftar di font uicons. Nama yang tidak terdaftar
+// tampil sebagai kotak kosong di layar - persis keluhan "tulisan aneh".
+// ---------------------------------------------------------------------------
+console.log('\ngetKategoriIconName()');
+const config = await loadTsModule(resolve(here, '../src/lib/config.ts'), 'config.mjs');
+const cssUicons = readFileSync(
+  resolve(here, '../node_modules/@flaticon/flaticon-uicons/css/all/all.rounded.css'),
+  'utf8',
+);
+const ikonTersedia = new Set(
+  [...cssUicons.matchAll(/\.fi-sr-([a-z0-9-]+):before/g)].map((m) => m[1]),
+);
+
+tes('kategori material nyata dipetakan sesuai makna', () => {
+  assert.equal(config.getKategoriIconName('PLASTIK'), 'box');
+  assert.equal(config.getKategoriIconName('STAINLESS STEEL'), 'utensils');
+  assert.equal(config.getKategoriIconName('ELEKTRONIK'), 'plug');
+  assert.equal(config.getKategoriIconName('KACA'), 'glass');
+  assert.equal(config.getKategoriIconName('BATU'), 'mountain');
+  assert.equal(config.getKategoriIconName('KASUR'), 'bed');
+  assert.equal(config.getKategoriIconName('KURSI'), 'chair');
+});
+
+tes('setiap kategori di DB menghasilkan ikon yang ada di font', () => {
+  // Daftar ini diambil langsung dari SELECT DISTINCT kategori pada tabel barang.
+  const kategoriDb = [
+    'PLASTIK', 'STAINLESS STEEL', 'ELEKTRONIK', 'ALUMUNIUM', 'KACA', 'BATU',
+    'KASUR', 'ACCESORIES', 'KURSI', 'PAINTING SET', 'BANTAL', 'SUTIL', 'PIRING',
+    'PISAU', 'VASE BUNGA', 'KOMPOR', 'KANTONG SAMPAH', 'NAMPAN', 'POLIBOX',
+    'DISPENSER', 'JUICER',
+  ];
+  for (const k of kategoriDb) {
+    const nama = config.getKategoriIconName(k);
+    assert.ok(
+      ikonTersedia.has(nama),
+      `ikon "${nama}" untuk kategori "${k}" tidak terdaftar di font uicons`,
+    );
+  }
+});
+
+tes('kategori tak dikenal/kosong tetap memberi ikon valid', () => {
+  for (const k of ['', null, undefined, '   ', 'KATEGORI BARU ANEH']) {
+    const nama = config.getKategoriIconName(k);
+    assert.ok(ikonTersedia.has(nama), `ikon "${nama}" tidak ada di font`);
+  }
+  assert.equal(config.getKategoriIconName(''), 'package');
+});
+
+tes('pencocokan tidak sensitif huruf besar dan spasi berlebih', () => {
+  assert.equal(config.getKategoriIconName('plastik'), 'box');
+  assert.equal(config.getKategoriIconName('  Kaca  '), 'glass');
+  assert.equal(config.getKategoriIconName('stainless steel'), 'utensils');
+});
+
+tes('semua ikon kategori unik-sesuai-makna, tidak jatuh ke default', () => {
+  // Kalau pemetaan salah, semua kategori akan jadi 'package' - ikon seragam
+  // yang membuat chip kategori tak bisa dibedakan.
+  const hasil = new Set(
+    ['PLASTIK', 'KACA', 'BATU', 'ELEKTRONIK', 'KASUR', 'KURSI'].map((k) =>
+      config.getKategoriIconName(k),
+    ),
+  );
+  assert.ok(hasil.size >= 5, `hanya ${hasil.size} ikon berbeda; pemetaan terlalu datar`);
 });
 
 console.log('\n' + lulus + ' tes lulus' + (process.exitCode ? ' (ada yang gagal)' : ''));
