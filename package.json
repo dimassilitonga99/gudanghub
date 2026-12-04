@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node -e \"require('fs').copyFileSync('sw.js', 'dist/sw.js')\"",
+    "build": "vite build && node scripts/build-sw.mjs",
     "preview": "vite preview",
+    "test": "node test/lib-utils.mjs",
     "deploy": "npm run build && npx wrangler pages deploy dist --project-name=gudanghub --commit-dirty=true"
   },
   "devDependencies": {

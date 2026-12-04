@@ -84,7 +84,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       {/* Sidebar (desktop) — bisa dikecilkan (mini) / dibesarkan lagi */}
       <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-border bg-card transition-[width] duration-200 md:flex',
+          'fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-border bg-card transition-[width] duration-200 md:flex print:hidden',
           collapsed ? 'w-16' : 'w-60',
         )}
       >
@@ -189,9 +189,9 @@ export default function AppShell({ children }: { children: ReactNode }) {
       </aside>
 
       {/* Main area */}
-      <div className={cn('transition-[padding] duration-200', collapsed ? 'md:pl-16' : 'md:pl-60')}>
+      <div className={cn('transition-[padding] duration-200 print:!pl-0', collapsed ? 'md:pl-16' : 'md:pl-60')}>
         {/* Topbar mobile */}
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-card/95 px-4 py-3 backdrop-blur md:hidden">
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-card/95 px-4 py-3 backdrop-blur md:hidden print:hidden">
           <Link to="/" className="flex items-center gap-2">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand text-white">
               <Icon name="warehouse-alt" size={16} />
@@ -241,7 +241,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
           </div>
         )}
 
-        <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">{children}</main>
+        <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 print:max-w-none print:px-0 print:py-0">{children}</main>
       </div>
     </div>
   );

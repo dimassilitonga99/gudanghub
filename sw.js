@@ -3,7 +3,9 @@
    Offline support + smart caching + update notification
    â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */
 
-const APP_VERSION = 'v5.6.0-react';
+// Versi diisi otomatis saat build (scripts/build-sw.mjs). Nilai manual tidak
+// lagi dipakai supaya cache tidak pernah tertinggal di versi lama.
+const APP_VERSION = '__BUILD_VERSION__';
 const CACHE_PREFIX = 'gudanghub';
 const STATIC_CACHE = `${CACHE_PREFIX}-static-${APP_VERSION}`;
 const DYNAMIC_CACHE = `${CACHE_PREFIX}-dynamic-${APP_VERSION}`;
@@ -124,10 +126,10 @@ self.addEventListener('fetch', (event) => {
   if (!isSameOrigin && !isApi && !isFont) return;
 
   // â”€â”€â”€ STRATEGY 1: API â€” Network First (fresh data prioritized) â”€â”€â”€
-  if (isApi) {
-    event.respondWith(networkFirst(request, API_CACHE));
-    return;
-  }
+  // API TIDAK di-cache oleh Service Worker: isinya milik akun, dan salinan lama
+  // di Cache Storage bisa tampil ke akun berikutnya di perangkat yang sama.
+  // Cache data sudah ditangani lapisan aplikasi (per-akun, di localStorage).
+  if (isApi) return;
 
   // â”€â”€â”€ STRATEGY 2: Fonts â€” Cache First (jarang berubah) â”€â”€â”€
   if (isFont) {
@@ -158,7 +160,7 @@ async function networkFirst(request, cacheName) {
 
   try {
 // Try network with reasonable timeout (Apps Script bisa lambat saat cold start)
-  const networkResponse = await fetchWithTimeout(request, 8000);
+  const networkResponse = await fetchWithTimeout(request, 45000);
 
     // Cache the response (kalau valid)
     if (networkResponse && networkResponse.ok) {
@@ -247,7 +249,7 @@ async function staleWhileRevalidate(request, cacheName) {
 // HELPERS
 // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-function fetchWithTimeout(request, timeout = 8000) {
+function fetchWithTimeout(request, timeout = 45000) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error('Timeout'));
@@ -338,7 +340,10 @@ self.addEventListener('notificationclick', (event) => {
 
   if (event.action === 'close') return;
 
-  const urlToOpen = event.notification.data?.url || './notifikasi.html';
+  // Aplikasi ini SPA: rute notifikasi adalah './notifikasi'. Sebelumnya
+  // menunjuk './notifikasi.html' yang tidak ada sehingga klik notifikasi
+  // membuka halaman 404.
+  const urlToOpen = event.notification.data?.url || './notifikasi';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window' }).then((clientList) => {

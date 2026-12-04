@@ -6,6 +6,7 @@ import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
 import '@flaticon/flaticon-uicons/css/solid/rounded.css';
 import App from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider } from './context/AuthContext';
 import { prewarmAppScript, startKeepAlive } from './lib/api';
 import { registerServiceWorker, initInstallPrompt, initConnectionStatus } from './lib/pwa';
@@ -31,17 +32,19 @@ initConnectionStatus();
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <BrowserRouter>
-      <AuthProvider>
-        <App />
-        <Toaster
-          position="top-center"
-          richColors
-          duration={SETTINGS.toastDuration}
-          toastOptions={{
-            style: { fontFamily: 'Geist Variable, Manrope, sans-serif' },
-          }}
-        />
-      </AuthProvider>
+      <ErrorBoundary>
+        <AuthProvider>
+          <App />
+          <Toaster
+            position="top-center"
+            richColors
+            duration={SETTINGS.toastDuration}
+            toastOptions={{
+              style: { fontFamily: 'Geist Variable, Manrope, sans-serif' },
+            }}
+          />
+        </AuthProvider>
+      </ErrorBoundary>
     </BrowserRouter>
   </React.StrictMode>,
 );

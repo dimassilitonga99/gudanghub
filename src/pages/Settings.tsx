@@ -4,15 +4,39 @@ import { toast } from 'sonner';
 import { toastError, toastSuccess } from '@/lib/toast';
 
 import { useAuth } from '@/context/AuthContext';
-import { CABANG, SESSION, APP, ROUTES } from '@/lib/config';
+import { APP, ROUTES } from '@/lib/config';
+import { useCabangMap } from '@/lib/cabang-store';
 import { isStandalone } from '@/lib/utils';
 import { useNavigate } from 'react-router-dom';
 import { useDialog } from '@/lib/dialog';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
+import { clearAllDataCache, clearPending, callApi } from '@/lib/api';
 
 const PREFS_KEY = 'gudanghub_prefs';
+
+// Key data lokal milik aplikasi. Sesi & token SENGAJA tidak termasuk: "Hapus
+// cache" tidak boleh sama dengan logout.
+const APP_DATA_KEYS = [
+  PREFS_KEY,
+  'gudanghub_picker_data',
+  'gudanghub_notif_read',
+  'gudanghub_install_dismissed',
+  'gudanghub_login_cache',
+];
+
+function removeAppLocalKeys(): void {
+  try {
+    for (const k of APP_DATA_KEYS) localStorage.removeItem(k);
+    // Keranjang per akun: kuncinya gudanghub_cart_<username>
+    Object.keys(localStorage)
+      .filter((k) => k.startsWith('gudanghub_cart_'))
+      .forEach((k) => localStorage.removeItem(k));
+  } catch {
+    /* ignore */
+  }
+}
 
 const DEFAULT_PREFS = {
   darkMode: true,
@@ -64,11 +88,13 @@ function playTestSound() {
 
 export default function Settings() {
   const { session } = useAuth();
+  const cabangMap = useCabangMap();
   const { confirm, dialog } = useDialog();
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
   const [storageUsed, setStorageUsed] = useState('-');
   const [pwaStatus, setPwaStatus] = useState('-');
   const [browserInfo, setBrowserInfo] = useState('Unknown');
+  const [sweeping, setSweeping] = useState(false);
 
   useEffect(() => {
     try {
@@ -128,7 +154,11 @@ export default function Settings() {
       try {
         new Notification('GudangHub', {
           body: 'Notifikasi berhasil diaktifkan!',
-          icon: 'icons/icon-192.png',
+          // Path harus menunjuk berkas yang BENAR-BENAR ada. Sebelumnya
+          // 'icons/icon-192.png' (tanpa awalan '/') tidak pernah ada sehingga
+          // notifikasi tampil tanpa ikon.
+          icon: '/android-chrome-192x192.png',
+          badge: '/favicon-32x32.png',
         });
       } catch {
         /* notifikasi tidak didukung */
@@ -151,10 +181,12 @@ export default function Settings() {
     if (!ok) return;
 
     try {
-      const session = sessionStorage.getItem(SESSION.key);
-      localStorage.clear();
-      sessionStorage.clear();
-      if (session) sessionStorage.setItem(SESSION.key, session);
+      // HANYA key milik aplikasi yang dihapus. `localStorage.clear()` dulu ikut
+      // membuang refresh token (gudanghub_session_refresh) sehingga pengguna
+      // ter-logout pada reload berikutnya, padahal dialog menjanjikan sebaliknya.
+      clearAllDataCache();
+      clearPending();
+      removeAppLocalKeys();
       toastSuccess('Cache lokal berhasil dihapus.');
       setTimeout(() => window.location.reload(), 1000);
     } catch {
@@ -173,6 +205,53 @@ export default function Settings() {
     setPrefs({ ...DEFAULT_PREFS });
     savePrefs({ ...DEFAULT_PREFS });
     toastSuccess('Preferensi direset ke default.');
+  };
+
+  // Pemeriksa & pembersih gambar yatim di R2. Tanpa ini, berkas yang gagal
+  // ditautkan ke barang (mis. simpan gagal di versi lama) menumpuk selamanya
+  // dan tetap ditagihkan. Dua langkah supaya tidak ada penghapusan buta:
+  // periksa dulu (dryRun), baru bersihkan setelah admin melihat jumlahnya.
+  const handleSweepImages = async () => {
+    setSweeping(true);
+    try {
+      const cek = await callApi('sweepOrphanImages', { dryRun: true }, { cache: false, timeout: 60000 });
+      if (cek.status !== 'ok') {
+        toastError(String(cek.message || 'Gagal memeriksa gambar.'));
+        return;
+      }
+      const info = (cek.data ?? {}) as { yatim?: number; dirujuk?: number };
+      const jumlah = Number(info.yatim) || 0;
+      if (jumlah === 0) {
+        toastSuccess('Tidak ada gambar yatim. Penyimpanan gambar sudah bersih.');
+        return;
+      }
+      const ok = await confirm({
+        icon: '🧹',
+        title: 'Hapus Gambar Yatim?',
+        message:
+          `${jumlah} gambar tidak dipakai barang mana pun ` +
+          `(dari ${Number(info.dirujuk) || 0} gambar yang dipakai).\n\n` +
+          'Gambar berumur kurang dari 1 jam tidak akan disentuh. ' +
+          'Maksimum 200 berkas dihapus per pembersihan.',
+        okText: 'Ya, Bersihkan',
+        okVariant: 'destructive',
+      });
+      if (!ok) return;
+      const hapus = await callApi(
+        'sweepOrphanImages',
+        { dryRun: false, maxDelete: 200 },
+        { cache: false, timeout: 120000 },
+      );
+      if (hapus.status !== 'ok') {
+        toastError(String(hapus.message || 'Gagal membersihkan gambar.'));
+        return;
+      }
+      toastSuccess(String(hapus.message || 'Pembersihan selesai.'));
+    } catch (e) {
+      toastError('Gagal memeriksa gambar: ' + (e as Error).message);
+    } finally {
+      setSweeping(false);
+    }
   };
 
   const navigate = useNavigate();
@@ -267,7 +346,7 @@ export default function Settings() {
           </div>
         </div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {Object.entries(CABANG).map(([id, info]) => (
+          {Object.entries(cabangMap).map(([id, info]) => (
             <div key={id} className="rounded-lg border border-border bg-muted/20 p-3.5">
               <div className="flex items-center gap-2.5">
                 <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -309,7 +388,7 @@ export default function Settings() {
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           {[
             { label: 'App Version', value: `v${APP.version}`, icon: <Icon name="tags" size={12} />, accent: true },
-            { label: 'Backend', value: 'Google Apps Script', icon: <Icon name="database" size={12} /> },
+            { label: 'Backend', value: 'Cloudflare Worker + Vercel', icon: <Icon name="database" size={12} /> },
             { label: 'Timezone', value: 'Asia/Makassar', icon: <Icon name="globe" size={12} /> },
             { label: 'Storage Used', value: storageUsed, icon: <Icon name="database" size={12} /> },
             { label: 'PWA Status', value: pwaStatus, icon: <Icon name="smartphone" size={12} />, green: pwaStatus === 'Installed' },
@@ -368,6 +447,29 @@ export default function Settings() {
               Reset
             </Button>
           </div>
+          {session?.role === 'admin' && (
+            <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/20 px-3.5 py-3">
+              <div>
+                <div className="flex items-center gap-1.5 text-sm font-medium">
+                  <Icon name="broom" size={16} />
+                  Bersihkan Gambar Yatim
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  Hapus foto barang di penyimpanan yang sudah tidak dipakai barang mana pun.
+                  Diperiksa dulu sebelum menghapus.
+                </div>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handleSweepImages()}
+                disabled={sweeping}
+              >
+                <Icon name="broom" size={16} />
+                {sweeping ? 'Memeriksa…' : 'Periksa'}
+              </Button>
+            </div>
+          )}
         </div>
       </Card>
 

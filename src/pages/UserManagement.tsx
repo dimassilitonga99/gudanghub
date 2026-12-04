@@ -2,6 +2,7 @@ import { Icon } from '../components/ui/icon';
 import { useCallback, useEffect, useState } from 'react';
 import { toastError, toastSuccess } from '@/lib/toast';
 import { cabang as cabangApi, users as usersApi } from '@/lib/api';
+import { reloadCabang } from '@/lib/cabang-store';
 import { useDialog } from '@/lib/dialog';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -149,6 +150,8 @@ export default function UserManagement() {
     }
     toastSuccess(r.message || 'Cabang disimpan.');
     setCForm(null);
+    // Nama/PIC cabang berubah → daftar bersama di semua halaman harus ikut.
+    void reloadCabang();
     load();
   };
 
@@ -167,6 +170,7 @@ export default function UserManagement() {
       return;
     }
     toastSuccess(r.message || 'Cabang dihapus.');
+    void reloadCabang();
     load();
   };
 
@@ -288,7 +292,7 @@ export default function UserManagement() {
       </Card>
 
       {/* Dialog user */}
-      <Dialog open={!!uForm} onOpenChange={(v) => !v && setUForm(null)}>
+      <Dialog open={!!uForm} onOpenChange={(v) => !v && !saving && setUForm(null)}>
         <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{uForm?.id ? 'Edit User' : 'Tambah User'}</DialogTitle>
@@ -376,11 +380,15 @@ export default function UserManagement() {
               <div className="space-y-1.5">
                 <Label>{uForm.id ? 'Password baru (opsional)' : 'Password (opsional)'}</Label>
                 <Input
-                  type="text"
+                  type="password"
+                  autoComplete="new-password"
                   value={uForm.password}
                   onChange={(e) => setUForm({ ...uForm, password: e.target.value })}
                   placeholder="Kosongkan = dibuatkan otomatis"
                 />
+                <p className="text-[11px] text-muted-foreground">
+                  Password tidak ditampilkan di layar. Setelah disimpan, salin hasilnya dari dialog konfirmasi.
+                </p>
               </div>
               <div className="flex items-center justify-between rounded-lg border border-border p-3">
                 <div>
@@ -403,7 +411,7 @@ export default function UserManagement() {
       </Dialog>
 
       {/* Dialog cabang */}
-      <Dialog open={!!cForm} onOpenChange={(v) => !v && setCForm(null)}>
+      <Dialog open={!!cForm} onOpenChange={(v) => !v && !saving && setCForm(null)}>
         <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{cForm && cabangs.some((c) => c.id === cForm.id.toUpperCase()) ? 'Edit Cabang' : 'Tambah Cabang'}</DialogTitle>

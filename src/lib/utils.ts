@@ -128,6 +128,89 @@ export function uid(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
+/**
+ * ID unik untuk satu aksi kirim order. Dipakai backend sebagai kunci idempoten:
+ * percobaan ulang otomatis (timeout/retry) memakai ID yang sama sehingga order
+ * tidak pernah tercatat dua kali.
+ */
+export function clientOrderId(): string {
+  const acak = Math.random().toString(36).slice(2, 8).toUpperCase();
+  return `CO-${Date.now().toString(36).toUpperCase()}-${acak}`;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// CABANG MILIK SESI
+// ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * Daftar ID cabang yang boleh dilihat sesi ini (huruf besar, tanpa duplikat).
+ *
+ * Satu akun bisa memegang lebih dari satu cabang; backend menyimpan gabungan itu
+ * sebagai string berkoma ("CB002,CB003,CB004"). Dulu layar membandingkan dengan
+ * `===` sehingga akun multi-cabang tidak pernah cocok dan tidak pernah melihat
+ * datanya sendiri.
+ */
+export function cabangMilikSaya(session?: { idCabang?: string | null; role?: string } | null): string[] {
+  if (!session) return [];
+  if (String(session.role || '').toLowerCase() === 'admin') return [];
+  return String(session.idCabang || '')
+    .split(',')
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean)
+    .filter((v, i, arr) => arr.indexOf(v) === i);
+}
+
+/** true bila sesi ini boleh melihat data cabang `id` (admin = semua). */
+export function bolehAksesCabang(
+  id: string | null | undefined,
+  session?: { idCabang?: string | null; role?: string } | null,
+): boolean {
+  if (!session) return false;
+  if (String(session.role || '').toLowerCase() === 'admin') return true;
+  const milik = cabangMilikSaya(session);
+  return milik.includes(String(id || '').trim().toUpperCase());
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// BARANG MANUAL
+// ─────────────────────────────────────────────────────────────────────────
+
+/** Kode sintetis yang dibuat server untuk barang non-katalog. */
+export function isManualKode(kode: unknown): boolean {
+  const k = String(kode || '').trim().toUpperCase();
+  return k.startsWith('MNL-') || k.startsWith('_MANUAL_') || k === '-' || k === '';
+}
+
+/** Kode untuk ditampilkan: barang manual tampil sebagai "-", bukan MNL-… */
+export function displayKode(kode: unknown): string {
+  return isManualKode(kode) ? '-' : String(kode || '');
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// RENTANG TANGGAL WITA
+// ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * Batas hari (00:00 s.d. 23:59:59.999 WITA) untuk tanggal `YYYY-MM-DD`.
+ * Dihitung dengan offset tetap +08:00 supaya filter laporan tidak bergeser
+ * mengikuti zona waktu perangkat pengguna.
+ */
+export function witaDayRange(dateStr: string): { from: Date; to: Date } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || '').trim());
+  if (!m) return null;
+  const from = new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00+08:00`);
+  if (isNaN(from.getTime())) return null;
+  const to = new Date(from.getTime() + 24 * 60 * 60 * 1000 - 1);
+  return { from, to };
+}
+
+/** Tanggal hari ini (WITA) dalam bentuk YYYY-MM-DD — untuk input type="date". */
+export function todayWita(now: Date = new Date()): string {
+  const w = new Date(now.getTime() + APP.timezoneOffset * 60 * 60 * 1000);
+  const pad = (x: number) => String(x).padStart(2, '0');
+  return `${w.getUTCFullYear()}-${pad(w.getUTCMonth() + 1)}-${pad(w.getUTCDate())}`;
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // FORMAT BANTU (port dari utils.js vanilla)
 // ─────────────────────────────────────────────────────────────────────────

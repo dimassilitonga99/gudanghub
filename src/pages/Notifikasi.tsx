@@ -5,8 +5,9 @@ import { toast } from 'sonner';
 import { toastError, toastSuccess } from '@/lib/toast';
 
 import { orders as ordersApi } from '@/lib/api';
-import { CABANG, SETTINGS, type Order } from '@/lib/config';
-import { formatTimeAgo, formatWita, parseAnyDate, cn } from '@/lib/utils';
+import { SETTINGS, type Order } from '@/lib/config';
+import { useCabangMap, cabangById } from '@/lib/cabang-store';
+import { formatTimeAgo, formatWita, parseAnyDate, cn, bolehAksesCabang } from '@/lib/utils';
 import { useAuth } from '@/context/AuthContext';
 import { useDialog } from '@/lib/dialog';
 import { Button } from '@/components/ui/button';
@@ -51,6 +52,7 @@ export default function Notifikasi() {
   const { session } = useAuth();
   const { confirm, dialog } = useDialog();
   const navigate = useNavigate();
+  const cabangMap = useCabangMap();
   const [orders, setOrders] = useState<NotifOrder[]>([]);
   const [filter, setFilter] = useState('all');
   const [readIds, setReadIds] = useState<Set<string>>(() => loadReadIds());
@@ -89,14 +91,18 @@ export default function Notifikasi() {
 
   const detectNewNotifications = useCallback(
     (oldOrders: NotifOrder[], newOrders: NotifOrder[]) => {
-      const oldIds = new Set(oldOrders.map((o) => String(o.ORDER_ID)));
-      const newlyAdded = newOrders.filter((o) => !oldIds.has(String(o.ORDER_ID)));
+      const sidik = (o: NotifOrder) =>
+        [String(o.ORDER_ID), String(o.STATUS || '').toUpperCase(), String(o.TANGGAL_PROSES || '')].join('|');
+      const oldSet = new Set(oldOrders.map(sidik));
+      // Dulu hanya ORDER_ID baru yang dideteksi, sehingga order yang BERUBAH
+      // STATUS (PENDING -> APPROVED/REJECTED/PICKED) tidak pernah memberi kabar.
+      const newlyAdded = newOrders.filter((o) => !oldSet.has(sidik(o)));
 
       if (newlyAdded.length === 0) return;
 
       const first = newlyAdded[0];
       const status = String(first.STATUS || 'PENDING').toUpperCase();
-      const cabang = CABANG[String(first.ID_CABANG)];
+      const cabang = cabangById(cabangMap, first.ID_CABANG);
       const branchName = cabang ? cabang.pic : String(first.ID_CABANG || '-');
 
       let message = '';
@@ -104,13 +110,17 @@ export default function Notifikasi() {
         if (status === 'PENDING') {
           message = `Order baru dari ${branchName}!`;
         } else {
-          message = `Update: ${first.ORDER_ID}`;
+          message = `Update: ${first.ORDER_ID} — ${status}`;
         }
       } else {
         if (status === 'APPROVED') {
           message = `Order ${first.ORDER_ID} disetujui!`;
         } else if (status === 'REJECTED') {
           message = `Order ${first.ORDER_ID} ditolak.`;
+        } else if (status === 'PICKED') {
+          message = `Order ${first.ORDER_ID} sedang diverifikasi picker.`;
+        } else if (status === 'PENDING') {
+          message = `Order ${first.ORDER_ID} menunggu persetujuan.`;
         }
       }
 
@@ -122,7 +132,7 @@ export default function Notifikasi() {
         sendBrowserNotification(full);
       }
     },
-    [session, sendBrowserNotification],
+    [session, sendBrowserNotification, cabangMap],
   );
 
   const loadNotifications = useCallback(
@@ -137,9 +147,7 @@ export default function Notifikasi() {
         const relevant =
           session?.role === 'admin'
             ? allOrders
-            : allOrders.filter(
-                (o) => String(o.ID_CABANG || '').toUpperCase() === session?.idCabang,
-              );
+            : allOrders.filter((o) => bolehAksesCabang(String(o.ID_CABANG || ''), session));
 
         const sorted = [...relevant].sort((a, b) => {
           const ta = parseAnyDate(a.TANGGAL_ORDER ?? '')?.getTime() ?? 0;
@@ -374,7 +382,7 @@ export default function Notifikasi() {
           <div className="divide-y divide-border">
             {filtered.map((order) => {
               const status = String(order.STATUS || 'PENDING').toUpperCase();
-              const branch = CABANG[String(order.ID_CABANG)] || { pic: '-' };
+              const branch = cabangById(cabangMap, order.ID_CABANG) || { pic: '-' };
               const unread = !readIds.has(String(order.ORDER_ID));
 
               const iconCls =

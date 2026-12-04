@@ -32,3 +32,90 @@ input[type='number'] {
     object-fit: cover;
   }
 }
+
+/* ============================================================
+   CETAK (Print) — laporan & form
+   Shell aplikasi (sidebar, topbar, tombol) disembunyikan, warna
+   dipaksa terbaca di kertas, dan tabel tidak terpotong.
+   ============================================================ */
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  /* Latar gelap aplikasi tidak boleh ikut tercetak. */
+  .dark {
+    --background: 0 0% 100%;
+    --card: 0 0% 100%;
+    --foreground: 0 0% 0%;
+    --muted: 0 0% 96%;
+    --border: 0 0% 80%;
+  }
+
+  /* Elemen navigasi & aksi tidak relevan di kertas. */
+  aside,
+  header,
+  nav,
+  [data-print='hide'],
+  .print\:hidden {
+    display: none !important;
+  }
+
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+  }
+
+  .overflow-x-auto,
+  .overflow-hidden {
+    overflow: visible !important;
+  }
+
+  table {
+    width: 100% !important;
+    min-width: 0 !important;
+    font-size: 10.5pt;
+  }
+
+  thead {
+    display: table-header-group; /* ulangi header di tiap halaman */
+  }
+
+  tr,
+  td,
+  th {
+    page-break-inside: avoid;
+  }
+
+  /* Latar gelap pada badge/baris diganti abu muda agar hemat tinta. */
+  .bg-muted,
+  .bg-muted\/50,
+  .bg-muted\/30,
+  .bg-card {
+    background: #fff !important;
+  }
+
+  .shadow-sm,
+  .shadow,
+  .shadow-md,
+  .shadow-lg {
+    box-shadow: none !important;
+  }
+
+  /* Animasi & efek tidak berguna saat cetak. */
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    text-shadow: none !important;
+  }
+}

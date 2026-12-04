@@ -5,7 +5,8 @@ import { toastError, toastSuccess } from '@/lib/toast';
 
 import { katalog, orders, storeTakes, subscribeCatalog } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
-import { APP, CABANG, CABANG_LIST, SETTINGS, type Barang, type Order, type DetailItem, type StoreTake } from '@/lib/config';
+import { APP, SETTINGS, type Barang, type Order, type DetailItem, type StoreTake } from '@/lib/config';
+import { useCabangMap, cabangById, type CabangMap } from '@/lib/cabang-store';
 import {
   cn,
   formatRupiah,
@@ -13,6 +14,8 @@ import {
   getSequentialNumber,
   parseAnyDate,
   toInt,
+  displayKode,
+  isManualKode,
 } from '@/lib/utils';
 import { useDialog } from '@/lib/dialog';
 import { Button } from '@/components/ui/button';
@@ -114,7 +117,10 @@ function DonutChart({
   return (
     <div className="flex items-center gap-5">
       <svg width="120" height="120" viewBox="0 0 120 120">
-        <circle cx="60" cy="60" r={R} fill="none" stroke="#1e1e3a" strokeWidth="18" />
+        {/* Warna cincin dasar & teks memakai variabel tema. Sebelumnya hardcode
+            gelap (#1e1e3a / #fff) sehingga donut nyaris tak terbaca pada tema
+            terang dan tercetak sebagai kotak hitam. */}
+        <circle cx="60" cy="60" r={R} fill="none" stroke="hsl(var(--muted))" strokeWidth="18" />
         {segs.map((s, i) =>
           s.dash > 0 ? (
             <circle
@@ -125,7 +131,10 @@ function DonutChart({
               fill="none"
               stroke={s.color}
               strokeWidth="18"
-              strokeLinecap="round"
+              // Ujung membulat hanya masuk akal bila segmennya tunggal; untuk
+              // beberapa segmen, ujung bulat saling menutupi dan membuat porsi
+              // tampak lebih besar dari angka sebenarnya.
+              strokeLinecap={segs.filter((x) => x.dash > 0).length === 1 ? 'round' : 'butt'}
               strokeDasharray={`${s.dash} ${C - s.dash}`}
               strokeDashoffset={-s.offset}
               transform="rotate(-90 60 60)"
@@ -133,10 +142,10 @@ function DonutChart({
             />
           ) : null,
         )}
-        <text x="60" y="57" textAnchor="middle" fill="#fff" fontSize="20" fontWeight="bold">
+        <text x="60" y="57" textAnchor="middle" fill="currentColor" fontSize="20" fontWeight="bold">
           {total}
         </text>
-        <text x="60" y="72" textAnchor="middle" fill="#94a3b8" fontSize="10">
+        <text x="60" y="72" textAnchor="middle" fill="currentColor" fontSize="10" opacity="0.6">
           {centerLabel}
         </text>
       </svg>
@@ -246,11 +255,15 @@ const ORDER_SERIES = [
   { key: 'rejected', label: 'Ditolak', color: '#ef4444' },
 ];
 
-const CABANG_SERIES = Object.keys(CABANG).map((id, i) => ({
-  key: id,
-  label: CABANG[id].pic,
-  color: CABANG[id].color || PALETTE[i % PALETTE.length],
-}));
+// Daftar cabang untuk seri grafik dibangun dari data API (lihat
+// lib/cabang-store.ts) supaya cabang baru langsung ikut tampil.
+function buildCabangSeries(map: CabangMap) {
+  return Object.keys(map).map((id, i) => ({
+    key: id,
+    label: map[id].pic || id,
+    color: map[id].color || PALETTE[i % PALETTE.length],
+  }));
+}
 
 function ChartPeriod({
   from,
@@ -400,22 +413,14 @@ function LineChart({
 
 /* ─────────────────────────────────────────────────────────────────────
    RADAR CHART — order per cabang, Januari s/d bulan berjalan (recharts)
-   Jika belum ada order di rentang, tampilkan data contoh supaya
-   bentuk radar terlihat (badge "Contoh data").
+   Bila belum ada order, tampilkan keadaan kosong (bukan angka karangan).
    ───────────────────────────────────────────────────────────────────── */
 
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
-// Data contoh per cabang (index = bulan mulai Januari)
-const RADAR_DUMMY: Record<string, number[]> = {
-  CB001: [14, 18, 12, 22, 17, 25, 20, 28, 16, 19, 24, 21],
-  CB002: [9, 12, 15, 11, 18, 14, 21, 17, 23, 13, 20, 16],
-  CB003: [16, 11, 20, 14, 12, 19, 15, 13, 24, 18, 10, 22],
-  CB004: [7, 14, 10, 16, 21, 12, 18, 22, 15, 11, 19, 13],
-};
-
-function RadarOrderCard({ orders, loading }: { orders: Order[]; loading: boolean }) {
-  const { data, growth, isDummy, rangeLabel } = useMemo(() => {
+function RadarOrderCard({ orders, loading, cabangMap }: { orders: Order[]; loading: boolean; cabangMap: CabangMap }) {
+  const cabangIds = useMemo(() => Object.keys(cabangMap), [cabangMap]);
+  const { data, growth, kosong, rangeLabel } = useMemo(() => {
     const now = new Date();
     const wita = new Date(now.getTime() + APP.timezoneOffset * 3600 * 1000);
     // Januari s/d bulan berjalan (tahun berjalan)
@@ -425,7 +430,7 @@ function RadarOrderCard({ orders, loading }: { orders: Order[]; loading: boolean
     }
     const buckets = months.map((mo) => {
       const row: Record<string, number | string> = { month: mo.label };
-      for (const c of CABANG_LIST) row[c.id] = 0;
+      for (const id of cabangIds) row[id] = 0;
       return row;
     });
     const monthIdx = new Map(months.map((mo, i) => [`${mo.y}-${mo.m}`, i]));
@@ -439,31 +444,27 @@ function RadarOrderCard({ orders, loading }: { orders: Order[]; loading: boolean
       if (typeof buckets[idx][cb] === 'number') buckets[idx][cb] = (buckets[idx][cb] as number) + 1;
     }
     const sum = (b: Record<string, number | string>) =>
-      CABANG_LIST.reduce((a, c) => a + (b[c.id] as number), 0);
+      cabangIds.reduce((a, id) => a + (b[id] as number), 0);
     const total = buckets.reduce((a, b) => a + sum(b), 0);
-    // Belum ada order sama sekali → pakai data contoh supaya bentuk radar terlihat
-    const isDummy = total === 0;
-    if (isDummy) {
-      buckets.forEach((row, i) => {
-        for (const c of CABANG_LIST) {
-          row[c.id] = (RADAR_DUMMY[c.id] || [])[i] ?? 0;
-        }
-      });
-    }
+    // Belum ada order di rentang ini → tampilkan keadaan kosong yang jujur.
+    // Dulu grafiknya diisi angka karangan ("Contoh data") supaya bentuk radar
+    // terlihat; di aplikasi operasional itu menyesatkan — admin bisa mengira
+    // cabang benar-benar punya order sebanyak itu.
+    const kosong = total === 0;
     const cur = sum(buckets[buckets.length - 1]);
     const prev = buckets.length > 1 ? sum(buckets[buckets.length - 2]) : 0;
     const growth = prev > 0 ? ((cur - prev) / prev) * 100 : cur > 0 ? 100 : 0;
     const rangeLabel = months.length > 1
       ? `${months[0].label}–${months[months.length - 1].label} ${months[0].y}`
       : `${months[0].label} ${months[0].y}`;
-    return { data: buckets, growth, isDummy, rangeLabel };
-  }, [orders]);
+    return { data: buckets, growth, kosong, rangeLabel };
+  }, [orders, cabangIds]);
 
   const chartConfig = useMemo(() => {
     const cfg: ChartConfig = {};
-    for (const c of CABANG_LIST) cfg[c.id] = { label: c.pic, color: c.color };
+    for (const id of cabangIds) cfg[id] = { label: cabangMap[id].pic || id, color: cabangMap[id].color };
     return cfg;
-  }, []);
+  }, [cabangIds, cabangMap]);
 
   const growthUp = growth >= 0;
 
@@ -475,9 +476,9 @@ function RadarOrderCard({ orders, loading }: { orders: Order[]; loading: boolean
             <Icon name="chart-mixed" size={16} className="text-brand" />
             Radar Order per Cabang
           </h3>
-          {isDummy ? (
-            <Badge variant="outline" className="border-none bg-info/10 text-info">
-              Contoh data — belum ada order
+          {kosong ? (
+            <Badge variant="outline" className="border-none bg-muted text-muted-foreground">
+              Belum ada order
             </Badge>
           ) : (
             <Badge
@@ -497,32 +498,41 @@ function RadarOrderCard({ orders, loading }: { orders: Order[]; loading: boolean
         </p>
         {loading ? (
           <Skeleton className="h-56 w-full" />
+        ) : kosong ? (
+          <div className="flex h-56 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border text-center text-sm text-muted-foreground">
+            <Icon name="chart-mixed" size={32} className="opacity-40" />
+            <p>Belum ada order pada {rangeLabel}.</p>
+            <p className="text-xs">Grafik akan terisi otomatis begitu cabang mengirim order.</p>
+          </div>
         ) : (
           <ChartContainer config={chartConfig} className="mx-auto aspect-square max-h-[250px]">
             <RadarChart data={data}>
               <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
               <PolarAngleAxis dataKey="month" />
               <PolarGrid strokeDasharray="3 3" />
-              {CABANG_LIST.map((c) => (
+              {cabangIds.map((id) => (
                 <Radar
-                  key={c.id}
-                  name={c.pic}
-                  stroke={`var(--color-${c.id})`}
-                  dataKey={c.id}
-                  fill={`var(--color-${c.id})`}
+                  key={id}
+                  name={cabangMap[id].pic || id}
+                  stroke={`var(--color-${id})`}
+                  dataKey={id}
+                  fill={`var(--color-${id})`}
                   fillOpacity={0.1}
                 />
               ))}
             </RadarChart>
           </ChartContainer>
         )}
-        <div className="mt-2 flex flex-wrap items-center justify-center gap-3 text-xs text-muted-foreground">
-          {CABANG_LIST.map((c) => (
-            <span key={c.id} className="flex items-center gap-1.5">
-              <span className="h-0.5 w-4 rounded-full" style={{ backgroundColor: c.color }} /> {c.pic}
-            </span>
-          ))}
-        </div>
+        {!kosong && (
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-3 text-xs text-muted-foreground">
+            {cabangIds.map((id) => (
+              <span key={id} className="flex items-center gap-1.5">
+                <span className="h-0.5 w-4 rounded-full" style={{ backgroundColor: cabangMap[id].color }} />{' '}
+                {cabangMap[id].pic || id}
+              </span>
+            ))}
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -601,6 +611,8 @@ interface EditItemState {
   stokSistem: number | '';
   stokPicker: string;
   catatanItem: string;
+  /** Barang manual (kode MNL-*): tidak ada di tabel barang, jangan dicari. */
+  isManual: boolean;
 }
 
 function EditModal({
@@ -619,13 +631,14 @@ function EditModal({
   onSaved: () => void;
 }) {
   const { confirm, prompt, dialog } = useDialog();
+  const cabangMap = useCabangMap();
   const [items, setItems] = useState<EditItemState[]>([]);
   const [catatan, setCatatan] = useState('');
   const [saving, setSaving] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
   const [addKode, setAddKode] = useState('');
   const [addQty, setAddQty] = useState(1);
-  const cabang = order ? CABANG[String(order.ID_CABANG || '')] : undefined;
+  const cabang = order ? cabangById(cabangMap, order.ID_CABANG) : undefined;
 
   useEffect(() => {
     if (!order) return;
@@ -649,6 +662,7 @@ function EditModal({
             ? String(d.STOK_PICKER)
             : '',
         catatanItem: String(d.CATATAN_ITEM || ''),
+        isManual: isManualKode(d.KODE_BARANG),
       })),
     );
     setCatatan(String((order as unknown as Record<string, unknown>).CATATAN_ADMIN || ''));
@@ -668,7 +682,7 @@ function EditModal({
     const res = await prompt({
       icon: '✏️',
       title: 'Ubah Quantity',
-      message: `${it.kode} — ${it.nama}\nQty asli: ${it.originalQty}\nQty saat ini: ${it.qty}`,
+      message: `${displayKode(it.kode)} — ${it.nama}\nQty asli: ${it.originalQty}\nQty saat ini: ${it.qty}`,
       placeholder: 'Keterangan perubahan (opsional)...',
       okText: 'Update',
       okVariant: 'secondary',
@@ -694,7 +708,7 @@ function EditModal({
     const res = await prompt({
       icon: '🚫',
       title: 'Tolak Item',
-      message: `${it.kode} — ${it.nama}\nQty: ${it.qty}\nIsi alasan wajib:`,
+      message: `${displayKode(it.kode)} — ${it.nama}\nQty: ${it.qty}\nIsi alasan wajib:`,
       placeholder: 'Contoh: Stok tidak cukup...',
       okText: 'Ya, Tolak',
       okVariant: 'destructive',
@@ -714,7 +728,7 @@ function EditModal({
     const res = await prompt({
       icon: '🗑️',
       title: 'Hapus Item',
-      message: `${it.kode} — ${it.nama}\nQty: ${it.qty}\nIsi alasan wajib:`,
+      message: `${displayKode(it.kode)} — ${it.nama}\nQty: ${it.qty}\nIsi alasan wajib:`,
       placeholder: 'Contoh: Barang tidak tersedia...',
       okText: 'Ya, Hapus',
       okVariant: 'destructive',
@@ -735,13 +749,29 @@ function EditModal({
       toastError('Barang tidak ditemukan di katalog.');
       return;
     }
+    // Cari baris dengan kode sama APA PUN statusnya. Dulu hanya baris APPROVED
+    // yang dicek, sehingga menambah ulang barang yang pernah ditolak/dihapus
+    // menghasilkan DUA baris berkode sama. Akibatnya total dobel, dan
+    // penyimpanan stok picker (yang dicocokkan lewat kode) mengenai dua baris.
     const existingIdx = items.findIndex(
-      (it) => it.itemStatus === 'APPROVED' && it.kode.toUpperCase() === addKode.toUpperCase(),
+      (it) => it.kode.toUpperCase() === addKode.toUpperCase(),
     );
     if (existingIdx >= 0) {
-      const newQty = items[existingIdx].qty + addQty;
-      updateItem(existingIdx, { qty: newQty });
-      toast.info(`Qty ${addKode} bertambah jadi ${newQty}`);
+      const cur = items[existingIdx];
+      if (cur.itemStatus === 'APPROVED') {
+        const newQty = cur.qty + addQty;
+        updateItem(existingIdx, { qty: newQty });
+        toast.info(`Qty ${addKode} bertambah jadi ${newQty}`);
+      } else {
+        // Hidupkan kembali baris yang tadinya ditolak/dihapus — bukan duplikat.
+        updateItem(existingIdx, {
+          itemStatus: 'APPROVED',
+          qty: addQty,
+          reason: '',
+          originalQty: cur.originalQty || addQty,
+        });
+        toastSuccess(`${cur.nama} diaktifkan kembali dengan qty ${addQty}`);
+      }
     } else {
       const newItem: EditItemState = {
         kode: String(barang.KODE_BARANG),
@@ -758,6 +788,7 @@ function EditModal({
         stokSistem: toNum(barang.STOK),
         stokPicker: '',
         catatanItem: '',
+        isManual: false,
       };
       setItems((prev) => [...prev, newItem]);
       toastSuccess(`${newItem.nama} ditambahkan`);
@@ -770,9 +801,20 @@ function EditModal({
     const errors: string[] = [];
     items.forEach((it) => {
       if ((it.itemStatus === 'REJECTED' || it.itemStatus === 'DELETED') && !it.reason.trim()) {
-        errors.push(`${it.kode} belum ada alasan`);
+        errors.push(`${displayKode(it.kode)} belum ada alasan`);
       }
     });
+    // Kode ganda pada baris aktif membuat subtotal dan stok picker ambigu.
+    const seen = new Map<string, number>();
+    items.forEach((it) => {
+      if (it.itemStatus !== 'APPROVED') return;
+      const k = it.kode.trim().toUpperCase();
+      if (!k) return;
+      seen.set(k, (seen.get(k) || 0) + 1);
+    });
+    for (const [kode, n] of seen) {
+      if (n > 1) errors.push(`${displayKode(kode)} muncul ${n} kali`);
+    }
     return errors;
   };
 
@@ -836,6 +878,9 @@ function EditModal({
           stokSistem: it.stokSistem === '' ? 0 : it.stokSistem,
           stokPicker: it.stokPicker,
           catatanItem: it.catatanItem,
+          // Tanpa penanda ini, backend mencari kode MNL-* di tabel barang dan
+          // menolak seluruh penyimpanan ("Barang tidak ada").
+          isManual: it.isManual,
         })),
       });
       if (result.status === 'ok') {
@@ -969,7 +1014,7 @@ function EditModal({
                   <div className="flex flex-wrap items-start justify-between gap-2 md:contents">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-xs font-bold text-brand">{it.kode}</span>
+                        <span className="font-mono text-xs font-bold text-brand">{displayKode(it.kode)}</span>
                         {badge.label && (
                           <Badge variant="outline" className={cn('gap-1', badge.cls)}>
                             {badge.label}
@@ -1210,6 +1255,7 @@ type DashboardTab = 'dashboard' | 'orders' | 'katalog' | 'cabang' | 'takes';
 export default function Dashboard() {
   const { session } = useAuth();
   const { confirm, prompt, dialog } = useDialog();
+  const cabangMap = useCabangMap();
   const [tab, setTab] = useState<DashboardTab>('dashboard');
   const [ordersList, setOrdersList] = useState<Order[]>([]);
   const [katalogList, setKatalogList] = useState<Barang[]>([]);
@@ -1431,17 +1477,17 @@ export default function Dashboard() {
 
   const perCabangStacked = useMemo(
     () =>
-      Object.keys(CABANG).map((id) => {
+      Object.keys(cabangMap).map((id) => {
         const o = ordersList.filter((x) => String(x.ID_CABANG || '').toUpperCase() === id);
         return {
           id,
-          pic: CABANG[id].pic,
+          pic: cabangMap[id].pic || id,
           pending: o.filter((x) => String(x.STATUS || '').toUpperCase() === 'PENDING').length,
           approved: o.filter((x) => String(x.STATUS || '').toUpperCase() === 'APPROVED').length,
           rejected: o.filter((x) => String(x.STATUS || '').toUpperCase() === 'REJECTED').length,
         };
       }),
-    [ordersList],
+    [ordersList, cabangMap],
   );
   // Leaderboard "Pesanan per Cabang" — data sama dengan perCabangStacked, gaya podium + ranking
   const cabangLeaderboard = useMemo(() => {
@@ -1508,6 +1554,19 @@ export default function Dashboard() {
     });
   }, [ordersList, orderSearch, orderFilter]);
 
+  // Tabel order dirender bertahap. Dengan ribuan order, merender semuanya
+  // sekaligus membuat tab berat dan menggulir jadi tersendat — terutama di
+  // HP kasir. Tombol "muat lebih banyak" menambah 50 baris per klik.
+  const ORDERS_PAGE_SIZE = 50;
+  const [visibleOrders, setVisibleOrders] = useState(ORDERS_PAGE_SIZE);
+  useEffect(() => {
+    setVisibleOrders(ORDERS_PAGE_SIZE);
+  }, [orderSearch, orderFilter]);
+  const shownOrders = useMemo(
+    () => filteredOrders.slice(0, visibleOrders),
+    [filteredOrders, visibleOrders],
+  );
+
   const katalogCategories = useMemo(
     () =>
       [...new Set(katalogList.map((b) => String(b.KATEGORI || '').trim()).filter(Boolean))].sort(),
@@ -1564,7 +1623,7 @@ export default function Dashboard() {
   );
 
   const quickApprove = async (order: Order) => {
-    const cabang = CABANG[String(order.ID_CABANG || '')];
+    const cabang = cabangById(cabangMap, order.ID_CABANG);
     const ok = await confirm({
       icon: '✅',
       title: 'Setujui Pesanan?',
@@ -1576,7 +1635,7 @@ export default function Dashboard() {
   };
 
   const quickReject = async (order: Order) => {
-    const cabang = CABANG[String(order.ID_CABANG || '')];
+    const cabang = cabangById(cabangMap, order.ID_CABANG);
     const alasan = await prompt({
       icon: '❌',
       title: 'Tolak Seluruh Pesanan',
@@ -1796,7 +1855,7 @@ export default function Dashboard() {
                             <td className="py-2.5">
                               <span className="flex items-center gap-1.5">
                                 <Icon name="shop" size={14} className="text-brand" />
-                                {CABANG[String(o.ID_CABANG)]?.pic || '-'}
+                                {cabangById(cabangMap, o.ID_CABANG)?.pic || '-'}
                               </span>
                             </td>
                             <td className="py-2.5 text-center">{((o.DETAIL as unknown[]) || []).length}</td>
@@ -1876,7 +1935,7 @@ export default function Dashboard() {
                           <div className="min-w-0 flex-1">
                             <span className="font-mono text-xs font-bold">{o.ORDER_ID}</span>{' '}
                             <span className="text-muted-foreground">
-                              dari {CABANG[String(o.ID_CABANG)]?.pic || '-'} · {o.ID_CABANG}
+                              dari {cabangById(cabangMap, o.ID_CABANG)?.pic || '-'} · {o.ID_CABANG}
                             </span>
                           </div>
                           <span className="shrink-0 text-xs text-muted-foreground">
@@ -1909,7 +1968,7 @@ export default function Dashboard() {
               <LineChartCard
                 title="Tren per Cabang"
                 icon="chart-connected"
-                series={CABANG_SERIES}
+                series={buildCabangSeries(cabangMap)}
                 classify={classifyByCabang}
                 orders={ordersList}
                 loading={loading}
@@ -1931,7 +1990,7 @@ export default function Dashboard() {
                 orders={ordersList}
                 loading={loading}
               />
-              <RadarOrderCard orders={ordersList} loading={loading} />
+              <RadarOrderCard orders={ordersList} loading={loading} cabangMap={cabangMap} />
             </div>
           </div>
         </div>
@@ -1993,7 +2052,7 @@ export default function Dashboard() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredOrders.map((o, i) => {
+                  {shownOrders.map((o, i) => {
                     const st = String(o.STATUS || 'PENDING').toUpperCase();
                     return (
                       <tr key={String(o.ORDER_ID)} className="border-b border-border/60 last:border-0">
@@ -2002,7 +2061,7 @@ export default function Dashboard() {
                         <td className="p-3">
                           <span className="flex items-center gap-1.5">
                             <Icon name="shop" size={14} className="text-brand" />
-                            {CABANG[String(o.ID_CABANG)]?.pic || '-'}
+                            {cabangById(cabangMap, o.ID_CABANG)?.pic || '-'}
                           </span>
                         </td>
                         <td className="whitespace-nowrap p-3">{formatWita(o.TANGGAL_ORDER)}</td>
@@ -2034,6 +2093,20 @@ export default function Dashboard() {
               </table>
             </div>
           )}
+        {filteredOrders.length > shownOrders.length && (
+          <div className="flex flex-col items-center gap-2 pt-1">
+            <p className="text-xs text-muted-foreground">
+              Menampilkan {shownOrders.length} dari {filteredOrders.length} order
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setVisibleOrders((n) => n + ORDERS_PAGE_SIZE)}
+            >
+              Muat {Math.min(ORDERS_PAGE_SIZE, filteredOrders.length - shownOrders.length)} lagi
+            </Button>
+          </div>
+        )}
         </div>
       )}
 
@@ -2137,7 +2210,7 @@ export default function Dashboard() {
       {/* TAB: CABANG */}
       {tab === 'cabang' && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {Object.values(CABANG).map((cb) => {
+          {Object.values(cabangMap).map((cb) => {
             const branchOrders = ordersList.filter(
               (o) => String(o.ID_CABANG || '').toUpperCase() === cb.id,
             );

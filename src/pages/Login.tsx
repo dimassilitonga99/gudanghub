@@ -9,15 +9,12 @@ import { useAuth } from '@/context/AuthContext';
 import { auth, katalog, orders, prewarmAppScript } from '@/lib/api';
 import { API_URL, ROUTES } from '@/lib/config';
 import {
-  clearSession,
   getLastUsername,
   getSession,
   homeRouteForSession,
   isSessionValid,
-  setLastUsername,
-  setSession,
 } from '@/lib/session';
-import { simpleHash, sleep } from '@/lib/utils';
+import { sleep } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -31,74 +28,26 @@ import { GradientShimmer } from '@/components/ui/gradient-shimmer';
 
 const CRED_CACHE_KEY = 'gudanghub_login_cache';
 
-interface CachedUser {
-  username?: string;
-  nama?: string;
-  role?: string;
-  idCabang?: string | null;
-}
-
-function getCachedLogin(username: string, password: string): CachedUser | null {
+/**
+ * Cache kredensial untuk login instan SENGAJA DIHAPUS.
+ *
+ * Alasan: (1) isinya dipercaya begitu saja, sehingga siapa pun yang dapat
+ * mengubah localStorage bisa menaikkan role-nya sendiri di UI; (2) bentuk respons
+ * Worker yang bersarang membuat cache tersimpan kosong sehingga login kedua di
+ * perangkat yang sama selalu gagal; (3) jalur ini menambah satu request login di
+ * latar belakang setiap kali dipakai.
+ *
+ * Login sekarang selalu diverifikasi server (satu request; Worker sudah
+ * dihangatkan lewat prewarm), jadi lebih aman tanpa terasa lebih lambat.
+ */
+function purgeLegacyCredCache(): void {
   try {
-    const raw = localStorage.getItem(CRED_CACHE_KEY);
-    if (!raw) return null;
-    const cache = JSON.parse(raw) as {
-      hash?: string;
-      user?: CachedUser;
-      time?: number;
-    };
-    if (!cache || !cache.hash || !cache.user || !cache.time) return null;
-    if (Date.now() - cache.time > 7 * 24 * 60 * 60 * 1000) {
-      localStorage.removeItem(CRED_CACHE_KEY);
-      return null;
-    }
-    if (simpleHash(username.toLowerCase() + ':' + password) !== cache.hash) return null;
-    return cache.user;
+    localStorage.removeItem(CRED_CACHE_KEY);
   } catch {
-    return null;
+    /* ignore */
   }
 }
 
-function setCachedLogin(username: string, password: string, user: CachedUser): void {
-  try {
-    const hash = simpleHash(username.toLowerCase() + ':' + password);
-    localStorage.setItem(
-      CRED_CACHE_KEY,
-      JSON.stringify({ hash, user, time: Date.now() }),
-    );
-  } catch {
-    /* storage penuh */
-  }
-}
-
-async function verifyInBackground(username: string, password: string): Promise<void> {
-  try {
-    const result = await auth.login({ username, password });
-    if (result.status === 'ok' && result.user) {
-      setCachedLogin(username, password, result.user as CachedUser);
-      // Simpan token asli ke sesi live — tanpa ini sesi memakai token palsu
-      // 'cached-...' dan request API berikutnya ditolak (AUTH_REQUIRED → logout).
-      setSession(
-        result.user as CachedUser,
-        typeof result.access_token === 'string' ? result.access_token : null,
-        typeof result.refresh_token === 'string'
-          ? result.refresh_token
-          : typeof result.token === 'string'
-            ? result.token
-            : null,
-      );
-    } else if (result.status === 'error') {
-      // Kredensial sudah tidak valid (mis. password diganti) → akhiri sesi cached.
-      localStorage.removeItem(CRED_CACHE_KEY);
-      clearSession();
-      if (!window.location.pathname.includes('login')) {
-        window.location.href = ROUTES.login;
-      }
-    }
-  } catch {
-    /* offline — cache tetap dipakai */
-  }
-}
 
 function prewarm() {
   prewarmAppScript();
@@ -108,7 +57,7 @@ function prewarm() {
 }
 
 export default function Login() {
-  const { login, restoreSession } = useAuth();
+  const { login } = useAuth();
   const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -135,6 +84,9 @@ export default function Login() {
   };
 
   useEffect(() => {
+    // Bersihkan sisa cache kredensial format lama (bisa berisi role yang bisa
+    // dimanipulasi). Login sekarang selalu diverifikasi ke server.
+    purgeLegacyCredCache();
     const s = getSession();
     if (isSessionValid(s)) {
       navigate(homeRouteForSession(s), { replace: true });
@@ -177,43 +129,34 @@ export default function Login() {
     }
 
     setLoading(true);
+    setLoadingText('Memverifikasi...');
 
-    // ═══ STRATEGI 1: Cache kredensial (login instan) ═══
-    const cachedUser = getCachedLogin(u, password);
-    if (cachedUser) {
-      setLoadingText('Masuk...');
-      try {
-        const s = await restoreSession(cachedUser, 'cached-' + Date.now());
-        setLastUsername(remember ? s.username : '');
-        toast.success('Selamat datang, ' + (s.nama || s.username) + '!', { duration: 2000 });
-        await sleep(200);
-        navigate(homeRouteForSession(s), { replace: true });
-        void verifyInBackground(u, password);
-        return;
-      } catch (err) {
-        setLoading(false);
-        showError((err as Error).message || 'Login gagal. Coba lagi.');
-        return;
-      }
-    }
-
-    // ═══ STRATEGI 2: Server (retry agresif 3x) ═══
+    // Satu jalur saja: verifikasi ke server.
+    //
+    // Dulu ada jalur "login instan" dari cache kredensial di localStorage. Jalur
+    // itu (a) memercayai role dari localStorage, (b) menyimpan objek user kosong
+    // karena respons Worker bersarang, sehingga login kedua selalu gagal, dan
+    // (c) mengirim request login kedua di latar belakang. Sekarang dihapus.
+    //
+    // Percobaan ulang HANYA untuk gangguan jaringan. Mengulang saat password
+    // salah akan menghabiskan kuota anti brute-force server (8 percobaan /
+    // 15 menit) sehingga 3 kali salah ketik = akun terkunci.
     let result: Awaited<ReturnType<typeof login>> | null = null;
     let lastErr: Error | null = null;
-    const maxAttempts = 3;
+    const maxAttempts = 2;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      setLoadingText(`Memverifikasi... (${attempt}/${maxAttempts})`);
       try {
         result = await login(u, password, remember);
         break;
       } catch (err) {
         lastErr = err as Error;
-        console.warn('[Login] Attempt ' + attempt + '/' + maxAttempts + ' failed:', (err as Error).message);
-        if (attempt < maxAttempts) {
-          setLoadingText('Mencoba lagi...');
-          await sleep(500);
-        }
+        const code = String((err as { code?: string }).code || '');
+        const bolehUlang = code === 'NETWORK_ERROR' || code === 'UPSTREAM_DOWN';
+        console.warn('[Login] percobaan ' + attempt + '/' + maxAttempts + ' gagal:', lastErr.message, code);
+        if (!bolehUlang || attempt === maxAttempts) break;
+        setLoadingText('Koneksi bermasalah, mencoba lagi...');
+        await sleep(800);
       }
     }
 
@@ -229,19 +172,12 @@ export default function Login() {
       return;
     }
 
-    setCachedLogin(u, password, {
-      username: result.username,
-      nama: result.nama,
-      role: result.role,
-      idCabang: result.idCabang,
-    });
-
     toast.success('Selamat datang, ' + (result.nama || result.username) + '!', { duration: 2000 });
 
     try {
       prewarmAppScript();
       if (result.role === 'admin') {
-        // Hangatkan cache getOrders saat login → dashboard langsung render instan
+        // Hangatkan cache getOrders saat login -> dashboard langsung render instan
         orders.getAll({ cache: true, timeout: 45000, maxRetries: 0 }).catch(() => {});
       } else {
         katalog.getAll({ cache: false, timeout: 45000, maxRetries: 0 }).catch(() => {});
@@ -263,6 +199,7 @@ export default function Login() {
       { replace: true },
     );
   };
+
 
   const submitForgot = async () => {
     if (forgotLoading) return;

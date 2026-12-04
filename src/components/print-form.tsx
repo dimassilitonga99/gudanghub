@@ -3,8 +3,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { toastError, toastSuccess } from '@/lib/toast';
 
-import { CABANG } from '@/lib/config';
-import { chunkArray, formatTanggalCetak, toInt } from '@/lib/utils';
+import { useCabangMap, cabangById } from '@/lib/cabang-store';
+import { chunkArray, formatTanggalCetak, toInt, displayKode, downloadJpgPages } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -235,7 +235,7 @@ function buildPage(
                 <td style={{ ...cell, color: '#00B050', fontWeight: 800 }}>
                   {it.qty} {String(it.satuan || 'PCS').toUpperCase()}
                 </td>
-                <td style={{ ...cell, padding: '4px 6px', fontSize: 12 }}>{it.kode}</td>
+                <td style={{ ...cell, padding: '4px 6px', fontSize: 12 }}>{displayKode(it.kode)}</td>
                 <td style={{ ...cell, padding: '4px 6px', fontSize: 12, lineHeight: 1.25 }}>
                   {String(it.nama || '').toUpperCase()}
                   {it.catatanItem ? (
@@ -297,6 +297,7 @@ export default function PrintFormModal({
 }: PrintFormProps) {
   const [busy, setBusy] = useState(false);
   const pagesRef = useRef<HTMLDivElement>(null);
+  const cabangMap = useCabangMap();
 
   const activeItems = useMemo(
     () => items.filter((it) => String(it.itemStatus).toUpperCase() !== 'DELETED'),
@@ -306,7 +307,7 @@ export default function PrintFormModal({
     const chunks = chunkArray(activeItems, PRINT_ITEMS_PER_PAGE);
     return chunks.length === 0 ? [[]] : chunks;
   }, [activeItems]);
-  const cabang = CABANG[idCabang];
+  const cabang = cabangById(cabangMap, idCabang);
   const pic = String(cabang?.pic || 'SUPERVISOR').toUpperCase();
   const tanggalStr = formatTanggalCetak(tanggalCetak);
 
@@ -350,7 +351,6 @@ export default function PrintFormModal({
       const el = pagesRef.current;
       if (!el) return;
       const pageEls = Array.from(el.querySelectorAll<HTMLElement>('.print-sheet'));
-      const { downloadJpgPages } = await import('@/lib/utils');
       await downloadJpgPages(pageEls, `Form-Order-${orderId}`, (done, total) => {
         toast.info(`Memproses halaman ${done}/${total}...`);
       });

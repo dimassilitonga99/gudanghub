@@ -3,13 +3,16 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { orders as ordersApi } from '@/lib/api';
-import { CABANG, ROUTES, type Order } from '@/lib/config';
+import { ROUTES, type Order } from '@/lib/config';
+import { useCabangMap, cabangById } from '@/lib/cabang-store';
 import {
   formatWita,
   formatTimeAgo,
   getInitials,
   parseAnyDate,
   cn,
+  bolehAksesCabang,
+  cabangMilikSaya,
 } from '@/lib/utils';
 import { useAuth } from '@/context/AuthContext';
 import { getSessionRemainingMinutes, logout as doLogout } from '@/lib/session';
@@ -37,6 +40,7 @@ const STATUS_INFO: Record<string, { icon: string; color: string; label: string }
 export default function Profil() {
   const { session } = useAuth();
   const { confirm, dialog } = useDialog();
+  const cabangMap = useCabangMap();
   const [remaining, setRemaining] = useState(() => getSessionRemainingMinutes());
   const [activities, setActivities] = useState<ActivityItem[] | null>(null);
   const [activityError, setActivityError] = useState(false);
@@ -62,7 +66,7 @@ export default function Profil() {
       const relevant =
         session?.role === 'admin'
           ? allOrders
-          : allOrders.filter((o) => String(o.ID_CABANG || '').toUpperCase() === session?.idCabang);
+          : allOrders.filter((o) => bolehAksesCabang(String(o.ID_CABANG || ''), session));
       const sorted = [...relevant].sort((a, b) => {
         const ta = parseAnyDate(a.TANGGAL_ORDER ?? '')?.getTime() ?? 0;
         const tb = parseAnyDate(b.TANGGAL_ORDER ?? '')?.getTime() ?? 0;
@@ -95,10 +99,20 @@ export default function Profil() {
   if (!session) return null;
 
   const isAdmin = session.role === 'admin';
-  const cabang = CABANG[String(session.idCabang)];
-  const homeRoute = isAdmin ? ROUTES.dashboard : `${ROUTES.order}?cabang=${session.idCabang || ''}`;
+  const milik = cabangMilikSaya(session);
+  const cabang = milik.length === 1 ? cabangById(cabangMap, milik[0]) : undefined;
+  const cabangLabel = isAdmin ? 'Gudang Pusat' : milik.join(', ') || '-';
+  const homeRoute = isAdmin
+    ? ROUTES.dashboard
+    : session.role === 'picker'
+      ? ROUTES.picker
+      : `${ROUTES.order}?cabang=${encodeURIComponent(milik[0] || '')}`;
 
-  const roleLabel = isAdmin ? 'Admin Gudang Pusat' : `Cabang ${session.idCabang || ''}`;
+  const roleLabel = isAdmin
+    ? 'Admin Gudang Pusat'
+    : session.role === 'picker'
+      ? `Picker — ${milik.join(', ') || '-'}`
+      : `Cabang ${milik.join(', ') || '-'}`;
 
   const remainingText =
     remaining <= 0
@@ -141,7 +155,7 @@ export default function Profil() {
           </div>
           <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Cabang</div>
           <div className="mt-0.5 text-sm font-bold">
-            {isAdmin ? 'Gudang Pusat' : cabang ? cabang.nama : session.idCabang || '-'}
+            {isAdmin ? 'Gudang Pusat' : cabang ? cabang.nama : cabangLabel}
           </div>
           <div className="text-xs text-muted-foreground">
             {isAdmin
@@ -289,7 +303,7 @@ export default function Profil() {
               {activities.map((order, i) => {
                 const status = String(order.STATUS || 'PENDING').toUpperCase();
                 const info = STATUS_INFO[status] || STATUS_INFO.PENDING;
-                const branch = CABANG[String(order.ID_CABANG)];
+                const branch = cabangById(cabangMap, order.ID_CABANG);
                 const branchName = branch ? branch.pic : String(order.ID_CABANG || '-');
                 return (
                   <div key={i} className="flex items-start gap-3 px-4 py-3">

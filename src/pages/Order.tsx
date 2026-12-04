@@ -7,9 +7,9 @@ import { toastError, toastSuccess } from '@/lib/toast';
 
 import { katalog as katalogApi, orders as ordersApi, cart as cartApi, scan as scanApi, callApi, subscribeCatalog } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
+import { useCabangMap, cabangById } from '@/lib/cabang-store';
 import {
   APP,
-  CABANG,
   KATEGORI_MANUAL,
   SATUAN_OPTIONS,
   getKategoriIcon,
@@ -29,6 +29,8 @@ import {
   chunkArray,
   formatTanggalCetak,
   downloadJpgPages,
+  displayKode,
+  clientOrderId,
 } from '@/lib/utils';
 import { useDialog } from '@/lib/dialog';
 import { Button } from '@/components/ui/button';
@@ -1030,6 +1032,7 @@ function PreOrderDialog({
   const [jpgProgress, setJpgProgress] = useState('');
   const [printScene, setPrintScene] = useState(false);
   const previewRef = useRef<HTMLDivElement | null>(null);
+  const cabangMap = useCabangMap();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const printSceneRef = useRef(printScene);
@@ -1116,7 +1119,7 @@ function PreOrderDialog({
     }
   };
 
-  const cabang = CABANG[branchId] || { nama: '-', pic: '-' };
+  const cabang = cabangById(cabangMap, branchId) || { nama: '-', pic: '-' };
   const pic = String(cabang.pic || 'SUPERVISOR').toUpperCase();
   const tgl = formatTanggalCetak(tanggalOrder);
 
@@ -1734,9 +1737,9 @@ function HistoryTab({
                     <Icon name="package" size={12} className="mt-0.5 shrink-0 text-muted-foreground" />
                     <span className="text-foreground/80">
                       {details.length
-                        ? details.slice(0, 3).map((d) => (
-                            <span key={String(d.KODE_BARANG)}>
-                              {d.KODE_BARANG} × {d.QTY}
+                        ? details.slice(0, 3).map((d, di) => (
+                            <span key={`${String(d.KODE_BARANG)}-${di}`}>
+                              {displayKode(d.KODE_BARANG)} × {d.QTY}
                               {d.CATATAN_ITEM && (
                                 <span className="italic text-danger"> ({d.CATATAN_ITEM})</span>
                               )}
@@ -2142,9 +2145,11 @@ export default function Order() {
   const { session } = useAuth();
   const { confirm, prompt, dialog } = useDialog();
   const dragTabs = useDragScrollX();
+  const cabangMap = useCabangMap();
   const username = session?.username || '';
   const branchId = String(session?.idCabang || '').trim().toUpperCase();
-  const branchPic = session?.nama || (CABANG[branchId] ? CABANG[branchId].pic : '') || '-';
+  const branchPic =
+    session?.nama || cabangById(cabangMap, branchId)?.pic || '-';
 
   const [tab, setTab] = useState<OrderTab>(() => {
     const h = window.location.hash.replace('#', '');
@@ -2463,6 +2468,9 @@ export default function Order() {
         nomorOrder: config.nomorOrder,
         tanggalOrder: fmtWITADateInput(config.tanggalOrder),
         catatan: fullCatatan,
+        // Kunci idempoten: retry jaringan memakai ID sama -> backend tidak
+        // membuat order kedua.
+        clientOrderId: clientOrderId(),
         items: items.map((i) => ({
           kode: i.kode,
           nama: i.nama,
@@ -2509,6 +2517,7 @@ export default function Order() {
         nomorOrder: config.nomorOrder,
         tanggalOrder: fmtWITADateInput(config.tanggalOrder),
         catatan: fullCatatan,
+        clientOrderId: clientOrderId(),
         items: items.map((i) => ({
           kode: i.kode,
           nama: i.nama,
@@ -2519,7 +2528,7 @@ export default function Order() {
           stokGudang: i.stokGudang === '' ? '' : Number(i.stokGudang),
           stokToko: i.stokToko === '' ? '' : Number(i.stokToko),
           stokSistem: i.stokSistem === '' ? 0 : Number(i.stokSistem),
-          isManual: false,
+          isManual: Boolean(i.isManual),
           catatanItem: i.catatanItem || '',
         })),
       });

@@ -5,8 +5,9 @@ import { toastError, toastSuccess } from '@/lib/toast';
 
 import { orders as ordersApi, callApi } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
-import { CABANG, type Order, type DetailItem } from '@/lib/config';
-import { cn, formatWita, parseAnyDate } from '@/lib/utils';
+import { useCabangMap, cabangById } from '@/lib/cabang-store';
+import { type Order, type DetailItem } from '@/lib/config';
+import { cn, formatWita, parseAnyDate, cabangMilikSaya, witaDayRange, displayKode } from '@/lib/utils';
 import { useDialog } from '@/lib/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -42,13 +43,24 @@ function padZ(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+// Semua batas tanggal dihitung di WITA (+08:00), bukan zona waktu perangkat.
+// Basis = tengah malam WITA hari ini, disimpan sebagai UTC supaya aritmetika
+// "kurangi N hari" tetap benar walau perangkat memakai zona lain.
+function witaTodayBase(): Date {
+  const w = new Date(Date.now() + 8 * 3600 * 1000);
+  return new Date(Date.UTC(w.getUTCFullYear(), w.getUTCMonth(), w.getUTCDate()));
+}
 function formatDateInput(d: Date): string {
-  return `${d.getFullYear()}-${padZ(d.getMonth() + 1)}-${padZ(d.getDate())}`;
+  return `${d.getUTCFullYear()}-${padZ(d.getUTCMonth() + 1)}-${padZ(d.getUTCDate())}`;
+}
+function shiftDays(base: Date, days: number): Date {
+  return new Date(base.getTime() - days * 24 * 60 * 60 * 1000);
 }
 
 export default function Picker() {
   const { session } = useAuth();
   const { confirm, dialog } = useDialog();
+  const cabangMap = useCabangMap();
 
   const [allOrders, setAllOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
@@ -65,10 +77,11 @@ export default function Picker() {
   pickerDataRef.current = pickerData;
 
   const assignedCabang = useMemo(() => {
-    const raw = String(session?.idCabang || '').trim().toUpperCase();
-    if (raw) return raw.split(',').map((c) => c.trim()).filter(Boolean);
-    return Object.keys(CABANG);
-  }, [session?.idCabang]);
+    const milik = cabangMilikSaya(session);
+    if (milik.length) return milik;
+    // Admin/picker tanpa batasan cabang melihat semua cabang terdaftar.
+    return Object.keys(cabangMap);
+  }, [session, cabangMap]);
 
   const savePickerData = useCallback((data: Record<string, PickerItemData>) => {
     setPickerData(data);
@@ -151,7 +164,7 @@ export default function Picker() {
   }, [loadOrders]);
 
   const applyQuickDate = useCallback((type: string) => {
-    const today = new Date();
+    const today = witaTodayBase();
     let from = '';
     let to = formatDateInput(today);
     switch (type) {
@@ -159,20 +172,17 @@ export default function Picker() {
         from = formatDateInput(today);
         break;
       case 'yesterday': {
-        const y = new Date(today);
-        y.setDate(y.getDate() - 1);
+        const y = shiftDays(today, 1);
         from = formatDateInput(y);
         to = formatDateInput(y);
         break;
       }
       case 'week': {
-        const w = new Date(today);
-        w.setDate(w.getDate() - 7);
-        from = formatDateInput(w);
+        from = formatDateInput(shiftDays(today, 7));
         break;
       }
       case 'month': {
-        const m = new Date(today.getFullYear(), today.getMonth(), 1);
+        const m = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
         from = formatDateInput(m);
         break;
       }
@@ -201,18 +211,16 @@ export default function Picker() {
         filtered = filtered.filter((o) => String(o.ID_CABANG || '').toUpperCase() === filterToko);
       }
       if (filterDateFrom || filterDateTo) {
+        // Perbandingan memakai batas hari WITA (+08:00). Dulu memakai tengah
+        // malam waktu perangkat, sehingga filter tanggal bisa meleset satu hari.
+        const fromMs = (filterDateFrom ? witaDayRange(filterDateFrom)?.from.getTime() : undefined);
+        const toMs = (filterDateTo ? witaDayRange(filterDateTo)?.to.getTime() : undefined);
         filtered = filtered.filter((o) => {
           const orderDate = parseAnyDate(String(o.TANGGAL_ORDER || ''));
           if (!orderDate || orderDate.getTime() === 0) return false;
-          const orderDateOnly = new Date(orderDate.getFullYear(), orderDate.getMonth(), orderDate.getDate());
-          if (filterDateFrom) {
-            const [y, m, d] = filterDateFrom.split('-').map(Number);
-            if (orderDateOnly < new Date(y, m - 1, d)) return false;
-          }
-          if (filterDateTo) {
-            const [y, m, d] = filterDateTo.split('-').map(Number);
-            if (orderDateOnly > new Date(y, m - 1, d)) return false;
-          }
+          const t = orderDate.getTime();
+          if (fromMs !== undefined && t < fromMs) return false;
+          if (toMs !== undefined && t > toMs) return false;
           return true;
         });
       }
@@ -370,7 +378,7 @@ export default function Picker() {
     let msg = 'Tidak ada order';
     if (filter !== 'ALL') msg += ` status "${filter}"`;
     if (filterToko) {
-      const tokoInfo = CABANG[filterToko];
+      const tokoInfo = cabangById(cabangMap, filterToko);
       msg += ` dari ${tokoInfo ? tokoInfo.nama : filterToko}`;
     }
     if (filterDateFrom || filterDateTo) msg += ' pada periode terpilih';
@@ -426,7 +434,7 @@ export default function Picker() {
             Semua Toko ({assignedCabang.length} cabang, {allOrders.length} order)
           </option>
           {assignedCabang.map((cabangId) => {
-            const info = CABANG[cabangId] || { nama: cabangId };
+            const info = cabangById(cabangMap, cabangId) || { nama: cabangId };
             return (
               <option key={cabangId} value={cabangId}>
                 {cabangId} — {info.nama} ({tokoCounts[cabangId] || 0} order)
@@ -551,7 +559,7 @@ export default function Picker() {
           </div>
           {filtered.map((order) => {
             const status = String(order.STATUS || 'PENDING').toUpperCase();
-            const branch = CABANG[String(order.ID_CABANG || '')] || { nama: '-', pic: '-' };
+            const branch = cabangById(cabangMap, order.ID_CABANG) || { nama: '-', pic: '-' };
             const details = itemsOf(order);
             const canEdit = status === 'PENDING' || status === 'PICKED';
 
@@ -661,7 +669,7 @@ export default function Picker() {
                               )}
                             </div>
                             <div className="mt-0.5 truncate font-mono text-[11px] font-bold tracking-wide text-brand">
-                              {item.KODE_BARANG || '-'}
+                              {displayKode(item.KODE_BARANG)}
                               <span className="font-sans font-normal text-muted-foreground"> · {item.SATUAN || 'PCS'}</span>
                             </div>
                           </div>

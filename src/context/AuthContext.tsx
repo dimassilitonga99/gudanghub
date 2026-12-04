@@ -16,7 +16,7 @@ import {
   setSession as saveSession,
   type SessionData,
 } from '@/lib/session';
-import { auth } from '@/lib/api';
+import { auth, clearAllDataCache } from '@/lib/api';
 import { setAuthRequiredHandler } from '@/lib/api';
 import { ROUTES } from '@/lib/config';
 
@@ -51,7 +51,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (username: string, password: string, remember = false): Promise<SessionData> => {
       const result = await auth.login({ username, password });
       if (result.status !== 'ok') {
-        throw new Error(String(result.message || 'Login gagal.'));
+        const err = new Error(String(result.message || 'Login gagal.')) as Error & { code?: string };
+        err.code = String(result.code || '');
+        throw err;
       }
       const user = (result.user as { username?: string; nama?: string; role?: string; idCabang?: string | null }) || {};
       
@@ -83,6 +85,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(() => {
+    // Cache data ikut dibersihkan. Dulu hanya sesi yang dihapus, sehingga akun
+    // berikutnya di perangkat yang sama sempat melihat order/katalog milik akun
+    // sebelumnya (kebocoran data antar cabang).
+    clearAllDataCache();
     clearSession();
     setSessionState(null);
     window.location.href = ROUTES.login;
@@ -90,6 +96,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setAuthRequiredHandler(() => {
+      clearAllDataCache();
       clearSession();
       setSessionState(null);
       if (!window.location.pathname.includes('login')) {

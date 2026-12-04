@@ -1,6 +1,6 @@
 import { fetchEventSource } from '@microsoft/fetch-event-source';
 import { API_URL, SETTINGS } from './config';
-import { getSession } from './session';
+import { getSession, touchSession } from './session';
 
 export { API_URL };
 
@@ -85,6 +85,7 @@ async function handleAuthRequired(): Promise<void> {
 
   // Refresh failed, clear session and logout
   try {
+    clearAllDataCache();
     sessionStorage.removeItem('gudanghub_session');
     localStorage.removeItem('gudanghub_session');
     localStorage.removeItem('gudanghub_session_refresh');
@@ -124,10 +125,25 @@ interface LSCacheEntry {
   data: ApiResult;
 }
 
+// Cache localStorage DIPISAH per akun. Tanpa ini, akun B yang login di perangkat
+// yang sama melihat data akun A (order, katalog, cabang) sebelum request
+// pertamanya selesai — kebocoran data antar cabang.
+function lsUserTag(): string {
+  try {
+    const s = getSession();
+    return String(s?.username || 'anon').toLowerCase().replace(/[^a-z0-9._-]/g, '_');
+  } catch {
+    return 'anon';
+  }
+}
+
+function lsKey(action: string): string {
+  return `${LS_CACHE_PREFIX}${lsUserTag()}_${action}`;
+}
+
 function getLSCache(action: string): { data: ApiResult; time: number; age: number } | null {
   try {
-    const key = LS_CACHE_PREFIX + action;
-    const raw = localStorage.getItem(key);
+    const raw = localStorage.getItem(lsKey(action));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as LSCacheEntry;
     if (!parsed || !parsed.time || !parsed.data) return null;
@@ -139,9 +155,8 @@ function getLSCache(action: string): { data: ApiResult; time: number; age: numbe
 
 function setLSCache(action: string, data: ApiResult): void {
   try {
-    const key = LS_CACHE_PREFIX + action;
     localStorage.setItem(
-      key,
+      lsKey(action),
       JSON.stringify({ time: Date.now(), data } satisfies LSCacheEntry),
     );
   } catch (e) {
@@ -188,8 +203,28 @@ export function subscribeCatalog(onItems: (items: Record<string, unknown>[], sna
             if (kode) row.KODE_BARANG = kode;
           }
           const result: ApiResult = { status: 'ok', data: items };
-          memCache.set('getBarang::{}', { data: result, time: Date.now() });
-          setLSCache('getBarang', result);
+          // GABUNGKAN delta ke katalog yang sudah ada — jangan menimpa.
+          // Dulu stream menimpa cache dengan hanya barang yang berubah, sehingga
+          // katalog 5.000 item menyusut jadi beberapa baris setelah satu edit.
+          const prev = getLSCache('getBarang');
+          const prevList = prev && Array.isArray(prev.data?.data)
+            ? (prev.data.data as Record<string, unknown>[])
+            : null;
+          let merged: ApiResult = result;
+          if (prevList && prevList.length > items.length) {
+            const byKode = new Map<string, Record<string, unknown>>();
+            for (const row of prevList) {
+              const k = String(row.KODE_BARANG || '').toUpperCase();
+              if (k) byKode.set(k, row);
+            }
+            for (const row of items) {
+              const k = String(row.KODE_BARANG || '').toUpperCase();
+              if (k) byKode.set(k, { ...byKode.get(k), ...row });
+            }
+            merged = { status: 'ok', data: Array.from(byKode.values()) };
+          }
+          memCache.set('getBarang::{}', { data: merged, time: Date.now() });
+          setLSCache('getBarang', merged);
           catalogListeners.forEach((listener) => listener(items, false));
         } catch { /* ignore malformed stream messages */ }
       },
@@ -223,16 +258,34 @@ export function subscribeCatalog(onItems: (items: Record<string, unknown>[], sna
 
 export function clearLSCache(action?: string): void {
   try {
-    if (action) {
-      localStorage.removeItem(LS_CACHE_PREFIX + action);
-    } else {
-      Object.keys(localStorage).forEach((k) => {
-        if (k.startsWith(LS_CACHE_PREFIX)) localStorage.removeItem(k);
-      });
-    }
+    const tag = lsUserTag();
+    const suffix = action ? `_${action}` : '';
+    Object.keys(localStorage).forEach((k) => {
+      if (!k.startsWith(LS_CACHE_PREFIX)) return;
+      // Buang key milik akun ini; key akun lain (dan key format lama tanpa tag)
+      // juga dibersihkan karena isinya tidak lagi bisa dipastikan milik siapa.
+      const rest = k.slice(LS_CACHE_PREFIX.length);
+      const punyaTag = rest.startsWith(tag + '_');
+      if (action) {
+        if (rest === action || (punyaTag && rest === tag + suffix)) localStorage.removeItem(k);
+      } else {
+        localStorage.removeItem(k);
+      }
+    });
   } catch {
     /* ignore */
   }
+}
+
+/**
+ * Bersihkan SEMUA cache data (memori + localStorage) milik akun mana pun.
+ * Dipakai saat logout / sesi dicabut, supaya akun berikutnya di perangkat yang
+ * sama tidak pernah melihat data akun sebelumnya.
+ */
+export function clearAllDataCache(): void {
+  memCache.clear();
+  pendingRequests.clear();
+  clearLSCache();
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -324,23 +377,12 @@ async function apiPostForm(action: string, payload: Record<string, unknown>, tim
   return await parseResponse(text);
 }
 
-async function apiGetQuery(action: string, payload: Record<string, unknown>, timeout: number): Promise<ApiResult> {
-  const body = JSON.stringify({ ...attachToken(action, payload), action });
-  const url =
-    API_URL +
-    '?action=' +
-    encodeURIComponent(action) +
-    '&payload=' +
-    encodeURIComponent(body) +
-    '&t=' +
-    Date.now();
-  if (url.length > 7000) {
-    throw new Error('Payload terlalu besar.');
-  }
-  const response = await fetchWithTimeout(url, { cache: 'no-store' }, timeout);
-  const text = await response.text();
-  return await parseResponse(text);
-}
+// CATATAN: jalur GET dengan payload di query string SUDAH DIHAPUS.
+//
+// Payload GET memuat token sesi di URL, sehingga token ikut tercatat di log
+// Cloudflare, riwayat browser, dan header Referer — kebocoran kredensial yang
+// tidak perlu. POST FormData sudah bekerja di semua jaringan yang mendukung
+// HTTPS, jadi tidak ada kemampuan yang hilang.
 
 // ─────────────────────────────────────────────────────────────────────────
 // EXECUTE WITH RETRY
@@ -353,23 +395,16 @@ async function executeWithRetry(
   maxRetries: number,
 ): Promise<ApiResult> {
   let lastError: Error | null = null;
-  // Payload besar (mis. gambar base64) HANYA lewat POST FormData —
-  // fallback GET dibuang karena URL tak muat & errornya menyesatkan.
-  const isBig = JSON.stringify(payload).length > 6000;
-  const strategies: Array<(a: string, p: Record<string, unknown>, t: number) => Promise<ApiResult>> =
-    action === 'login' || isBig ? [apiPostForm] : [apiPostForm, apiGetQuery];
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    for (const strategy of strategies) {
-      try {
-        const result = await strategy(action, payload, timeout);
-        if (result && result.status) {
-          return result;
-        }
-      } catch (error) {
-        lastError = error as Error;
-        console.warn('[API]', strategy.name, 'attempt', attempt, 'failed:', (error as Error).message);
+    try {
+      const result = await apiPostForm(action, payload, timeout);
+      if (result && result.status) {
+        return result;
       }
+    } catch (error) {
+      lastError = error as Error;
+      console.warn('[API] attempt', attempt, 'failed:', (error as Error).message);
     }
     if (attempt < maxRetries) {
       const delayMs = Math.min(1000 * Math.pow(2, attempt - 1), 3000);
@@ -424,6 +459,11 @@ export async function callApi(
 
   const promise = executeWithRetry(action, payload, timeout, maxRetries)
     .then(async (result) => {
+      // Sesi diperpanjang hanya saat request benar-benar sah. 403/429 TIDAK
+      // boleh memicu logout: itu masalah izin/kuota, bukan sesi mati.
+      if (result && result.status === 'ok' && PUBLIC_ACTIONS.indexOf(action) === -1) {
+        touchSession();
+      }
       if (result && result.code === 'AUTH_REQUIRED' && PUBLIC_ACTIONS.indexOf(action) === -1) {
         await handleAuthRequired();
       }
@@ -591,9 +631,23 @@ export function clearPending(): void {
 // ─────────────────────────────────────────────────────────────────────────
 
 export const auth = {
-  login(data: Record<string, unknown>): Promise<ApiResult> {
+  /**
+   * Login. Respons Worker berbentuk `{ status:'ok', token, user:{username,nama,role,idCabang} }`.
+   * Field user DIRATAKAN di sini supaya semua pemanggil (lama maupun baru) membaca
+   * `result.role` / `result.idCabang` dengan benar. Dulu `Login.tsx` membaca field
+   * datar sehingga cache kredensial tersimpan `{}` dan login kedua di perangkat
+   * yang sama selalu gagal sampai localStorage dibersihkan.
+   */
+  async login(data: Record<string, unknown>): Promise<ApiResult> {
     clearPending();
-    return callApi('login', data, { dedupe: false, cache: false, timeout: 45000, maxRetries: 2 });
+    const result = await callApi('login', data, { dedupe: false, cache: false, timeout: 45000, maxRetries: 2 });
+    const user = result && typeof result.user === 'object' && result.user !== null
+      ? (result.user as Record<string, unknown>)
+      : null;
+    if (result?.status === 'ok' && user) {
+      return { ...result, ...user, user };
+    }
+    return result;
   },
   changePassword(data: Record<string, unknown>): Promise<ApiResult> {
     return callApi('changePassword', data, { dedupe: false, timeout: 20000 });

@@ -3,8 +3,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toastError } from '@/lib/toast';
 
 import { orders as ordersApi } from '@/lib/api';
-import { CABANG, type Order } from '@/lib/config';
-import { formatRupiah, formatWita, parseAnyDate, cn } from '@/lib/utils';
+import { useCabangMap, cabangById } from '@/lib/cabang-store';
+import { SETTINGS, type Order } from '@/lib/config';
+import { formatRupiah, formatWita, parseAnyDate, cn, cabangMilikSaya, witaDayRange, todayWita } from '@/lib/utils';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -46,7 +47,8 @@ function formatDateOnly(value: string | undefined | null): string {
 }
 
 export default function Laporan() {
-  const { session } = useAuth();
+  const { session, isAdmin } = useAuth();
+  const cabangMap = useCabangMap();
   const [ordersList, setOrdersList] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -56,6 +58,9 @@ export default function Laporan() {
   const [filterFrom, setFilterFrom] = useState('');
   const [filterTo, setFilterTo] = useState('');
   const [printedAt, setPrintedAt] = useState(() => new Date());
+  // Tabel bisa berisi sampai 200 order; render semuanya sekaligus membuat
+  // halaman berat di ponsel. Cetak tetap mencetak SEMUA baris (lihat `printed`).
+  const [visibleRows, setVisibleRows] = useState(SETTINGS.itemsPerPage);
 
   const loadData = useCallback(async () => {
     try {
@@ -76,6 +81,13 @@ export default function Laporan() {
 
   const filtered = useMemo(() => {
     let list = ordersList;
+    // Pertahanan berlapis: backend sudah membatasi lewat SCOPED_ROLES, tetapi
+    // layar tetap tidak boleh menampilkan cabang di luar hak sesi (mis. cache
+    // lama, atau akun multi-cabang "CB002,CB003,CB004").
+    if (!isAdmin) {
+      const milik = cabangMilikSaya(session);
+      list = list.filter((o) => milik.includes(String(o.ID_CABANG || '').toUpperCase()));
+    }
     if (filterCabang) {
       list = list.filter((o) => String(o.ID_CABANG || '').toUpperCase() === filterCabang);
     }
@@ -83,35 +95,38 @@ export default function Laporan() {
       list = list.filter((o) => String(o.STATUS || '').toUpperCase() === filterStatus);
     }
     if (filterPeriod !== 'all') {
-      const now = new Date();
-      const cutoff = new Date();
+      // Batas periode dihitung di WITA (+08:00), bukan zona waktu perangkat.
+      // Dulu "Hari Ini" memakai tengah malam waktu lokal sehingga order pagi
+      // WITA bisa hilang saat perangkat disetel ke zona lain.
+      const nowMs = Date.now();
+      const todayStart = witaDayRange(todayWita())?.from.getTime() ?? nowMs;
+      const day = 24 * 60 * 60 * 1000;
+      let cutoffMs = Number.NEGATIVE_INFINITY;
       switch (filterPeriod) {
         case 'today':
-          cutoff.setHours(0, 0, 0, 0);
+          cutoffMs = todayStart;
           break;
         case 'week':
-          cutoff.setDate(now.getDate() - 7);
+          cutoffMs = nowMs - 7 * day;
           break;
         case 'month':
-          cutoff.setDate(now.getDate() - 30);
+          cutoffMs = nowMs - 30 * day;
           break;
         case 'quarter':
-          cutoff.setMonth(now.getMonth() - 3);
+          cutoffMs = nowMs - 91 * day;
           break;
         case 'year':
-          cutoff.setFullYear(now.getFullYear() - 1);
+          cutoffMs = nowMs - 365 * day;
           break;
       }
       list = list.filter((o) => {
         const orderDate = parseAnyDate(o.TANGGAL_ORDER ?? '');
-        return orderDate !== null && orderDate >= cutoff;
+        return orderDate !== null && orderDate.getTime() >= cutoffMs;
       });
     }
     if (filterFrom || filterTo) {
-      const fromRaw = filterFrom ? new Date(filterFrom + 'T00:00:00').getTime() : Number.NEGATIVE_INFINITY;
-      const toRaw = filterTo ? new Date(filterTo + 'T23:59:59.999').getTime() : Number.POSITIVE_INFINITY;
-      const fromMs = Number.isNaN(fromRaw) ? Number.NEGATIVE_INFINITY : fromRaw;
-      const toMs = Number.isNaN(toRaw) ? Number.POSITIVE_INFINITY : toRaw;
+      const fromMs = (filterFrom ? witaDayRange(filterFrom)?.from.getTime() : undefined) ?? Number.NEGATIVE_INFINITY;
+      const toMs = (filterTo ? witaDayRange(filterTo)?.to.getTime() : undefined) ?? Number.POSITIVE_INFINITY;
       list = list.filter((o) => {
         const orderDate = parseAnyDate(o.TANGGAL_ORDER ?? '');
         if (!orderDate) return false;
@@ -120,7 +135,7 @@ export default function Laporan() {
       });
     }
     return list;
-  }, [ordersList, filterCabang, filterStatus, filterPeriod, filterFrom, filterTo]);
+  }, [ordersList, filterCabang, filterStatus, filterPeriod, filterFrom, filterTo, isAdmin, session]);
 
   const setRange = (from: string, to: string) => {
     setFilterFrom(from);
@@ -163,7 +178,10 @@ export default function Laporan() {
     let grandPending = 0;
     let grandApproved = 0;
     let grandRejected = 0;
-    const rows = Object.entries(CABANG).map(([id, info]) => {
+    // Admin melihat semua cabang; akun cabang/picker hanya cabangnya sendiri.
+    const milik = cabangMilikSaya(session);
+    const daftarCabang = Object.entries(cabangMap).filter(([id]) => isAdmin || milik.includes(id));
+    const rows = daftarCabang.map(([id, info]) => {
       const branchOrders = filtered.filter((o) => String(o.ID_CABANG || '').toUpperCase() === id);
       const total = branchOrders.length;
       const pending = countByStatus(branchOrders, 'PENDING');
@@ -178,7 +196,7 @@ export default function Laporan() {
     });
     const grandRate = grandTotal > 0 ? Math.round((grandApproved / grandTotal) * 100) : 0;
     return { rows, grandTotal, grandPending, grandApproved, grandRejected, grandRate };
-  }, [filtered]);
+  }, [filtered, isAdmin, session, cabangMap]);
 
   const sorted = useMemo(() => {
     return [...filtered].sort((a, b) => {
@@ -190,8 +208,18 @@ export default function Laporan() {
 
   const printReport = () => {
     setPrintedAt(new Date());
+    // Saat dicetak, semua baris harus ikut — bukan hanya halaman yang terlihat.
+    setVisibleRows(Number.POSITIVE_INFINITY);
     setTimeout(() => window.print(), 100);
   };
+
+  // Reset jendela tampil setiap filter berubah, supaya pengguna selalu mulai
+  // dari halaman pertama dan tidak melihat tabel kosong.
+  useEffect(() => {
+    setVisibleRows(SETTINGS.itemsPerPage);
+  }, [filterCabang, filterStatus, filterPeriod, filterFrom, filterTo]);
+
+  const shownRows = useMemo(() => sorted.slice(0, visibleRows), [sorted, visibleRows]);
 
   const metaCreatedBy = session?.nama || session?.username || '-';
 
@@ -247,19 +275,28 @@ export default function Laporan() {
             <Icon name="shop" size={12} />
             Cabang
           </label>
-          <Select value={filterCabang} onValueChange={setFilterCabang}>
-            <SelectTrigger>
-              <SelectValue placeholder="Semua Cabang" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="">Semua Cabang</SelectItem>
-              {Object.entries(CABANG).map(([id, info]) => (
-                <SelectItem key={id} value={id}>
-                  {id} — {info.nama}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {isAdmin ? (
+            <Select value={filterCabang} onValueChange={setFilterCabang}>
+              <SelectTrigger>
+                <SelectValue placeholder="Semua Cabang" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">Semua Cabang</SelectItem>
+                {Object.entries(cabangMap).map(([id, info]) => (
+                  <SelectItem key={id} value={id}>
+                    {id} — {info.nama}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            // Akun cabang/picker tidak boleh memilih cabang lain — tampilkan
+            // cabangnya saja, tanpa dropdown yang menyesatkan.
+            <div className="flex h-9 items-center gap-1.5 rounded-md border border-input bg-muted/40 px-2 text-sm font-semibold">
+              <Icon name="shop" size={13} />
+              {cabangMilikSaya(session).join(', ') || '-'}
+            </div>
+          )}
         </div>
         <div>
           <label className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -517,9 +554,9 @@ export default function Laporan() {
                     </tr>
                   </thead>
                   <tbody>
-                    {sorted.map((order, i) => {
+                    {shownRows.map((order, i) => {
                       const status = String(order.STATUS || 'PENDING').toUpperCase();
-                      const branch = CABANG[String(order.ID_CABANG)] || { pic: '-' };
+                      const branch = cabangById(cabangMap, order.ID_CABANG) || { pic: '-' };
                       const itemCount = (order.DETAIL as DetailItem[] | undefined)?.length || 0;
                       const total = calcTotal(order);
                       const statusIcon =
@@ -567,6 +604,20 @@ export default function Laporan() {
                     })}
                   </tbody>
                 </table>
+              </div>
+            )}
+            {sorted.length > shownRows.length && (
+              <div className="flex flex-col items-center gap-2 border-t border-border px-4 py-3 print:hidden">
+                <p className="text-xs text-muted-foreground">
+                  Menampilkan {shownRows.length} dari {sorted.length} order
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setVisibleRows((n) => n + SETTINGS.itemsPerPage)}
+                >
+                  Muat {Math.min(SETTINGS.itemsPerPage, sorted.length - shownRows.length)} lagi
+                </Button>
               </div>
             )}
           </Card>

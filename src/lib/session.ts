@@ -74,6 +74,31 @@ export function clearSession(): boolean {
   }
 }
 
+/**
+ * Perpanjang masa berlaku sesi setelah aktivitas sah (sliding expiry).
+ *
+ * Sesi 8 jam yang kaku membuat pengguna di tengah shift tiba-tiba ter-logout
+ * saat menyimpan order. Selama aplikasi dipakai, sesi ikut bergerak maju.
+ * Tidak menulis apa pun bila sesi sudah tidak valid (jangan menghidupkan
+ * kembali sesi yang sudah mati).
+ */
+export function touchSession(): void {
+  try {
+    const raw = sessionStorage.getItem(SESSION.key);
+    if (!raw) return;
+    const s = JSON.parse(raw) as SessionData;
+    if (!s || !s.expires) return;
+    if (!['admin', 'cabang', 'picker'].includes(String(s.role || ''))) return;
+    if (new Date(s.expires).getTime() <= Date.now()) return;
+    const next = new Date(Date.now() + SESSION.durationHours * 60 * 60 * 1000);
+    // Tulis paling sering sekali per menit agar tidak membanjiri storage.
+    if (next.getTime() - new Date(s.expires).getTime() < 60 * 1000) return;
+    sessionStorage.setItem(SESSION.key, JSON.stringify({ ...s, expires: next.toISOString() }));
+  } catch {
+    /* ignore */
+  }
+}
+
 export function isSessionValid(currentSession: SessionData | null = null): boolean {
   const s = currentSession || getSession();
   if (!s || !s.expires) return false;
