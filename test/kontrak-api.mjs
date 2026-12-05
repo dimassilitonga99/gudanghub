@@ -146,6 +146,90 @@ if (adaApi) {
   console.log('Kontrak nama field hanya diuji dari sisi web.');
 }
 
+// ── Kontrak Worker: setiap aksi yang dipanggil web harus punya `case` ────
+//
+// Kenapa diuji: kalau web memanggil aksi yang lupa ditambahkan ke Worker,
+// jawabannya adalah "Action tidak dikenal" - pesan yang terlihat seperti
+// kesalahan pengguna, bukan kesalahan pemasangan. Fitur yang sudah selesai di
+// API dan web menjadi tidak bisa dipakai sama sekali di produksi, tanpa satu
+// pun error saat build.
+const KANDIDAT_WORKER = [
+  resolve(akar, '../cf-workers/gudanghub-proxy/worker.js'),
+  resolve(akar, '../Documents/cf-workers/gudanghub-proxy/worker.js'),
+  resolve(akar, '../../Documents/cf-workers/gudanghub-proxy/worker.js'),
+];
+const adaWorker = KANDIDAT_WORKER.find((p) => existsSync(p)) || null;
+
+if (adaWorker) {
+  console.log('\nsisi Worker (gudanghub-proxy ditemukan)');
+  const workerJs = readFileSync(adaWorker, 'utf8');
+
+  // Semua aksi yang mungkin dikirim web.
+  const aksiWeb = [...apiTs.matchAll(/callApi\('([A-Za-z]+)'/g)].map((m) => m[1]);
+  const unik = [...new Set(aksiWeb)];
+
+  // Semua label `case "..."` di Worker.
+  const caseWorker = new Set([...workerJs.matchAll(/case\s+"([A-Za-z]+)"\s*:/g)].map((m) => m[1]));
+
+  tes('ada aksi yang terbaca dari api.ts', () => {
+    assert.ok(unik.length >= 20, 'hanya terbaca ' + unik.length + ' aksi, pola callApi berubah?');
+  });
+
+  tes('setiap aksi web punya case di Worker', () => {
+    const hilang = unik.filter((a) => !caseWorker.has(a));
+    assert.deepEqual(
+      hilang,
+      [],
+      'aksi ini dipanggil web tetapi tidak ditangani Worker: ' + hilang.join(', ')
+    );
+  });
+
+  tes('setiap aksi pengiriman punya case di Worker', () => {
+    const aksiKirim = [
+      'getPengiriman',
+      'getPengirimanDetail',
+      'getPengirimanTimeline',
+      'getLaporanPicker',
+      'mulaiStok',
+      'laporanPicker',
+      'reviewPengiriman',
+      'setujuiRevisi',
+      'siapkanPengiriman',
+      'cekChecker',
+      'terbitkanDokumen',
+      'batalDokumen',
+      'bukaGembok',
+    ];
+    const hilang = aksiKirim.filter((a) => !caseWorker.has(a));
+    assert.deepEqual(hilang, [], 'aksi pengiriman tidak ditangani Worker: ' + hilang.join(', '));
+  });
+
+  tes('setiap aksi pengubah status pengiriman dipetakan ke path REST', () => {
+    // Kalau aksi ada di `case` tetapi tidak ada di PATH_AKSI, Worker akan
+    // memanggil `/pengiriman/<id>/undefined` - 404 yang menyamar sebagai
+    // "order tidak ditemukan".
+    const blok = workerJs.slice(workerJs.indexOf('const PATH_AKSI'));
+    const isi = blok.slice(0, blok.indexOf('};'));
+    for (const a of [
+      'mulaiStok',
+      'laporanPicker',
+      'reviewPengiriman',
+      'setujuiRevisi',
+      'siapkanPengiriman',
+      'cekChecker',
+      'terbitkanDokumen',
+      'batalDokumen',
+      'bukaGembok',
+    ]) {
+      assert.match(isi, new RegExp('\\b' + a + '\\s*:'), a + ' tidak ada di PATH_AKSI');
+    }
+    assert.doesNotMatch(isi, /undefined/, 'PATH_AKSI tidak boleh berisi undefined');
+  });
+} else {
+  console.log('\nsisi Worker TIDAK DIPERIKSA: gudanghub-proxy tidak ditemukan.');
+  for (const p of KANDIDAT_WORKER) console.log('  ' + p);
+}
+
 console.log('');
 if (process.exitCode) console.error('ADA TES GAGAL');
 else console.log('SEMUA ' + lulus + ' TES LULUS');
