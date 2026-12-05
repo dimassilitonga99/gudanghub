@@ -279,10 +279,23 @@ export const ROUTES = {
   users: '/users',
 } as const;
 
-export type Role = 'admin' | 'cabang' | 'picker';
+export type Role = 'admin' | 'cabang' | 'picker' | 'checker';
 
+/**
+ * Halaman pertama setelah login, per peran.
+ *
+ * PENTING: hasilnya HARUS rute yang benar-benar mengizinkan peran itu (lihat
+ * `roles` tiap rute di App.tsx). Kalau tidak, pengguna akan terlempar ke rute
+ * yang menolaknya, dan penolakan itu mengarah balik ke sini — loop tanpa henti.
+ * `test/peran-web.mjs` menjaga aturan ini untuk semua peran.
+ *
+ * `checker` sementara diarahkan ke Profil karena meja kerjanya (halaman
+ * Pengiriman) baru dibuat di Task 12. Ini harus diganti ke ROUTES.pengiriman
+ * begitu rute itu ada.
+ */
 export function getHomeRoute(role: string): string {
   if (role === 'picker') return ROUTES.picker;
+  if (role === 'checker') return ROUTES.profil;
   return role === 'admin' ? ROUTES.dashboard : ROUTES.order;
 }
 

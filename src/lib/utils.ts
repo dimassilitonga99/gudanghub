@@ -150,9 +150,18 @@ export function clientOrderId(): string {
  * `===` sehingga akun multi-cabang tidak pernah cocok dan tidak pernah melihat
  * datanya sendiri.
  */
+/**
+ * Cabang milik sesi ini. Kosong = tidak dibatasi (melihat semua cabang).
+ *
+ * `admin` dan `checker` sama-sama tidak dibatasi cabang: admin mengawasi semua,
+ * dan checker memeriksa muatan untuk semua cabang yang ikut dalam satu truk
+ * (lihat SCOPED_ROLES di API). Kalau checker tidak disebut di sini, ia akan
+ * dianggap punya nol cabang dan tidak melihat data apa pun.
+ */
 export function cabangMilikSaya(session?: { idCabang?: string | null; role?: string } | null): string[] {
   if (!session) return [];
-  if (String(session.role || '').toLowerCase() === 'admin') return [];
+  const peran = String(session.role || '').toLowerCase();
+  if (peran === 'admin' || peran === 'checker') return [];
   return String(session.idCabang || '')
     .split(',')
     .map((s) => s.trim().toUpperCase())
@@ -160,13 +169,14 @@ export function cabangMilikSaya(session?: { idCabang?: string | null; role?: str
     .filter((v, i, arr) => arr.indexOf(v) === i);
 }
 
-/** true bila sesi ini boleh melihat data cabang `id` (admin = semua). */
+/** true bila sesi ini boleh melihat data cabang `id` (admin & checker = semua). */
 export function bolehAksesCabang(
   id: string | null | undefined,
   session?: { idCabang?: string | null; role?: string } | null,
 ): boolean {
   if (!session) return false;
-  if (String(session.role || '').toLowerCase() === 'admin') return true;
+  const peran = String(session.role || '').toLowerCase();
+  if (peran === 'admin' || peran === 'checker') return true;
   const milik = cabangMilikSaya(session);
   return milik.includes(String(id || '').trim().toUpperCase());
 }

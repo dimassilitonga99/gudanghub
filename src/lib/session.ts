@@ -163,9 +163,14 @@ export function getHomeRoute(role: string): string {
 
 export function homeRouteForSession(s: SessionData | null): string {
   if (!s) return ROUTES.login;
-  if (s.role === 'admin') return ROUTES.dashboard;
-  if (s.role === 'picker') return ROUTES.picker;
-  return s.idCabang ? `${ROUTES.order}?cabang=${encodeURIComponent(s.idCabang)}` : ROUTES.order;
+  // Hanya `cabang` yang butuh parameter cabang di URL. Peran lain memakai satu
+  // sumber kebenaran di config.ts. Dulu berkas ini menyalin logika peran
+  // sendiri, dan `checker` terlewat sehingga diarahkan ke /order yang
+  // menolaknya -> loop redirect.
+  if (s.role === 'cabang') {
+    return s.idCabang ? `${ROUTES.order}?cabang=${encodeURIComponent(s.idCabang)}` : ROUTES.order;
+  }
+  return getHomeRouteFromConfig(s.role);
 }
 
 export function logout(redirectAfter = true): void {

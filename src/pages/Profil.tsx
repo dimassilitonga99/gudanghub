@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { orders as ordersApi } from '@/lib/api';
-import { ROUTES, type Order } from '@/lib/config';
+import { ROUTES, getHomeRoute, type Order } from '@/lib/config';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
 import {
   formatWita,
@@ -101,18 +101,26 @@ export default function Profil() {
   const isAdmin = session.role === 'admin';
   const milik = cabangMilikSaya(session);
   const cabang = milik.length === 1 ? cabangById(cabangMap, milik[0]) : undefined;
-  const cabangLabel = isAdmin ? 'Gudang Pusat' : milik.join(', ') || '-';
+  const cabangLabel = isAdmin
+    ? 'Gudang Pusat'
+    : session.role === 'checker'
+      ? 'Semua cabang'
+      : milik.join(', ') || '-';
+  // Satu sumber kebenaran (config.ts). Dulu ada salinan logika peran di sini
+  // yang tidak mengenal `checker`.
   const homeRoute = isAdmin
     ? ROUTES.dashboard
-    : session.role === 'picker'
-      ? ROUTES.picker
-      : `${ROUTES.order}?cabang=${encodeURIComponent(milik[0] || '')}`;
+    : session.role === 'cabang'
+      ? `${ROUTES.order}?cabang=${encodeURIComponent(milik[0] || '')}`
+      : getHomeRoute(session.role);
 
   const roleLabel = isAdmin
     ? 'Admin Gudang Pusat'
     : session.role === 'picker'
-      ? `Picker — ${milik.join(', ') || '-'}`
-      : `Cabang ${milik.join(', ') || '-'}`;
+      ? `Picker - ${milik.join(', ') || '-'}`
+      : session.role === 'checker'
+        ? 'Checker - semua cabang'
+        : `Cabang ${milik.join(', ') || '-'}`;
 
   const remainingText =
     remaining <= 0

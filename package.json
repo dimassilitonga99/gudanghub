@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build && node scripts/build-sw.mjs",
     "preview": "vite preview",
-    "test": "node test/lib-utils.mjs",
+    "test": "node test/lib-utils.mjs && node test/peran-web.mjs",
     "deploy": "npm run build && npx wrangler pages deploy dist --project-name=gudanghub --commit-dirty=true"
   },
   "devDependencies": {

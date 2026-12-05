@@ -2,7 +2,7 @@ import { Icon } from '../components/ui/icon';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
-import { CABANG, ROUTES } from '@/lib/config';
+import { CABANG, ROUTES, getHomeRoute } from '@/lib/config';
 import { useAuth } from '@/context/AuthContext';
 import { GradientShimmer } from '@/components/ui/gradient-shimmer';
 import { GlobeLive } from '@/components/ui/cobe-globe-live';
@@ -772,13 +772,10 @@ function ParticlesCanvas() {
 export default function Landing() {
   const { session } = useAuth();
   const navigate = useNavigate();
-  const homeRoute = session
-    ? session.role === 'admin'
-      ? ROUTES.dashboard
-      : session.role === 'picker'
-        ? ROUTES.picker
-        : ROUTES.order
-    : ROUTES.login;
+  // Satu sumber kebenaran (config.ts). Dulu ada salinan logika peran di sini
+  // yang tidak mengenal `checker`, sehingga checker diarahkan ke rute yang
+  // menolaknya lalu terlempar balik ke landing -> loop.
+  const homeRoute = session ? getHomeRoute(session.role) : ROUTES.login;
   const [splash, setSplash] = useState(true);
   const [splashHidden, setSplashHidden] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);

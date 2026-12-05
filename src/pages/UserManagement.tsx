@@ -31,7 +31,12 @@ interface CabangRow {
   alamat: string;
 }
 
-const ROLE_LABEL: Record<string, string> = { admin: 'Admin', cabang: 'Cabang', picker: 'Picker' };
+const ROLE_LABEL: Record<string, string> = {
+  admin: 'Admin',
+  cabang: 'Cabang',
+  picker: 'Picker',
+  checker: 'Checker',
+};
 
 const USER_KOSONG = {
   id: 0, username: '', nama: '', role: 'cabang',
@@ -82,7 +87,9 @@ export default function UserManagement() {
       username: uForm.username.trim(),
       nama: uForm.nama.trim(),
       role: uForm.role,
-      idCabang: uForm.role === 'admin' ? '' : uForm.idCabang,
+      // Checker tidak terikat cabang; kirim kosong supaya server tidak menuntut
+      // cabang_id (dan tidak menyimpannya sebagai sisa pilihan sebelumnya).
+      idCabang: uForm.role === 'admin' || uForm.role === 'checker' ? '' : uForm.idCabang,
       cabangAkses: uForm.role === 'picker' ? uForm.cabangAkses : [],
       active: uForm.active,
       password: uForm.password.trim() || undefined,
@@ -322,13 +329,20 @@ export default function UserManagement() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="admin">Admin — lihat semua cabang</SelectItem>
-                    <SelectItem value="cabang">Cabang — hanya cabangnya</SelectItem>
-                    <SelectItem value="picker">Picker — hanya cabangnya</SelectItem>
+                    <SelectItem value="admin">Admin - lihat semua cabang</SelectItem>
+                    <SelectItem value="cabang">Cabang - hanya cabangnya</SelectItem>
+                    <SelectItem value="picker">Picker - hanya cabangnya</SelectItem>
+                    <SelectItem value="checker">Checker - periksa muatan, semua cabang</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              {uForm.role === 'picker' ? (
+              {uForm.role === 'checker' ? (
+                <p className="text-xs text-muted-foreground">
+                  Checker memeriksa fisik barang saat muat untuk semua cabang, jadi tidak
+                  terikat satu cabang. Yang menyiapkan barang (picker) tidak boleh memeriksa
+                  sendiri.
+                </p>
+              ) : uForm.role === 'picker' ? (
                 <div className="space-y-1.5">
                   <Label>Cabang yang bisa diakses</Label>
                   <div className="flex flex-wrap gap-1.5">

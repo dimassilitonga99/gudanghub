@@ -1,0 +1,196 @@
+// Tes peran di sisi web.
+//
+// Kenapa diuji: peran `checker` baru. Kalau ia tidak dikenali di sini, ia akan
+// diam-diam diperlakukan sebagai cabang dan melihat menu yang salah, atau
+// diarahkan ke halaman yang tidak boleh dibukanya. Keduanya tidak akan
+// ketahuan dari typecheck.
+//
+// Jalankan: node test/peran-web.mjs
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { loadTsModule } from './helpers/load-ts.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const config = await loadTsModule(resolve(here, '../src/lib/config.ts'), 'config.mjs');
+const session = await loadTsModule(resolve(here, '../src/lib/session.ts'), 'session.mjs');
+
+const SEMUA_PERAN = ['admin', 'cabang', 'picker', 'checker'];
+
+let lulus = 0;
+const tes = (nama, fn) => {
+  try {
+    fn();
+    lulus++;
+    console.log('  ok  ' + nama);
+  } catch (e) {
+    console.error('  GAGAL  ' + nama);
+    console.error('         ' + e.message);
+    process.exitCode = 1;
+  }
+};
+
+// Peta rute -> peran yang diizinkan, dibaca dari App.tsx (sumber sebenarnya).
+// Diurai PER BLOK <Route>, bukan dengan satu regex yang melintasi blok: regex
+// melintas akan menyerobot peran milik rute berikutnya.
+const appTsx = readFileSync(resolve(here, '../src/App.tsx'), 'utf8');
+const ruteDiizinkan = {};
+for (const blok of appTsx.split('<Route').slice(1)) {
+  const path = blok.match(/path=\{(ROUTES\.(\w+))\}/);
+  const roles = blok.match(/roles=\{\[([^\]]*)\]\}/);
+  if (!path) continue;
+  if (!roles) {
+    // Rute tanpa `roles` terbuka untuk siapa saja yang sudah login.
+    ruteDiizinkan[path[2]] = SEMUA_PERAN.slice();
+    continue;
+  }
+  ruteDiizinkan[path[2]] = [...roles[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+}
+// `session.ts` menambahkan ?cabang= untuk role cabang; bandingkan path-nya saja.
+const pathSaja = (url) => String(url).split('?')[0];
+
+console.log('\ngetHomeRoute()');
+tes('checker diarahkan ke halaman yang mengizinkannya', () => {
+  const tujuan = config.getHomeRoute('checker');
+  assert.equal(tujuan, '/profil');
+});
+tes('picker tetap ke halaman Picker', () => {
+  assert.equal(config.getHomeRoute('picker'), '/picker');
+});
+tes('admin tetap ke Dashboard', () => {
+  assert.equal(config.getHomeRoute('admin'), '/dashboard');
+});
+tes('cabang tetap ke Order', () => {
+  assert.equal(config.getHomeRoute('cabang'), '/order');
+});
+tes('peran tak dikenal tidak diarahkan ke halaman admin', () => {
+  assert.notEqual(config.getHomeRoute('entah'), '/dashboard');
+  assert.equal(config.getHomeRoute('entah'), '/order');
+});
+
+console.log('\nATURAN PENTING: halaman awal setiap peran harus mengizinkannya');
+// Kalau tidak, pengguna terlempar ke rute yang menolaknya, penolakan itu
+// mengarah balik ke halaman awal, dan terjadi loop redirect tanpa henti.
+// Inilah yang dulu terjadi pada `checker`.
+// Nama rute -> path sebenarnya, supaya perbandingan memakai path asli.
+const namaRuteUntukPath = (path) =>
+  Object.keys(config.ROUTES).find((k) => config.ROUTES[k] === path);
+for (const peran of SEMUA_PERAN) {
+  tes(peran + ': rute tujuannya mengizinkan peran itu', () => {
+    const tujuan = pathSaja(config.getHomeRoute(peran));
+    const nama = namaRuteUntukPath(tujuan);
+    assert.ok(nama, 'rute ' + tujuan + ' tidak ada di ROUTES');
+    assert.ok(
+      nama in ruteDiizinkan,
+      'rute ' + tujuan + ' tidak terdaftar di App.tsx sebagai rute yang bisa dituju',
+    );
+    assert.ok(
+      ruteDiizinkan[nama].includes(peran),
+      'rute ' + tujuan + ' tidak mengizinkan ' + peran +
+        ' (hanya: ' + ruteDiizinkan[nama].join(', ') + ') -> akan terjadi loop redirect',
+    );
+  });
+}
+
+tes('setiap peran punya minimal satu rute yang bisa dibuka', () => {
+  for (const peran of SEMUA_PERAN) {
+    const boleh = Object.entries(ruteDiizinkan).filter(([, roles]) => roles.includes(peran));
+    assert.ok(boleh.length > 0, peran + ' tidak bisa membuka rute apa pun');
+  }
+});
+
+console.log('\nhomeRouteForSession()');
+tes('checker lewat jalur login juga tidak loop', () => {
+  const tujuan = pathSaja(
+    session.homeRouteForSession({ role: 'checker', idCabang: null }),
+  );
+  const nama = namaRuteUntukPath(tujuan);
+  assert.ok(nama && nama in ruteDiizinkan, 'rute ' + tujuan + ' tidak terdaftar');
+  assert.ok(ruteDiizinkan[nama].includes('checker'), 'rute ' + tujuan + ' menolak checker');
+});
+tes('cabang tetap membawa idCabang di URL', () => {
+  const url = session.homeRouteForSession({ role: 'cabang', idCabang: 'CBG01' });
+  assert.equal(url, '/order?cabang=CBG01');
+});
+tes('sesi kosong diarahkan ke login', () => {
+  assert.equal(session.homeRouteForSession(null), '/login');
+});
+
+console.log('\nRoleBadge & menu');
+// Berkas komponen tidak diimpor (butuh React/DOM), jadi diperiksa sebagai teks.
+const appShell = readFileSync(
+  resolve(here, '../src/components/layout/AppShell.tsx'),
+  'utf8',
+);
+
+tes('RoleBadge punya label dan warna untuk checker', () => {
+  assert.match(appShell, /checker:\s*'Checker'/);
+  assert.match(appShell, /checker:\s*'bg-warning/);
+});
+
+tes('peran diambil dari sesi, bukan ditebak dari flag boolean', () => {
+  // Dulu: isAdmin ? 'admin' : isPicker ? 'picker' : 'cabang'
+  // Pola itu membuat checker jatuh ke 'cabang'.
+  assert.match(appShell, /const role = session\?\.role \|\| 'cabang'/);
+  assert.doesNotMatch(appShell, /isPicker \? 'picker' : 'cabang'/);
+});
+
+tes('setiap menu menunjuk rute yang benar-benar terdaftar', () => {
+  // Menu yang menunjuk rute tak terdaftar akan memantul ke landing.
+  const menu = [...appShell.matchAll(/to: ROUTES\.(\w+)/g)].map((m) => m[1]);
+  assert.ok(menu.length > 0, 'tidak ada menu yang diperiksa');
+  for (const r of new Set(menu)) {
+    assert.ok(r in ruteDiizinkan, 'menu menunjuk ROUTES.' + r + ' yang tidak terdaftar di App.tsx');
+  }
+});
+
+tes('setiap ikon menu ada di font', () => {
+  const font = readFileSync(
+    resolve(here, '../node_modules/@flaticon/flaticon-uicons/css/all/all.rounded.css'),
+    'utf8',
+  );
+  const nama = [...appShell.matchAll(/<Icon name="([a-z0-9-]+)"/g)].map((m) => m[1]);
+  assert.ok(nama.length > 0, 'tidak ada ikon yang diperiksa');
+  for (const n of new Set(nama)) {
+    assert.ok(font.includes('.fi-sr-' + n + ':before'), 'ikon tidak ada di font: ' + n);
+  }
+});
+
+console.log('\nAuthContext');
+const authCtx = readFileSync(resolve(here, '../src/context/AuthContext.tsx'), 'utf8');
+tes('AuthContext menyediakan isChecker', () => {
+  assert.match(authCtx, /isChecker: boolean/);
+  assert.match(authCtx, /const isChecker = session\?\.role === 'checker'/);
+  assert.match(authCtx, /^\s*isChecker,$/m);
+});
+
+console.log('\ncabangMilikSaya() / bolehAksesCabang()');
+const utils = await loadTsModule(resolve(here, '../src/lib/utils.ts'), 'utils.mjs');
+tes('checker tidak dibatasi cabang (sama seperti admin)', () => {
+  // Di API, checker ada di luar SCOPED_ROLES. Kalau di web ia dianggap punya
+  // nol cabang, ia tidak akan melihat data apa pun.
+  // PENTING: idCabang sengaja DIISI. Kalau kosong, hasilnya [] baik benar
+  // maupun salah, sehingga tes tidak membedakan apa pun.
+  assert.deepEqual(utils.cabangMilikSaya({ role: 'checker', idCabang: 'CBG01' }), []);
+  assert.equal(utils.bolehAksesCabang('CBG01', { role: 'checker', idCabang: 'CBG01' }), true);
+  assert.equal(utils.bolehAksesCabang('CBG99', { role: 'checker', idCabang: 'CBG01' }), true);
+});
+tes('cabang tetap dibatasi cabangnya', () => {
+  assert.deepEqual(utils.cabangMilikSaya({ role: 'cabang', idCabang: 'cbg01' }), ['CBG01']);
+  assert.equal(utils.bolehAksesCabang('CBG02', { role: 'cabang', idCabang: 'CBG01' }), false);
+});
+
+console.log('\nUserManagement');
+const userMgmt = readFileSync(resolve(here, '../src/pages/UserManagement.tsx'), 'utf8');
+tes('ada pilihan peran checker di layar Kelola User', () => {
+  assert.match(userMgmt, /<SelectItem value="checker">/);
+});
+tes('checker tidak mengirim idCabang', () => {
+  assert.match(userMgmt, /uForm\.role === 'admin' \|\| uForm\.role === 'checker' \? ''/);
+});
+tes('label peran checker berbahasa Indonesia', () => {
+  assert.match(userMgmt, /checker:\s*'Checker'/);
+});
+
+console.log('\n' + lulus + ' tes lulus');

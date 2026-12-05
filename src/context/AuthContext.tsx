@@ -26,6 +26,7 @@ interface AuthContextValue {
   isAdmin: boolean;
   isCabang: boolean;
   isPicker: boolean;
+  isChecker: boolean;
   login: (username: string, password: string, remember?: boolean) => Promise<SessionData>;
   restoreSession: (user: {
     username?: string;
@@ -46,6 +47,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isAdmin = session?.role === 'admin';
   const isCabang = session?.role === 'cabang';
   const isPicker = session?.role === 'picker';
+  const isChecker = session?.role === 'checker';
 
   const login = useCallback(
     async (username: string, password: string, remember = false): Promise<SessionData> => {
@@ -122,12 +124,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAdmin,
       isCabang,
       isPicker,
+      isChecker,
       login,
       restoreSession,
       logout,
       homeRoute: homeRouteForSession(valid ? session : null),
     }),
-    [session, valid, isAdmin, isCabang, isPicker, login, restoreSession, logout],
+    [session, valid, isAdmin, isCabang, isPicker, isChecker, login, restoreSession, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

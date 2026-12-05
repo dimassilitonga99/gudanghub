@@ -74,7 +74,7 @@ export default function App() {
       <Route
         path={ROUTES.profil}
         element={
-          <Protected roles={['admin', 'cabang', 'picker']}>
+          <Protected roles={['admin', 'cabang', 'picker', 'checker']}>
             <AppShell>
               <Profil />
             </AppShell>
@@ -84,7 +84,7 @@ export default function App() {
       <Route
         path={ROUTES.notifikasi}
         element={
-          <Protected roles={['admin', 'cabang', 'picker']}>
+          <Protected roles={['admin', 'cabang', 'picker', 'checker']}>
             <AppShell>
               <Notifikasi />
             </AppShell>
@@ -94,7 +94,7 @@ export default function App() {
       <Route
         path={ROUTES.settings}
         element={
-          <Protected roles={['admin', 'cabang', 'picker']}>
+          <Protected roles={['admin', 'cabang', 'picker', 'checker']}>
             <AppShell>
               <SettingsPage />
             </AppShell>
@@ -104,7 +104,7 @@ export default function App() {
       <Route
         path={ROUTES.gantiPassword}
         element={
-          <Protected roles={['admin', 'cabang', 'picker']}>
+          <Protected roles={['admin', 'cabang', 'picker', 'checker']}>
             <AppShell>
               <GantiPassword />
             </AppShell>

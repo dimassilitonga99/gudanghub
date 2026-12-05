@@ -22,9 +22,9 @@ const NAV_ITEMS: NavItem[] = [
   { to: ROUTES.order, label: 'Order', icon: <Icon name="shopping-cart" size={16} />, roles: ['cabang', 'admin'] },
   { to: ROUTES.picker, label: 'Picker', icon: <Icon name="clipboard-check" size={16} />, roles: ['picker'] },
   { to: ROUTES.laporan, label: 'Laporan', icon: <Icon name="file" size={16} />, roles: ['admin', 'cabang'] },
-  { to: ROUTES.notifikasi, label: 'Notifikasi', icon: <Icon name="bell" size={16} />, roles: ['admin', 'cabang', 'picker'] },
-  { to: ROUTES.profil, label: 'Profil', icon: <Icon name="user" size={16} />, roles: ['admin', 'cabang', 'picker'] },
-  { to: ROUTES.settings, label: 'Pengaturan', icon: <Icon name="settings" size={16} />, roles: ['admin', 'cabang', 'picker'] },
+  { to: ROUTES.notifikasi, label: 'Notifikasi', icon: <Icon name="bell" size={16} />, roles: ['admin', 'cabang', 'picker', 'checker'] },
+  { to: ROUTES.profil, label: 'Profil', icon: <Icon name="user" size={16} />, roles: ['admin', 'cabang', 'picker', 'checker'] },
+  { to: ROUTES.settings, label: 'Pengaturan', icon: <Icon name="settings" size={16} />, roles: ['admin', 'cabang', 'picker', 'checker'] },
 ];
 
 function RoleBadge({ role }: { role: string }) {
@@ -32,8 +32,14 @@ function RoleBadge({ role }: { role: string }) {
     admin: 'bg-brand/15 text-brand border-brand/30',
     cabang: 'bg-info/15 text-info border-info/30',
     picker: 'bg-success/15 text-success border-success/30',
+    checker: 'bg-warning/15 text-warning border-warning/30',
   };
-  const label: Record<string, string> = { admin: 'Admin', cabang: 'Cabang', picker: 'Picker' };
+  const label: Record<string, string> = {
+    admin: 'Admin',
+    cabang: 'Cabang',
+    picker: 'Picker',
+    checker: 'Checker',
+  };
   return (
     <span className={cn('rounded-full border px-2 py-0.5 text-xs font-semibold', map[role] || map.admin)}>
       {label[role] || role}
@@ -42,7 +48,7 @@ function RoleBadge({ role }: { role: string }) {
 }
 
 export default function AppShell({ children }: { children: ReactNode }) {
-  const { session, isAdmin, isPicker } = useAuth();
+  const { session } = useAuth();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   // Sidebar mini/normal (desktop) — tersimpan di localStorage
   const [collapsed, setCollapsed] = useState(() => {
@@ -73,7 +79,10 @@ export default function AppShell({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const role = isAdmin ? 'admin' : isPicker ? 'picker' : 'cabang';
+  // Peran diambil apa adanya dari sesi. Sebelumnya diturunkan dari dua flag
+  // boolean, sehingga peran yang tidak dikenal (termasuk checker) diam-diam
+  // diperlakukan sebagai cabang dan melihat menu yang salah.
+  const role = session?.role || 'cabang';
   const items = NAV_ITEMS.filter((i) => i.roles.includes(role));
 
   return (
