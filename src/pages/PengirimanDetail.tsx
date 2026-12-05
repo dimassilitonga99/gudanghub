@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { TombolCetak, type DokumenCetak, type ItemCetak } from '@/components/pengiriman/cetak-dokumen';
 
 interface BarisCek {
   id: number;
@@ -172,9 +173,24 @@ export default function PengirimanDetail() {
     Record<number, { hasil: string; qtyNyata: string; catatan: string; fotoKey: string }>
   >({});
 
+  // Laporan stok picker (tahap STOCK_CHECK). Dipisah dari form checker karena
+  // pertanyaannya berbeda: picker melaporkan apa yang ADA di gudang, checker
+  // membandingkan apa yang SUDAH dimuat dengan kertas.
+  const [laporanBaris, setLaporanBaris] = useState<
+    Record<number, { stokTersedia: string; bisaDisiapkan: string; catatan: string }>
+  >({});
+
+  // Keputusan admin (tahap REVIEW). Setiap baris wajib diputuskan; qty baru
+  // hanya dipakai untuk REVISI_QTY.
+  const [reviewBaris, setReviewBaris] = useState<
+    Record<number, { aksi: string; qtyBaru: string; alasan: string }>
+  >({});
+
   const peran = session?.role || 'cabang';
   const bolehTerbitkan = peran === 'admin';
   const bolehCek = peran === 'checker' || peran === 'admin';
+  const bolehLapor = peran === 'picker' || peran === 'admin';
+  const bolehReview = peran === 'admin';
 
   const muat = useCallback(async () => {
     setMemuat(true);
@@ -209,6 +225,39 @@ export default function PengirimanDetail() {
         };
       }
       setCekBaris(awal);
+
+      // Laporan picker: isi awal dari laporan yang sudah ada, supaya picker yang
+      // memperbaiki satu baris tidak mengisi ulang semuanya.
+      const awalLapor: Record<number, { stokTersedia: string; bisaDisiapkan: string; catatan: string }> = {};
+      for (const it of d.item || []) {
+        const lama = (d.laporan || []).find((l) => l.orderItemId === it.id);
+        awalLapor[it.id] = {
+          stokTersedia:
+            lama?.stokTersedia === null || lama?.stokTersedia === undefined
+              ? ''
+              : String(lama.stokTersedia),
+          bisaDisiapkan:
+            lama?.bisaDisiapkan === null || lama?.bisaDisiapkan === undefined
+              ? ''
+              : String(lama.bisaDisiapkan),
+          catatan: lama?.catatan || '',
+        };
+      }
+      setLaporanBaris(awalLapor);
+
+      // Keputusan admin: bawaan SETUJUI_QTY, karena itulah keputusan paling
+      // umum dan admin hanya perlu mengubah baris yang memang bermasalah.
+      const awalReview: Record<number, { aksi: string; qtyBaru: string; alasan: string }> = {};
+      for (const it of d.item || []) {
+        const lama = (d.laporan || []).find((l) => l.orderItemId === it.id);
+        awalReview[it.id] = {
+          aksi: lama?.keputusan || 'SETUJUI_QTY',
+          qtyBaru:
+            lama?.qtyBaru === null || lama?.qtyBaru === undefined ? '' : String(lama.qtyBaru),
+          alasan: lama?.alasanKeputusan || '',
+        };
+      }
+      setReviewBaris(awalReview);
     }
     setMemuat(false);
   }, [orderId]);
@@ -248,7 +297,6 @@ export default function PengirimanDetail() {
       toastSuccess('Dokumen terbit. Cetak lalu periksa fisik barang terhadap kertas itu.');
     }
   };
-
   const aksiBatalDokumen = async () => {
     const teks = await prompt({
       title: 'Batalkan dokumen',
@@ -314,6 +362,69 @@ export default function PengirimanDetail() {
     if (ok) toastSuccess('Barang ditandai siap di gudang.');
   };
 
+  const aksiMulaiStok = async () => {
+    const ok = await jalankan('mulai-stok', () => apiPengiriman.mulaiStok(orderId));
+    if (ok) toastSuccess('Pemeriksaan stok dimulai. Isi laporan tiap baris.');
+  };
+
+  const aksiSimpanLaporan = async () => {
+    if (!data) return;
+    const baris = data.item.map((it) => {
+      const l = laporanBaris[it.id] || { stokTersedia: '', bisaDisiapkan: '', catatan: '' };
+      return {
+        orderItemId: it.id,
+        stokTersedia: l.stokTersedia === '' ? undefined : Number(l.stokTersedia),
+        bisaDisiapkan: l.bisaDisiapkan === '' ? undefined : Number(l.bisaDisiapkan),
+        catatan: l.catatan,
+      };
+    });
+
+    // Ditolak di klien lebih dulu: pesan server untuk kasus ini menyebut id
+    // baris, yang tidak berarti apa pun bagi picker di gudang.
+    for (let i = 0; i < baris.length; i++) {
+      const b = baris[i];
+      if (!Number.isFinite(Number(b.stokTersedia)) || b.stokTersedia === undefined) {
+        toastError('Baris "' + data.item[i].nama + '": isi stok tersedia.');
+        return;
+      }
+      if (!Number.isFinite(Number(b.bisaDisiapkan)) || b.bisaDisiapkan === undefined) {
+        toastError('Baris "' + data.item[i].nama + '": isi jumlah bisa disiapkan.');
+        return;
+      }
+    }
+
+    const ok = await jalankan('lapor', () => apiPengiriman.simpanLaporan(orderId, baris));
+    if (ok) toastSuccess('Laporan stok tersimpan. Admin akan meninjau.');
+  };
+
+  const aksiReview = async () => {
+    if (!data) return;
+    const keputusan = data.item.map((it) => {
+      const r = reviewBaris[it.id] || { aksi: 'SETUJUI_QTY', qtyBaru: '', alasan: '' };
+      return {
+        orderItemId: it.id,
+        aksi: r.aksi,
+        qtyBaru: r.aksi === 'REVISI_QTY' ? Number(r.qtyBaru) : undefined,
+        alasan: r.alasan,
+      };
+    });
+
+    for (let i = 0; i < keputusan.length; i++) {
+      const k = keputusan[i];
+      if (k.aksi === 'REVISI_QTY' && !(Number(k.qtyBaru) > 0)) {
+        toastError('Baris "' + data.item[i].nama + '": isi qty baru lebih dari nol.');
+        return;
+      }
+      if (k.aksi === 'HAPUS' && !k.alasan.trim()) {
+        toastError('Baris "' + data.item[i].nama + '": penghapusan wajib beralasan.');
+        return;
+      }
+    }
+
+    const ok = await jalankan('review', () => apiPengiriman.review(orderId, keputusan));
+    if (ok) toastSuccess('Keputusan tersimpan. Order menunggu persetujuan cabang.');
+  };
+
   const aksiSetujui = async () => {
     const ok = await jalankan('setujui', () => apiPengiriman.setujuiRevisi(orderId));
     if (ok) toastSuccess('Revisi disetujui.');
@@ -322,6 +433,39 @@ export default function PengirimanDetail() {
   const namaCabang = useMemo(
     () => cabangById(cabangMap, data?.order.cabangId)?.nama || data?.order.cabangId || '',
     [cabangMap, data],
+  );
+
+  // Data dokumen yang siap dicetak, diturunkan dari revisi + order + pengiriman.
+  // Semua angkanya berasal dari server; tidak ada yang dihitung ulang di sini.
+  const buatDokumenCetak = useCallback(
+    (r: RevisiDokumen): DokumenCetak => ({
+      revisiKe: r.revisiKe,
+      nomorSj: r.nomorSj,
+      nomorFaktur: r.nomorFaktur,
+      truk: data?.pengiriman?.truk || '',
+      plat: data?.pengiriman?.plat || '',
+      supir: data?.pengiriman?.supir || '',
+      jumlahKoli: data?.pengiriman?.jumlahKoli ?? null,
+      cabangNama: namaCabang,
+      cabangId: data?.order.cabangId || '',
+      tanggal: data?.order.tanggal || '',
+      catatan: data?.order.catatan || '',
+    }),
+    [data, namaCabang],
+  );
+
+  const itemCetak: ItemCetak[] = useMemo(
+    () =>
+      (data?.item || []).map((it) => ({
+        id: it.id,
+        kodeBarang: it.kodeBarang,
+        nama: it.nama,
+        qty: it.qty,
+        satuan: it.satuan,
+        harga: it.harga,
+        subtotal: it.subtotal,
+      })),
+    [data],
   );
 
   const totalTemuan = useMemo(
@@ -404,6 +548,17 @@ export default function PengirimanDetail() {
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="flex flex-wrap gap-2">
+            {data.order.status === 'PENDING' && bolehLapor && (
+              <Button
+                size="sm"
+                disabled={sedangProses === 'mulai-stok'}
+                onClick={() => void aksiMulaiStok()}
+              >
+                <Icon name="hourglass" size={14} className="mr-1.5" />
+                Mulai Periksa Stok
+              </Button>
+            )}
+
             {data.order.status === 'APPROVED' && (peran === 'picker' || bolehTerbitkan) && (
               <Button size="sm" disabled={sedangProses === 'siapkan'} onClick={() => void aksiSiapkan()}>
                 <Icon name="box" size={14} className="mr-1.5" />
@@ -480,6 +635,151 @@ export default function PengirimanDetail() {
                 </p>
               </div>
             )}
+
+          {data.order.status === 'STOCK_CHECK' && bolehLapor && (
+            <div className="space-y-3 border-t border-border pt-3">
+              <div className="flex items-center gap-2">
+                <Icon name="hourglass" size={16} />
+                <p className="text-sm font-semibold">Laporan stok picker</p>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Laporkan stok yang benar-benar ada di gudang. Jumlah bisa disiapkan tidak boleh
+                melebihi stok tersedia. Setiap baris wajib diisi sebelum admin meninjau.
+              </p>
+
+              <div className="space-y-2">
+                {data.item.map((it) => {
+                  const l = laporanBaris[it.id] || {
+                    stokTersedia: '',
+                    bisaDisiapkan: '',
+                    catatan: '',
+                  };
+                  const ubah = (patch: Partial<typeof l>) =>
+                    setLaporanBaris((s) => ({ ...s, [it.id]: { ...l, ...patch } }));
+                  const kurang =
+                    l.bisaDisiapkan !== '' && Number.isFinite(Number(l.bisaDisiapkan))
+                      ? Math.max(0, it.qty - Number(l.bisaDisiapkan))
+                      : null;
+                  return (
+                    <div key={it.id} className="rounded-lg border border-border p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">{it.nama}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {it.kodeBarang} - diminta {it.qty} {it.satuan}
+                          </p>
+                        </div>
+                        {kurang !== null && kurang > 0 && (
+                          <span className="rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-xs font-semibold text-warning">
+                            kurang {kurang}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                        <Input
+                          value={l.stokTersedia}
+                          onChange={(e) => ubah({ stokTersedia: e.target.value })}
+                          placeholder="Stok tersedia"
+                          inputMode="decimal"
+                          className="h-8"
+                        />
+                        <Input
+                          value={l.bisaDisiapkan}
+                          onChange={(e) => ubah({ bisaDisiapkan: e.target.value })}
+                          placeholder="Bisa disiapkan"
+                          inputMode="decimal"
+                          className="h-8"
+                        />
+                        <Input
+                          value={l.catatan}
+                          onChange={(e) => ubah({ catatan: e.target.value })}
+                          placeholder="Catatan (opsional)"
+                          className="h-8"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <Button size="sm" disabled={sedangProses === 'lapor'} onClick={() => void aksiSimpanLaporan()}>
+                <Icon name="clipboard-check" size={14} className="mr-1.5" />
+                Simpan Laporan Stok
+              </Button>
+            </div>
+          )}
+
+          {data.order.status === 'REVIEW' && bolehReview && (
+            <div className="space-y-3 border-t border-border pt-3">
+              <div className="flex items-center gap-2">
+                <Icon name="list-check" size={16} />
+                <p className="text-sm font-semibold">Keputusan admin</p>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Putuskan SETIAP baris. Revisi qty tidak boleh melebihi jumlah yang bisa disiapkan
+                picker. Setelah tersimpan, cabang harus menyetujui revisinya.
+              </p>
+
+              <div className="space-y-2">
+                {data.item.map((it) => {
+                  const l = data.laporan.find((x) => x.orderItemId === it.id);
+                  const r = reviewBaris[it.id] || { aksi: 'SETUJUI_QTY', qtyBaru: '', alasan: '' };
+                  const ubah = (patch: Partial<typeof r>) =>
+                    setReviewBaris((s) => ({ ...s, [it.id]: { ...r, ...patch } }));
+                  return (
+                    <div key={it.id} className="rounded-lg border border-border p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">{it.nama}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {it.kodeBarang} - diminta {it.qty} {it.satuan}
+                            {l && l.bisaDisiapkan !== null ? ' - bisa disiapkan ' + l.bisaDisiapkan : ''}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {(['SETUJUI_QTY', 'REVISI_QTY', 'HAPUS'] as const).map((a) => (
+                            <Button
+                              key={a}
+                              size="sm"
+                              variant={r.aksi === a ? 'default' : 'outline'}
+                              onClick={() => ubah({ aksi: a })}
+                            >
+                              {a === 'SETUJUI_QTY' ? 'Setujui' : a === 'REVISI_QTY' ? 'Revisi Qty' : 'Hapus'}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {r.aksi !== 'SETUJUI_QTY' && (
+                        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                          {r.aksi === 'REVISI_QTY' && (
+                            <Input
+                              value={r.qtyBaru}
+                              onChange={(e) => ubah({ qtyBaru: e.target.value })}
+                              placeholder={'Qty baru (maks ' + (l?.bisaDisiapkan ?? '-') + ')'}
+                              inputMode="decimal"
+                              className="h-8"
+                            />
+                          )}
+                          <Input
+                            value={r.alasan}
+                            onChange={(e) => ubah({ alasan: e.target.value })}
+                            placeholder={r.aksi === 'HAPUS' ? 'Alasan penghapusan (wajib)' : 'Alasan revisi'}
+                            className="h-8"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <Button size="sm" disabled={sedangProses === 'review'} onClick={() => void aksiReview()}>
+                <Icon name="list-check" size={14} className="mr-1.5" />
+                Simpan Keputusan
+              </Button>
+            </div>
+          )}
 
           {data.order.status === 'ISSUED' && bolehCek && (
             <div className="space-y-3 border-t border-border pt-3">
@@ -617,6 +917,15 @@ export default function PengirimanDetail() {
                   <span>Surat jalan: {r.nomorSj || '-'}</span>
                   <span>Faktur: {r.nomorFaktur || '-'}</span>
                 </div>
+
+                {/* Cetak hanya untuk dokumen yang BERLAKU. Mencetak dokumen BATAL
+                    berbahaya: kertasnya akan tampak sah padahal sudah digantikan,
+                    dan checker bisa memeriksa terhadap nomor yang salah. */}
+                {r.status === 'AKTIF' && (
+                  <div className="mt-2">
+                    <TombolCetak dok={buatDokumenCetak(r)} item={itemCetak} />
+                  </div>
+                )}
 
                 {r.status === 'BATAL' && (
                   <p className="mt-2 rounded border border-warning/30 bg-warning/10 p-2 text-xs text-warning">

@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
-import { pengiriman as apiPengiriman } from '@/lib/api';
+import { pengiriman as apiPengiriman, type ApiResult } from '@/lib/api';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
 import {
   LABEL_STATUS,
@@ -93,6 +93,12 @@ export default function Pengiriman() {
   // baris order yang akan dicetak di surat jalan.
   const [terbitUntuk, setTerbitUntuk] = useState('');
   const [formTruk, setFormTruk] = useState({ truk: '', plat: '', supir: '', jumlahKoli: '' });
+  // Dokumen yang baru saja terbit. Ditampilkan langsung di kartu supaya admin
+  // bisa mencetak tanpa mencari ordernya lagi - nomor dokumen hanya bisa
+  // dicocokkan checker kalau kertasnya sudah tercetak.
+  const [dokumenBaru, setDokumenBaru] = useState<
+    Record<string, { revisiKe: number; nomorSj: string; nomorFaktur: string }>
+  >({});
 
   const peran = session?.role || 'cabang';
   const bolehTerbitkan = peran === 'admin';
@@ -135,26 +141,29 @@ export default function Pengiriman() {
     return hasil;
   }, [tersaring]);
 
-  const jalankan = async (kunci: string, fn: () => Promise<{ status: string; message?: string }>) => {
+  // Mengembalikan hasil API (bukan boolean) supaya pemanggil bisa membaca data
+  // yang dihasilkan server - misalnya nomor dokumen yang baru terbit. `null`
+  // berarti gagal, dan pesannya sudah ditampilkan di sini.
+  const jalankan = async (kunci: string, fn: () => Promise<ApiResult>) => {
     setSedangProses(kunci);
     const r = await fn();
     setSedangProses('');
     if (r.status !== 'ok') {
       toastError(String(r.message || 'Tindakan gagal.'));
-      return false;
+      return null;
     }
     await muat();
-    return true;
+    return r;
   };
 
   const aksiSiapkan = async (id: string) => {
-    const ok = await jalankan('siapkan-' + id, () => apiPengiriman.siapkan(id));
-    if (ok) toastSuccess('Barang ditandai siap di gudang.');
+    const r = await jalankan('siapkan-' + id, () => apiPengiriman.siapkan(id));
+    if (r) toastSuccess('Barang ditandai siap di gudang.');
   };
 
   const aksiSetujui = async (id: string) => {
-    const ok = await jalankan('setujui-' + id, () => apiPengiriman.setujuiRevisi(id));
-    if (ok) toastSuccess('Revisi disetujui. Order lanjut disiapkan.');
+    const r = await jalankan('setujui-' + id, () => apiPengiriman.setujuiRevisi(id));
+    if (r) toastSuccess('Revisi disetujui. Order lanjut disiapkan.');
   };
 
   const aksiTerbitkan = async (id: string) => {
@@ -163,7 +172,7 @@ export default function Pengiriman() {
       toastError('Lengkapi nama truk, plat, supir, dan jumlah koli sebelum menerbitkan.');
       return;
     }
-    const ok = await jalankan('terbit-' + id, () =>
+    const r = await jalankan('terbit-' + id, () =>
       apiPengiriman.terbitkan(id, {
         truk: formTruk.truk.trim(),
         plat: formTruk.plat.trim(),
@@ -171,13 +180,22 @@ export default function Pengiriman() {
         jumlahKoli: koli,
       }),
     );
-    if (ok) {
-      toastSuccess('Faktur dan surat jalan terbit. Cetak lalu serahkan ke checker.');
+    if (r) {
+      // Nomor dokumen disimpan per order supaya kartu bisa langsung menawarkan
+      // cetak. Tanpa ini admin harus membuka detail hanya untuk tahu nomornya.
+      const dok = (r.dokumen || null) as
+        | { revisiKe: number; nomorSj: string; nomorFaktur: string }
+        | null;
+      if (dok) setDokumenBaru((s) => ({ ...s, [id]: dok }));
+      toastSuccess(
+        dok
+          ? 'Dokumen ' + dok.nomorSj + ' terbit. Cetak lalu serahkan ke checker.'
+          : 'Faktur dan surat jalan terbit. Cetak lalu serahkan ke checker.',
+      );
       setTerbitUntuk('');
       setFormTruk({ truk: '', plat: '', supir: '', jumlahKoli: '' });
     }
   };
-
   const aksiBatalDokumen = async (id: string) => {
     // Alasan ditanyakan lewat dialog aplikasi, bukan `window.prompt`: dialog
     // bawaan peramban tidak bisa menjelaskan akibatnya dan tidak bisa
@@ -199,8 +217,8 @@ export default function Pengiriman() {
       toastError('Alasan pembatalan minimal 10 karakter.');
       return;
     }
-    const ok = await jalankan('batal-' + id, () => apiPengiriman.batalDokumen(id, isi));
-    if (ok) toastSuccess('Dokumen dibatalkan. Order kembali ke tahap disiapkan.');
+    const r = await jalankan('batal-' + id, () => apiPengiriman.batalDokumen(id, isi));
+    if (r) toastSuccess('Dokumen dibatalkan. Order kembali ke tahap disiapkan.');
   };
 
   return (
@@ -319,6 +337,13 @@ export default function Pengiriman() {
                               <p className="text-xs text-muted-foreground">
                                 {[d.truk, d.plat, d.supir].filter(Boolean).join(' - ')}
                                 {d.jumlahKoli !== null ? ' - ' + d.jumlahKoli + ' koli' : ''}
+                              </p>
+                            )}
+                            {dokumenBaru[d.id] && (
+                              <p className="text-xs font-semibold text-success">
+                                <Icon name="file" size={12} className="mr-1" />
+                                Dokumen terbit: {dokumenBaru[d.id].nomorSj} (revisi{' '}
+                                {dokumenBaru[d.id].revisiKe}). Buka detail untuk mencetak.
                               </p>
                             )}
                           </div>

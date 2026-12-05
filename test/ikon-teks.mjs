@@ -19,6 +19,7 @@ const BERKAS = [
   'src/lib/pengiriman.ts',
   'src/lib/api.ts',
   'src/components/layout/AppShell.tsx',
+  'src/components/pengiriman/cetak-dokumen.tsx',
 ];
 
 let lulus = 0;
