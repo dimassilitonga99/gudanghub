@@ -1,4 +1,4 @@
-import { fetchEventSource } from '@microsoft/fetch-event-source';
+﻿import { fetchEventSource } from '@microsoft/fetch-event-source';
 import { API_URL, SETTINGS } from './config';
 import { getSession, touchSession } from './session';
 
@@ -851,9 +851,12 @@ export const pengiriman = {
       timeout: 45000,
     });
   },
-  review(orderId: string, baris: unknown[]): Promise<ApiResult> {
+  review(orderId: string, keputusan: unknown[]): Promise<ApiResult> {
     bersihkanCachePengiriman();
-    return callApi('reviewPengiriman', { orderId, baris }, {
+    // Nama field `keputusan` HARUS sama dengan yang dibaca endpoint review.
+    // Kalau dikirim sebagai `baris`, server akan menolak dengan "Daftar
+    // keputusan kosong" padahal layar sudah terisi penuh.
+    return callApi('reviewPengiriman', { orderId, keputusan }, {
       dedupe: false,
       cache: false,
       timeout: 45000,
