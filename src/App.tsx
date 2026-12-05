@@ -14,6 +14,8 @@ import SettingsPage from './pages/Settings';
 import GantiPassword from './pages/GantiPassword';
 import ItemManagement from './pages/ItemManagement';
 import UserManagement from './pages/UserManagement';
+import Pengiriman from './pages/Pengiriman';
+import PengirimanDetail from './pages/PengirimanDetail';
 
 function Protected({ children, roles }: { children: React.ReactNode; roles?: string[] }) {
   const { valid, session, homeRoute } = useAuth();
@@ -127,6 +129,26 @@ export default function App() {
           <Protected roles={['admin']}>
             <AppShell>
               <UserManagement />
+            </AppShell>
+          </Protected>
+        }
+      />
+      <Route
+        path={ROUTES.pengiriman}
+        element={
+          <Protected roles={['admin', 'cabang', 'picker', 'checker']}>
+            <AppShell>
+              <Pengiriman />
+            </AppShell>
+          </Protected>
+        }
+      />
+      <Route
+        path={ROUTES.pengirimanDetail}
+        element={
+          <Protected roles={['admin', 'cabang', 'picker', 'checker']}>
+            <AppShell>
+              <PengirimanDetail />
             </AppShell>
           </Protected>
         }

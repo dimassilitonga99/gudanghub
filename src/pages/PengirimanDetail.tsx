@@ -1,0 +1,798 @@
+// Detail satu pengiriman: seluruh bukti rantai dalam satu layar.
+//
+// Inti halaman ini adalah TRANSPARANSI. Setiap revisi dokumen ditampilkan
+// lengkap dengan nomornya, alasannya dibatalkan, dan temuan pada revisi itu,
+// sehingga "dokumen awal vs dokumen sebelumnya vs temuan lapangan" bisa dibaca
+// berdampingan tanpa membuka layar lain. Dokumen yang sudah batal TIDAK
+// disembunyikan - justru dialah yang menjelaskan mengapa revisi berikutnya ada.
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { useAuth } from '@/context/AuthContext';
+import { pengiriman as apiPengiriman } from '@/lib/api';
+import { useCabangMap, cabangById } from '@/lib/cabang-store';
+import {
+  LABEL_STATUS,
+  WARNA_STATUS,
+  IKON_STATUS,
+  formatSelisih,
+  type StatusPengiriman,
+} from '@/lib/pengiriman';
+import { cn, formatWita, formatRupiah } from '@/lib/utils';
+import { toastError, toastSuccess } from '@/lib/toast';
+import { useDialog } from '@/lib/dialog';
+import { Icon } from '@/components/ui/icon';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
+
+interface BarisCek {
+  id: number;
+  revisiId: number | null;
+  orderItemId: number;
+  nama: string;
+  tahap: string;
+  hasil: string;
+  qtySurat: number | null;
+  qtyNyata: number | null;
+  selisih: number | null;
+  catatan: string;
+  fotoKey: string;
+  diperiksaOleh: string;
+  createdAt: string;
+}
+
+interface RevisiDokumen {
+  id: number;
+  revisiKe: number;
+  nomorSj: string;
+  nomorFaktur: string;
+  status: string;
+  alasanBatal: string;
+  dibatalkanOleh: string;
+  dibatalkanAt: string | null;
+  diterbitkanOleh: string;
+  createdAt: string;
+  pemeriksaan: BarisCek[];
+  jumlahTemuan: number;
+}
+
+interface Kejadian {
+  id: number;
+  jenis: string;
+  dariStatus: string;
+  keStatus: string;
+  ringkas: string;
+  detail: Record<string, unknown>;
+  oleh: string;
+  peran: string;
+  createdAt: string;
+}
+
+interface DetailPengiriman {
+  order: {
+    id: string;
+    nomor: string;
+    cabangId: string;
+    tanggal: string;
+    catatan: string;
+    status: string;
+    diprosesOleh: string;
+  };
+  item: {
+    id: number;
+    kodeBarang: string;
+    nama: string;
+    qty: number;
+    satuan: string;
+    harga: number;
+    subtotal: number;
+    originalQty: number | null;
+    reason: string;
+    catatan: string;
+  }[];
+  laporan: {
+    orderItemId: number;
+    stokTersedia: number | null;
+    bisaDisiapkan: number | null;
+    kurang: number | null;
+    catatan: string;
+    dilaporOleh: string;
+    keputusan: string;
+    qtyBaru: number | null;
+    alasanKeputusan: string;
+    diputuskanOleh: string;
+  }[];
+  pengiriman: {
+    id: number;
+    truk: string;
+    plat: string;
+    supir: string;
+    jumlahKoli: number | null;
+    checker: string;
+    penerima: string;
+    catatan: string;
+  } | null;
+  revisi: RevisiDokumen[];
+  cekChecker: BarisCek[];
+  cekPenerima: BarisCek[];
+  foto: { id: number; jenis: string; r2Key: string; diambilOleh: string }[];
+  ttd: { id: number; peran: string; nama: string; ttdKey: string }[];
+  timeline: Kejadian[];
+}
+
+const WARNA_BADGE: Record<string, string> = {
+  success: 'border-success/30 bg-success/10 text-success',
+  warning: 'border-warning/30 bg-warning/10 text-warning',
+  danger: 'border-danger/30 bg-danger/10 text-danger',
+  info: 'border-info/30 bg-info/10 text-info',
+  muted: 'border-border bg-muted text-muted-foreground',
+};
+
+function BadgeStatus({ status }: { status: string }) {
+  const label = LABEL_STATUS[status as StatusPengiriman] || status;
+  const warna = WARNA_STATUS[status as StatusPengiriman] || 'muted';
+  const ikon = IKON_STATUS[status as StatusPengiriman] || 'circle-info';
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold',
+        WARNA_BADGE[warna],
+      )}
+    >
+      <Icon name={ikon} size={12} />
+      {label}
+    </span>
+  );
+}
+
+const LABEL_HASIL: Record<string, string> = {
+  SESUAI: 'Sesuai',
+  KURANG_LEBIH: 'Kurang / Lebih',
+  SALAH_BARANG: 'Salah Barang',
+};
+
+export default function PengirimanDetail() {
+  const { orderId = '' } = useParams();
+  const { session } = useAuth();
+  const { prompt, dialog } = useDialog();
+  const cabangMap = useCabangMap();
+  const navigate = useNavigate();
+
+  const [data, setData] = useState<DetailPengiriman | null>(null);
+  const [memuat, setMemuat] = useState(true);
+  const [galat, setGalat] = useState('');
+  const [sedangProses, setSedangProses] = useState('');
+  const [formTruk, setFormTruk] = useState({ truk: '', plat: '', supir: '', jumlahKoli: '' });
+  const [bukaTerbit, setBukaTerbit] = useState(false);
+
+  // Baris pemeriksaan checker yang sedang diisi. Kuncinya orderItemId supaya
+  // hasil per baris tidak bisa tertukar saat daftar dimuat ulang.
+  const [cekBaris, setCekBaris] = useState<
+    Record<number, { hasil: string; qtyNyata: string; catatan: string; fotoKey: string }>
+  >({});
+
+  const peran = session?.role || 'cabang';
+  const bolehTerbitkan = peran === 'admin';
+  const bolehCek = peran === 'checker' || peran === 'admin';
+
+  const muat = useCallback(async () => {
+    setMemuat(true);
+    setGalat('');
+    const r = await apiPengiriman.detail(orderId);
+    if (r.status !== 'ok') {
+      setGalat(String(r.message || 'Detail pengiriman gagal dimuat.'));
+      setData(null);
+    } else {
+      const d = r.data as DetailPengiriman;
+      setData(d);
+      if (d?.pengiriman) {
+        setFormTruk({
+          truk: d.pengiriman.truk || '',
+          plat: d.pengiriman.plat || '',
+          supir: d.pengiriman.supir || '',
+          jumlahKoli: d.pengiriman.jumlahKoli === null ? '' : String(d.pengiriman.jumlahKoli),
+        });
+      }
+      // Isi awal form cek dari hasil pemeriksaan terakhir atas revisi AKTIF,
+      // supaya checker yang memperbaiki satu baris tidak perlu mengisi ulang
+      // semua baris dari nol.
+      const aktif = (d.revisi || []).find((x) => x.status === 'AKTIF');
+      const awal: Record<number, { hasil: string; qtyNyata: string; catatan: string; fotoKey: string }> = {};
+      for (const it of d.item || []) {
+        const lama = aktif?.pemeriksaan?.find((c) => c.orderItemId === it.id);
+        awal[it.id] = {
+          hasil: lama?.hasil || 'SESUAI',
+          qtyNyata: lama?.qtyNyata === null || lama?.qtyNyata === undefined ? '' : String(lama.qtyNyata),
+          catatan: lama?.catatan || '',
+          fotoKey: lama?.fotoKey || '',
+        };
+      }
+      setCekBaris(awal);
+    }
+    setMemuat(false);
+  }, [orderId]);
+
+  useEffect(() => {
+    void muat();
+  }, [muat]);
+
+  const jalankan = async (kunci: string, fn: () => Promise<{ status: string; message?: string }>) => {
+    setSedangProses(kunci);
+    const r = await fn();
+    setSedangProses('');
+    if (r.status !== 'ok') {
+      toastError(String(r.message || 'Tindakan gagal.'));
+      return false;
+    }
+    await muat();
+    return true;
+  };
+
+  const aksiTerbitkan = async () => {
+    const koli = Number(formTruk.jumlahKoli);
+    if (!formTruk.truk.trim() || !formTruk.plat.trim() || !formTruk.supir.trim() || !(koli >= 1)) {
+      toastError('Lengkapi nama truk, plat, supir, dan jumlah koli sebelum menerbitkan.');
+      return;
+    }
+    const ok = await jalankan('terbit', () =>
+      apiPengiriman.terbitkan(orderId, {
+        truk: formTruk.truk.trim(),
+        plat: formTruk.plat.trim(),
+        supir: formTruk.supir.trim(),
+        jumlahKoli: koli,
+      }),
+    );
+    if (ok) {
+      setBukaTerbit(false);
+      toastSuccess('Dokumen terbit. Cetak lalu periksa fisik barang terhadap kertas itu.');
+    }
+  };
+
+  const aksiBatalDokumen = async () => {
+    const teks = await prompt({
+      title: 'Batalkan dokumen',
+      message:
+        'Dokumen tidak dihapus, hanya ditandai batal beserta alasannya. ' +
+        'Alasan ini dibaca orang lain di kemudian hari.',
+      placeholder: 'Contoh: Salah cabang tujuan, harus ke Cabang B',
+      required: true,
+      okText: 'Batalkan dokumen',
+      okVariant: 'destructive',
+      icon: 'triangle-warning',
+    });
+    if (teks === null) return;
+    const isi = typeof teks === 'string' ? teks.trim() : '';
+    if (isi.length < 10) {
+      toastError('Alasan pembatalan minimal 10 karakter.');
+      return;
+    }
+    const ok = await jalankan('batal', () => apiPengiriman.batalDokumen(orderId, isi));
+    if (ok) toastSuccess('Dokumen dibatalkan.');
+  };
+
+  const aksiCek = async () => {
+    if (!data) return;
+    const baris = data.item.map((it) => {
+      const c = cekBaris[it.id] || { hasil: 'SESUAI', qtyNyata: '', catatan: '', fotoKey: '' };
+      return {
+        orderItemId: it.id,
+        hasil: c.hasil,
+        qtyNyata: c.qtyNyata === '' ? undefined : Number(c.qtyNyata),
+        catatan: c.catatan,
+        fotoKey: c.fotoKey || undefined,
+      };
+    });
+
+    // Ditolak di klien SEBELUM dikirim supaya checker tidak menunggu perjalanan
+    // bolak-balik hanya untuk diberi tahu hal yang sudah kelihatan di layar.
+    for (let i = 0; i < baris.length; i++) {
+      const b = baris[i];
+      if (b.hasil === 'KURANG_LEBIH' && !(Number(b.qtyNyata) >= 0)) {
+        toastError('Baris "' + data.item[i].nama + '": isi jumlah nyata untuk kurang/lebih.');
+        return;
+      }
+      if (b.hasil === 'SALAH_BARANG' && (!b.catatan.trim() || !b.fotoKey)) {
+        toastError('Baris "' + data.item[i].nama + '": salah barang wajib catatan dan foto.');
+        return;
+      }
+    }
+
+    const ok = await jalankan('cek', () => apiPengiriman.cekChecker(orderId, baris));
+    if (ok) {
+      const adaTemuan = baris.some((b) => b.hasil !== 'SESUAI');
+      toastSuccess(
+        adaTemuan
+          ? 'Temuan tercatat. Admin akan menerbitkan revisi dokumen sebelum barang berangkat.'
+          : 'Semua baris sesuai. Barang boleh berangkat.',
+      );
+    }
+  };
+
+  const aksiSiapkan = async () => {
+    const ok = await jalankan('siapkan', () => apiPengiriman.siapkan(orderId));
+    if (ok) toastSuccess('Barang ditandai siap di gudang.');
+  };
+
+  const aksiSetujui = async () => {
+    const ok = await jalankan('setujui', () => apiPengiriman.setujuiRevisi(orderId));
+    if (ok) toastSuccess('Revisi disetujui.');
+  };
+
+  const namaCabang = useMemo(
+    () => cabangById(cabangMap, data?.order.cabangId)?.nama || data?.order.cabangId || '',
+    [cabangMap, data],
+  );
+
+  const totalTemuan = useMemo(
+    () => (data?.cekChecker || []).filter((c) => c.hasil !== 'SESUAI').length,
+    [data],
+  );
+
+  if (memuat) {
+    return (
+      <div className="mx-auto w-full max-w-6xl space-y-3 p-4">
+        <Skeleton className="h-8 w-64" />
+        <Skeleton className="h-40 w-full" />
+        <Skeleton className="h-64 w-full" />
+      </div>
+    );
+  }
+
+  if (galat || !data) {
+    return (
+      <div className="mx-auto w-full max-w-6xl p-4">
+        <Card className="border-danger/40 bg-danger/5">
+          <CardContent className="flex flex-col items-center gap-3 p-10 text-center">
+            <Icon name="triangle-warning" size={28} className="text-danger" />
+            <p className="text-sm text-danger">{galat || 'Order tidak ditemukan.'}</p>
+            <Button variant="outline" size="sm" onClick={() => navigate('/pengiriman')}>
+              Kembali ke daftar
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const revisiAktif = data.revisi.find((r) => r.status === 'AKTIF');
+
+  return (
+    <div className="mx-auto w-full max-w-6xl space-y-4 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={() => navigate('/pengiriman')}>
+              <Icon name="arrow-left" size={14} className="mr-1" />
+              Kembali
+            </Button>
+            <h1 className="text-xl font-semibold tracking-tight">{data.order.nomor || data.order.id}</h1>
+            <BadgeStatus status={data.order.status} />
+          </div>
+          <p className="text-sm text-muted-foreground">
+            {namaCabang} - {formatWita(data.order.tanggal)}
+            {data.order.catatan ? ' - ' + data.order.catatan : ''}
+          </p>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => void muat()}>
+          <Icon name="refresh" size={14} className="mr-1.5" />
+          Muat ulang
+        </Button>
+      </div>
+
+      {totalTemuan > 0 && (
+        <Card className="border-danger/40 bg-danger/5">
+          <CardContent className="flex items-start gap-2 p-4 text-sm text-danger">
+            <Icon name="triangle-warning" size={16} className="mt-0.5 shrink-0" />
+            <div>
+              <p className="font-semibold">
+                Ada {totalTemuan} baris tidak sesuai. Barang tidak boleh keluar gudang.
+              </p>
+              <p className="text-danger/80">
+                Admin harus menerbitkan revisi dokumen, lalu checker memeriksa ulang terhadap dokumen
+                baru. Selama itu, order tertahan di tahap revisi dokumen.
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* ── Tindakan ───────────────────────────────────────────────── */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">Tindakan</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            {data.order.status === 'APPROVED' && (peran === 'picker' || bolehTerbitkan) && (
+              <Button size="sm" disabled={sedangProses === 'siapkan'} onClick={() => void aksiSiapkan()}>
+                <Icon name="box" size={14} className="mr-1.5" />
+                Tandai Barang Siap
+              </Button>
+            )}
+
+            {data.order.status === 'REVIEW' && peran === 'cabang' && (
+              <Button size="sm" disabled={sedangProses === 'setujui'} onClick={() => void aksiSetujui()}>
+                <Icon name="check-circle" size={14} className="mr-1.5" />
+                Setujui Revisi
+              </Button>
+            )}
+
+            {(data.order.status === 'PREPARED' || data.order.status === 'REVISI_DOKUMEN') &&
+              bolehTerbitkan && (
+                <Button size="sm" onClick={() => setBukaTerbit((v) => !v)}>
+                  <Icon name="file" size={14} className="mr-1.5" />
+                  {data.order.status === 'REVISI_DOKUMEN'
+                    ? 'Terbitkan Dokumen Revisi'
+                    : 'Terbitkan Dokumen'}
+                </Button>
+              )}
+
+            {data.order.status === 'ISSUED' && bolehTerbitkan && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={sedangProses === 'batal'}
+                onClick={() => void aksiBatalDokumen()}
+              >
+                <Icon name="circle-xmark" size={14} className="mr-1.5" />
+                Batalkan Dokumen
+              </Button>
+            )}
+          </div>
+
+          {bukaTerbit &&
+            (data.order.status === 'PREPARED' || data.order.status === 'REVISI_DOKUMEN') && (
+              <div className="grid gap-2 rounded-lg border border-border bg-muted/40 p-3 sm:grid-cols-4">
+                <Input
+                  value={formTruk.truk}
+                  onChange={(e) => setFormTruk((f) => ({ ...f, truk: e.target.value }))}
+                  placeholder="Nama truk"
+                  className="h-9"
+                />
+                <Input
+                  value={formTruk.plat}
+                  onChange={(e) => setFormTruk((f) => ({ ...f, plat: e.target.value }))}
+                  placeholder="Nomor plat"
+                  className="h-9"
+                />
+                <Input
+                  value={formTruk.supir}
+                  onChange={(e) => setFormTruk((f) => ({ ...f, supir: e.target.value }))}
+                  placeholder="Nama supir"
+                  className="h-9"
+                />
+                <div className="flex gap-2">
+                  <Input
+                    value={formTruk.jumlahKoli}
+                    onChange={(e) => setFormTruk((f) => ({ ...f, jumlahKoli: e.target.value }))}
+                    placeholder="Jumlah koli"
+                    inputMode="numeric"
+                    className="h-9"
+                  />
+                  <Button size="sm" disabled={sedangProses === 'terbit'} onClick={() => void aksiTerbitkan()}>
+                    Terbitkan
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground sm:col-span-4">
+                  Data ini dicetak di surat jalan. Menerbitkan ulang menandai dokumen lama batal dan
+                  membuat nomor revisi baru.
+                </p>
+              </div>
+            )}
+
+          {data.order.status === 'ISSUED' && bolehCek && (
+            <div className="space-y-3 border-t border-border pt-3">
+              <div className="flex items-center gap-2">
+                <Icon name="clipboard-check" size={16} />
+                <p className="text-sm font-semibold">Pemeriksaan checker</p>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Bandingkan fisik barang dengan faktur dan surat jalan cetak
+                {revisiAktif ? ' (' + revisiAktif.nomorSj + ')' : ''}. Setiap baris wajib diperiksa.
+              </p>
+
+              <div className="space-y-2">
+                {data.item.map((it) => {
+                  const c = cekBaris[it.id] || {
+                    hasil: 'SESUAI',
+                    qtyNyata: '',
+                    catatan: '',
+                    fotoKey: '',
+                  };
+                  const ubah = (patch: Partial<typeof c>) =>
+                    setCekBaris((s) => ({ ...s, [it.id]: { ...c, ...patch } }));
+                  return (
+                    <div key={it.id} className="rounded-lg border border-border p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">{it.nama}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {it.kodeBarang} - surat {it.qty} {it.satuan}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {(['SESUAI', 'KURANG_LEBIH', 'SALAH_BARANG'] as const).map((h) => (
+                            <Button
+                              key={h}
+                              size="sm"
+                              variant={c.hasil === h ? 'default' : 'outline'}
+                              onClick={() => ubah({ hasil: h })}
+                            >
+                              {LABEL_HASIL[h]}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {c.hasil === 'KURANG_LEBIH' && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <Input
+                            value={c.qtyNyata}
+                            onChange={(e) => ubah({ qtyNyata: e.target.value })}
+                            placeholder="Jumlah nyata"
+                            inputMode="decimal"
+                            className="h-8 w-32"
+                          />
+                          {c.qtyNyata !== '' && Number.isFinite(Number(c.qtyNyata)) && (
+                            <span className="text-xs text-muted-foreground">
+                              selisih {formatSelisih(Number(c.qtyNyata) - it.qty)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {c.hasil === 'SALAH_BARANG' && (
+                        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                          <Input
+                            value={c.catatan}
+                            onChange={(e) => ubah({ catatan: e.target.value })}
+                            placeholder="Barang apa yang sebenarnya ada"
+                            className="h-8"
+                          />
+                          <Input
+                            value={c.fotoKey}
+                            onChange={(e) => ubah({ fotoKey: e.target.value })}
+                            placeholder="Kunci foto barang (wajib)"
+                            className="h-8"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <Button size="sm" disabled={sedangProses === 'cek'} onClick={() => void aksiCek()}>
+                <Icon name="clipboard-check" size={14} className="mr-1.5" />
+                Simpan Hasil Pemeriksaan
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ── Riwayat dokumen ────────────────────────────────────────── */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">Riwayat Dokumen</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {data.revisi.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Dokumen belum pernah diterbitkan.</p>
+          ) : (
+            data.revisi.map((r) => (
+              <div
+                key={r.id}
+                className={cn(
+                  'rounded-lg border p-3',
+                  r.status === 'AKTIF' ? 'border-brand/40 bg-brand/5' : 'border-border bg-muted/30',
+                )}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold">Revisi {r.revisiKe}</span>
+                    <span
+                      className={cn(
+                        'rounded-full border px-2 py-0.5 text-xs font-semibold',
+                        r.status === 'AKTIF'
+                          ? 'border-success/30 bg-success/10 text-success'
+                          : 'border-border bg-muted text-muted-foreground',
+                      )}
+                    >
+                      {r.status === 'AKTIF' ? 'Berlaku' : 'Batal'}
+                    </span>
+                    {r.jumlahTemuan > 0 && (
+                      <span className="rounded-full border border-danger/30 bg-danger/10 px-2 py-0.5 text-xs font-semibold text-danger">
+                        {r.jumlahTemuan} temuan
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    {formatWita(r.createdAt)} - {r.diterbitkanOleh || '-'}
+                  </span>
+                </div>
+
+                <div className="mt-1 grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
+                  <span>Surat jalan: {r.nomorSj || '-'}</span>
+                  <span>Faktur: {r.nomorFaktur || '-'}</span>
+                </div>
+
+                {r.status === 'BATAL' && (
+                  <p className="mt-2 rounded border border-warning/30 bg-warning/10 p-2 text-xs text-warning">
+                    Dibatalkan {r.dibatalkanOleh ? 'oleh ' + r.dibatalkanOleh : ''}
+                    {r.dibatalkanAt ? ' pada ' + formatWita(r.dibatalkanAt) : ''}:{' '}
+                    {r.alasanBatal || 'tanpa alasan tercatat'}
+                  </p>
+                )}
+
+                {r.pemeriksaan.length > 0 && (
+                  <div className="mt-2 overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="text-left text-muted-foreground">
+                          <th className="py-1 pr-2 font-medium">Barang</th>
+                          <th className="py-1 pr-2 font-medium">Hasil</th>
+                          <th className="py-1 pr-2 font-medium">Surat</th>
+                          <th className="py-1 pr-2 font-medium">Nyata</th>
+                          <th className="py-1 pr-2 font-medium">Selisih</th>
+                          <th className="py-1 font-medium">Catatan</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {r.pemeriksaan.map((c) => (
+                          <tr key={c.id} className="border-t border-border/60">
+                            <td className="py-1 pr-2">{c.nama}</td>
+                            <td
+                              className={cn(
+                                'py-1 pr-2 font-medium',
+                                c.hasil === 'SESUAI' ? 'text-success' : 'text-danger',
+                              )}
+                            >
+                              {LABEL_HASIL[c.hasil] || c.hasil}
+                            </td>
+                            <td className="py-1 pr-2">{c.qtySurat ?? '-'}</td>
+                            <td className="py-1 pr-2">{c.qtyNyata ?? '-'}</td>
+                            <td className="py-1 pr-2">
+                              {c.selisih === null ? '-' : formatSelisih(c.selisih)}
+                            </td>
+                            <td className="py-1">{c.catatan || '-'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ── Barang ─────────────────────────────────────────────────── */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">Barang ({data.item.length} baris)</CardTitle>
+        </CardHeader>
+        <CardContent className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-muted-foreground">
+                <th className="py-1 pr-2 font-medium">Kode</th>
+                <th className="py-1 pr-2 font-medium">Nama</th>
+                <th className="py-1 pr-2 font-medium">Qty</th>
+                <th className="py-1 pr-2 font-medium">Harga</th>
+                <th className="py-1 pr-2 font-medium">Subtotal</th>
+                <th className="py-1 font-medium">Laporan Picker</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.item.map((it) => {
+                const l = data.laporan.find((x) => x.orderItemId === it.id);
+                return (
+                  <tr key={it.id} className="border-t border-border/60">
+                    <td className="py-1.5 pr-2 font-mono text-xs">{it.kodeBarang}</td>
+                    <td className="py-1.5 pr-2">
+                      {it.nama}
+                      {it.originalQty !== null && it.originalQty !== it.qty && (
+                        <span className="ml-1 text-xs text-warning">
+                          (awal {it.originalQty}, direvisi)
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-1.5 pr-2">
+                      {it.qty} {it.satuan}
+                    </td>
+                    <td className="py-1.5 pr-2">{formatRupiah(it.harga)}</td>
+                    <td className="py-1.5 pr-2">{formatRupiah(it.subtotal)}</td>
+                    <td className="py-1.5 text-xs text-muted-foreground">
+                      {l
+                        ? [
+                            l.bisaDisiapkan !== null ? 'siap ' + l.bisaDisiapkan : '',
+                            l.kurang !== null && Number(l.kurang) > 0 ? 'kurang ' + l.kurang : '',
+                            l.keputusan ? 'keputusan ' + l.keputusan : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' - ') || '-'
+                        : 'belum dilapor'}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </CardContent>
+      </Card>
+
+      {/* ── Data truk ──────────────────────────────────────────────── */}
+      {data.pengiriman && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Data Truk</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-2 text-sm sm:grid-cols-3">
+            <div>
+              <p className="text-xs text-muted-foreground">Truk</p>
+              <p>{data.pengiriman.truk || '-'}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Plat</p>
+              <p>{data.pengiriman.plat || '-'}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Supir</p>
+              <p>{data.pengiriman.supir || '-'}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Jumlah koli</p>
+              <p>{data.pengiriman.jumlahKoli ?? '-'}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Checker</p>
+              <p>{data.pengiriman.checker || '-'}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Penerima</p>
+              <p>{data.pengiriman.penerima || '-'}</p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* ── Garis waktu ────────────────────────────────────────────── */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">Garis Waktu</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {data.timeline.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Belum ada kejadian.</p>
+          ) : (
+            <ol className="space-y-2">
+              {data.timeline.map((k) => (
+                <li key={k.id} className="flex gap-3 border-l-2 border-border pl-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium">{k.ringkas || k.jenis}</span>
+                      {k.jenis === 'GEMBOK_DIBUKA' && (
+                        <span className="rounded-full border border-danger/30 bg-danger/10 px-2 py-0.5 text-xs font-semibold text-danger">
+                          Gembok dibuka darurat
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {formatWita(k.createdAt)} - {k.oleh || '-'}
+                      {k.peran ? ' (' + k.peran + ')' : ''}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+        </CardContent>
+      </Card>
+
+      {dialog}
+    </div>
+  );
+}

@@ -53,7 +53,9 @@ const pathSaja = (url) => String(url).split('?')[0];
 console.log('\ngetHomeRoute()');
 tes('checker diarahkan ke halaman yang mengizinkannya', () => {
   const tujuan = config.getHomeRoute('checker');
-  assert.equal(tujuan, '/profil');
+  // Meja kerja checker adalah halaman Pengiriman: pemeriksaan fisik terjadi di
+  // titik muat, bukan di halaman profil.
+  assert.equal(tujuan, '/pengiriman');
 });
 tes('picker tetap ke halaman Picker', () => {
   assert.equal(config.getHomeRoute('picker'), '/picker');

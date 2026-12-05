@@ -1,0 +1,92 @@
+// Pemeriksa ikon dan teks untuk halaman baru fase 1.
+//
+// Kenapa diuji: nama ikon yang salah TIDAK menimbulkan error apa pun - ia hanya
+// tampil sebagai kotak kosong. Begitu juga emoji dan karakter rusak (mojibake):
+// tidak ada yang gagal, tetapi tampilannya rusak dan sulit dilacak sumbernya.
+//
+// Jalankan: node test/ikon-teks.mjs
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const akar = resolve(here, '..');
+
+const BERKAS = [
+  'src/pages/Pengiriman.tsx',
+  'src/pages/PengirimanDetail.tsx',
+  'src/lib/pengiriman.ts',
+  'src/lib/api.ts',
+  'src/components/layout/AppShell.tsx',
+];
+
+let lulus = 0;
+const tes = (nama, fn) => {
+  try {
+    fn();
+    lulus++;
+    console.log('  ok  ' + nama);
+  } catch (e) {
+    console.error('  GAGAL  ' + nama);
+    console.error('         ' + e.message);
+    process.exitCode = 1;
+  }
+};
+
+const font = readFileSync(
+  resolve(akar, 'node_modules/@flaticon/flaticon-uicons/css/all/all.rounded.css'),
+  'utf8',
+);
+
+console.log('\nikon');
+for (const b of BERKAS) {
+  tes('semua ikon di ' + b + ' ada di font', () => {
+    const isi = readFileSync(resolve(akar, b), 'utf8');
+    const nama = [...isi.matchAll(/<Icon name="([a-z0-9-]+)"/g)].map((m) => m[1]);
+    for (const n of new Set(nama)) {
+      assert.ok(font.includes('.fi-sr-' + n + ':before'), 'ikon tidak ada di font: ' + n);
+    }
+  });
+}
+
+tes('nama ikon di IKON_STATUS ada di font', () => {
+  const isi = readFileSync(resolve(akar, 'src/lib/pengiriman.ts'), 'utf8');
+  const blok = isi.slice(isi.indexOf('IKON_STATUS'), isi.indexOf('export type KunciTab'));
+  const nama = [...blok.matchAll(/:\s*'([a-z0-9-]+)'/g)].map((m) => m[1]);
+  assert.ok(nama.length >= 15, 'IKON_STATUS harus memuat 15 nama ikon, terbaca ' + nama.length);
+  for (const n of new Set(nama)) {
+    assert.ok(font.includes('.fi-sr-' + n + ':before'), 'ikon tidak ada di font: ' + n);
+  }
+});
+
+console.log('\nteks');
+// Rentang emoji yang lazim. Aplikasi ini tidak boleh memakai emoji sama sekali,
+// karena emoji tampil berbeda di tiap perangkat dan tidak terbaca pembaca layar.
+const EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{1F000}-\u{1F02F}]/u;
+
+for (const b of BERKAS) {
+  tes('tidak ada emoji di ' + b, () => {
+    const isi = readFileSync(resolve(akar, b), 'utf8');
+    const m = isi.match(EMOJI);
+    assert.equal(m, null, 'emoji ditemukan: ' + (m && m[0]));
+  });
+}
+
+for (const b of BERKAS) {
+  tes('tidak ada teks rusak (mojibake) di ' + b, () => {
+    const isi = readFileSync(resolve(akar, b), 'utf8');
+    // Penanda khas UTF-8 yang dibaca sebagai Latin-1: Ã, Â, â€.
+    assert.doesNotMatch(isi, /Ã[\u0080-\u00BF]|Â[\u0080-\u00BF]|â€/, 'teks rusak di ' + b);
+  });
+}
+
+tes('label UI memakai bahasa Indonesia, bukan istilah kolom', () => {
+  const isi = readFileSync(resolve(akar, 'src/lib/pengiriman.ts'), 'utf8');
+  assert.match(isi, /REVISI_DOKUMEN: 'Perlu Revisi Dokumen'/);
+  assert.match(isi, /RECEIVED_ISSUE: 'Diterima dengan Selisih'/);
+});
+
+console.log('');
+if (process.exitCode) console.error('ADA TES GAGAL');
+else console.log('SEMUA ' + lulus + ' TES LULUS');

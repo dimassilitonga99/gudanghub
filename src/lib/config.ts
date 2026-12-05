@@ -277,6 +277,8 @@ export const ROUTES = {
   settings: '/settings',
   picker: '/picker',
   users: '/users',
+  pengiriman: '/pengiriman',
+  pengirimanDetail: '/pengiriman/:orderId',
 } as const;
 
 export type Role = 'admin' | 'cabang' | 'picker' | 'checker';
@@ -289,13 +291,13 @@ export type Role = 'admin' | 'cabang' | 'picker' | 'checker';
  * yang menolaknya, dan penolakan itu mengarah balik ke sini — loop tanpa henti.
  * `test/peran-web.mjs` menjaga aturan ini untuk semua peran.
  *
- * `checker` sementara diarahkan ke Profil karena meja kerjanya (halaman
- * Pengiriman) baru dibuat di Task 12. Ini harus diganti ke ROUTES.pengiriman
- * begitu rute itu ada.
+ * `checker` diarahkan ke halaman Pengiriman: itulah meja kerjanya. Pemeriksaan
+ * fisik terjadi di titik muat, jadi halaman itu harus menjadi halaman pertama
+ * yang ia lihat setelah login.
  */
 export function getHomeRoute(role: string): string {
   if (role === 'picker') return ROUTES.picker;
-  if (role === 'checker') return ROUTES.profil;
+  if (role === 'checker') return ROUTES.pengiriman;
   return role === 'admin' ? ROUTES.dashboard : ROUTES.order;
 }
 

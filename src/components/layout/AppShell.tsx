@@ -20,6 +20,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: ROUTES.itemManagement, label: 'Item Management', icon: <Icon name="boxes" size={16} />, roles: ['admin'] },
   { to: ROUTES.users, label: 'Kelola User', icon: <Icon name="users" size={16} />, roles: ['admin'] },
   { to: ROUTES.order, label: 'Order', icon: <Icon name="shopping-cart" size={16} />, roles: ['cabang', 'admin'] },
+  { to: ROUTES.pengiriman, label: 'Pengiriman', icon: <Icon name="route" size={16} />, roles: ['admin', 'cabang', 'picker', 'checker'] },
   { to: ROUTES.picker, label: 'Picker', icon: <Icon name="clipboard-check" size={16} />, roles: ['picker'] },
   { to: ROUTES.laporan, label: 'Laporan', icon: <Icon name="file" size={16} />, roles: ['admin', 'cabang'] },
   { to: ROUTES.notifikasi, label: 'Notifikasi', icon: <Icon name="bell" size={16} />, roles: ['admin', 'cabang', 'picker', 'checker'] },
