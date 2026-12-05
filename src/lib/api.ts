@@ -795,6 +795,123 @@ export const orders = {
   },
 };
 
+// Klien rantai pengiriman digital.
+//
+// Semua pembacaan memakai `cache: false`: data pengiriman selalu segar. Daftar
+// order yang tertinggal satu tahap karena cache lokal akan membuat admin
+// menekan tombol yang sudah tidak berlaku, dan itu berujung pada penolakan 409
+// yang membingungkan.
+//
+// Setiap tindakan yang MENGUBAH status ikut membersihkan cache daftar, supaya
+// layar tidak menampilkan order di tab lama setelah dipindahkan.
+const bersihkanCachePengiriman = () => {
+  clearCache('getPengiriman');
+  clearLSCache('getPengiriman');
+  clearCache('getPengirimanDetail');
+};
+
+export const pengiriman = {
+  daftar(tahap?: string): Promise<ApiResult> {
+    return callApi('getPengiriman', tahap ? { tahap } : {}, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  detail(orderId: string): Promise<ApiResult> {
+    return callApi('getPengirimanDetail', { orderId }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  timeline(orderId: string): Promise<ApiResult> {
+    return callApi('getPengirimanTimeline', { orderId }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  laporanPicker(orderId: string): Promise<ApiResult> {
+    return callApi('getLaporanPicker', { orderId }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  mulaiStok(orderId: string): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('mulaiStok', { orderId }, { dedupe: false, cache: false, timeout: 30000 });
+  },
+  simpanLaporan(orderId: string, baris: unknown[]): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('laporanPicker', { orderId, baris }, {
+      dedupe: false,
+      cache: false,
+      timeout: 45000,
+    });
+  },
+  review(orderId: string, baris: unknown[]): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('reviewPengiriman', { orderId, baris }, {
+      dedupe: false,
+      cache: false,
+      timeout: 45000,
+    });
+  },
+  setujuiRevisi(orderId: string): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('setujuiRevisi', { orderId }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  siapkan(orderId: string): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('siapkanPengiriman', { orderId }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  cekChecker(orderId: string, baris: unknown[]): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('cekChecker', { orderId, baris }, {
+      dedupe: false,
+      cache: false,
+      timeout: 60000,
+    });
+  },
+  terbitkan(
+    orderId: string,
+    data: { truk: string; plat: string; supir: string; jumlahKoli: number },
+  ): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('terbitkanDokumen', { orderId, ...data }, {
+      dedupe: false,
+      cache: false,
+      timeout: 45000,
+    });
+  },
+  batalDokumen(orderId: string, alasan: string): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('batalDokumen', { orderId, alasan }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  bukaGembok(orderId: string, ke: string, alasan: string): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('bukaGembok', { orderId, ke, alasan }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+};
+
 // Scan foto form order → baris item (OCR via Worker + Workers AI).
 export const scan = {
   orderForm(gambar: string): Promise<ApiResult> {
