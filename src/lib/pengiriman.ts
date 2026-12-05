@@ -1,0 +1,211 @@
+// Status rantai pengiriman, label, warna, ikon, dan pengelompokan tab.
+//
+// Berkas ini sengaja TANPA ketergantungan React atau jaringan: seluruh isinya
+// fungsi murni dan konstanta. Dengan begitu aturan yang paling mudah salah -
+// "setiap status harus punya label", "setiap status masuk tepat satu tab" -
+// bisa diuji tanpa membuka peramban.
+//
+// Daftar status di sini WAJIB sama dengan `STATUS_SAH` di API. Kalau berbeda,
+// order dengan status yang tidak dikenal akan hilang dari semua tab tanpa pesan
+// apa pun - kesalahan yang tidak terlihat sampai ada yang bertanya "order saya
+// ke mana".
+
+/** Status sah sepanjang rantai, urut sesuai perjalanan order. */
+export const STATUS_PENGIRIMAN = [
+  'PENDING',
+  'PICKED',
+  'STOCK_CHECK',
+  'REVIEW',
+  'APPROVED',
+  'PREPARED',
+  'ISSUED',
+  'CHECKED',
+  'REVISI_DOKUMEN',
+  'SHIPPED',
+  'RECEIVED',
+  'RECEIVED_ISSUE',
+  'COMPLETED',
+  'PROBLEM',
+  'REJECTED',
+] as const;
+
+export type StatusPengiriman = (typeof STATUS_PENGIRIMAN)[number];
+
+/** Label yang dibaca petugas. Ditulis sebagai frasa kerja, bukan nama kolom. */
+export const LABEL_STATUS: Record<StatusPengiriman, string> = {
+  PENDING: 'Baru Masuk',
+  PICKED: 'Diambil Picker',
+  STOCK_CHECK: 'Diperiksa Stok',
+  REVIEW: 'Menunggu Review Admin',
+  APPROVED: 'Disetujui Cabang',
+  PREPARED: 'Disiapkan di Gudang',
+  ISSUED: 'Dokumen Terbit',
+  CHECKED: 'Lolos Pemeriksaan',
+  REVISI_DOKUMEN: 'Perlu Revisi Dokumen',
+  SHIPPED: 'Dalam Perjalanan',
+  RECEIVED: 'Diterima Cabang',
+  RECEIVED_ISSUE: 'Diterima dengan Selisih',
+  COMPLETED: 'Selesai',
+  PROBLEM: 'Bermasalah',
+  REJECTED: 'Ditolak',
+};
+
+/** Warna badge. `danger` dipakai untuk yang benar-benar menuntut tindakan. */
+export const WARNA_STATUS: Record<
+  StatusPengiriman,
+  'success' | 'warning' | 'danger' | 'info' | 'muted'
+> = {
+  PENDING: 'muted',
+  PICKED: 'info',
+  STOCK_CHECK: 'info',
+  REVIEW: 'warning',
+  APPROVED: 'info',
+  PREPARED: 'info',
+  ISSUED: 'info',
+  CHECKED: 'success',
+  REVISI_DOKUMEN: 'danger',
+  SHIPPED: 'info',
+  RECEIVED: 'success',
+  RECEIVED_ISSUE: 'warning',
+  COMPLETED: 'success',
+  PROBLEM: 'danger',
+  REJECTED: 'muted',
+};
+
+/**
+ * Nama ikon uicons. Setiap nama di sini sudah diverifikasi ada di
+ * `@flaticon/flaticon-uicons/css/all/all.rounded.css`; nama yang tidak ada akan
+ * tampil sebagai kotak kosong tanpa error, jadi kesalahannya tidak kelihatan.
+ */
+export const IKON_STATUS: Record<StatusPengiriman, string> = {
+  PENDING: 'hourglass',
+  PICKED: 'pencil',
+  STOCK_CHECK: 'hourglass',
+  REVIEW: 'list-check',
+  APPROVED: 'check-circle',
+  PREPARED: 'box',
+  ISSUED: 'file',
+  CHECKED: 'clipboard-check',
+  REVISI_DOKUMEN: 'triangle-warning',
+  SHIPPED: 'truck-side',
+  RECEIVED: 'box-open',
+  RECEIVED_ISSUE: 'triangle-warning',
+  COMPLETED: 'check-double',
+  PROBLEM: 'circle-xmark',
+  REJECTED: 'circle-xmark',
+};
+
+export type KunciTab =
+  | 'perlu-tindakan'
+  | 'diproses'
+  | 'siap-kirim'
+  | 'perjalanan'
+  | 'selesai'
+  | 'bermasalah';
+
+/**
+ * Tab layar pengiriman.
+ *
+ * `REVISI_DOKUMEN` sengaja masuk `perlu-tindakan`, bukan `diproses`: inilah
+ * antrean kerja admin/kasir, dan barang TIDAK bergerak selama order ada di sini.
+ * Kalau ia tercampur ke tab lain, order yang macet bisa tidak terlihat.
+ */
+export const TAHAP_TAB: { kunci: KunciTab; label: string; status: StatusPengiriman[] }[] = [
+  {
+    kunci: 'perlu-tindakan',
+    label: 'Perlu Tindakan',
+    status: ['REVIEW', 'REVISI_DOKUMEN', 'RECEIVED_ISSUE', 'PROBLEM'],
+  },
+  {
+    kunci: 'diproses',
+    label: 'Sedang Diproses',
+    status: ['PENDING', 'PICKED', 'STOCK_CHECK', 'APPROVED', 'PREPARED'],
+  },
+  {
+    kunci: 'siap-kirim',
+    label: 'Siap Kirim',
+    status: ['ISSUED', 'CHECKED'],
+  },
+  {
+    kunci: 'perjalanan',
+    label: 'Dalam Perjalanan',
+    status: ['SHIPPED'],
+  },
+  {
+    kunci: 'selesai',
+    label: 'Selesai',
+    status: ['RECEIVED', 'COMPLETED'],
+  },
+  {
+    kunci: 'bermasalah',
+    label: 'Bermasalah',
+    status: ['REJECTED'],
+  },
+];
+
+/**
+ * Hitung jumlah order per tab.
+ *
+ * Status yang tidak dikenal TIDAK dibuang diam-diam: ia dihitung ke
+ * `tidakDikenal` supaya layar bisa menampilkan peringatan. Order yang hilang
+ * tanpa jejak lebih berbahaya daripada angka yang janggal.
+ */
+export function kelompokkanPerTab(
+  daftar: { status: string }[],
+): Record<string, number> & { tidakDikenal: number } {
+  const hasil: Record<string, number> & { tidakDikenal: number } = {
+    tidakDikenal: 0,
+  };
+  for (const t of TAHAP_TAB) hasil[t.kunci] = 0;
+
+  const dikenal = new Set<string>(STATUS_PENGIRIMAN);
+  for (const d of Array.isArray(daftar) ? daftar : []) {
+    const status = String(d?.status ?? '');
+    if (!dikenal.has(status)) {
+      hasil.tidakDikenal++;
+      continue;
+    }
+    const tab = TAHAP_TAB.find((t) => t.status.includes(status as StatusPengiriman));
+    if (tab) hasil[tab.kunci]++;
+    else hasil.tidakDikenal++;
+  }
+  return hasil;
+}
+
+/**
+ * Format selisih qty untuk dibaca cepat: `+3`, `-2`, `0`.
+ *
+ * Tanda plus ditulis eksplisit. Tanpa itu, "3" dan "-3" bisa tertukar saat
+ * dibaca sekilas di layar ponsel, dan arah selisihnya justru hal terpenting.
+ */
+export function formatSelisih(n: number | string | null | undefined): string {
+  const angka = Number(n ?? 0);
+  if (!Number.isFinite(angka)) return '0';
+  if (angka > 0) return '+' + angka;
+  return String(angka);
+}
+
+/**
+ * Ringkas laporan picker: berapa baris yang kurang dan total kekurangannya.
+ * Hanya baris dengan `kurang > 0` yang dihitung.
+ */
+export function ringkasKurang(
+  laporan: { kurang: number | string | null | undefined }[],
+): { barisKurang: number; totalKurang: number } {
+  let barisKurang = 0;
+  let totalKurang = 0;
+  for (const l of Array.isArray(laporan) ? laporan : []) {
+    const k = Number(l?.kurang ?? 0);
+    if (Number.isFinite(k) && k > 0) {
+      barisKurang++;
+      totalKurang += k;
+    }
+  }
+  return { barisKurang, totalKurang };
+}
+
+/** Apakah status ini menuntut tindakan admin sekarang. */
+export function perluTindakan(status: string): boolean {
+  const tab = TAHAP_TAB.find((t) => t.kunci === 'perlu-tindakan');
+  return Boolean(tab && tab.status.includes(status as StatusPengiriman));
+}

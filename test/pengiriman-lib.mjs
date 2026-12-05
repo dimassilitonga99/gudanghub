@@ -1,0 +1,178 @@
+// Tes logika murni pengiriman: label, warna, ikon, tab, dan format angka.
+//
+// Tidak membuka peramban. Yang diuji di sini adalah hal-hal yang kalau salah
+// tidak menimbulkan error: status tanpa label tampil kosong, ikon yang tidak ada
+// tampil sebagai kotak, dan order yang tidak masuk tab mana pun HILANG dari
+// layar tanpa pesan apa pun.
+//
+// Jalankan: node test/pengiriman-lib.mjs
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { loadTsModule } from './helpers/load-ts.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const p = await loadTsModule(resolve(here, '../src/lib/pengiriman.ts'), 'pengiriman.mjs');
+
+let lulus = 0;
+const tes = (nama, fn) => {
+  try {
+    fn();
+    lulus++;
+    console.log('  ok  ' + nama);
+  } catch (e) {
+    console.error('  GAGAL  ' + nama);
+    console.error('         ' + e.message);
+    process.exitCode = 1;
+  }
+};
+
+console.log('\nSTATUS_PENGIRIMAN');
+tes('memuat 15 status', () => {
+  assert.equal(p.STATUS_PENGIRIMAN.length, 15);
+});
+tes('memuat REVISI_DOKUMEN dan PICKED', () => {
+  assert.ok(p.STATUS_PENGIRIMAN.includes('REVISI_DOKUMEN'));
+  assert.ok(p.STATUS_PENGIRIMAN.includes('PICKED'));
+});
+tes('tidak ada status kembar', () => {
+  assert.equal(new Set(p.STATUS_PENGIRIMAN).size, p.STATUS_PENGIRIMAN.length);
+});
+
+console.log('\nLABEL_STATUS');
+tes('setiap status punya label', () => {
+  for (const s of p.STATUS_PENGIRIMAN) {
+    assert.ok(p.LABEL_STATUS[s], 'label kosong untuk ' + s);
+  }
+});
+tes('tidak ada label kembar', () => {
+  const label = p.STATUS_PENGIRIMAN.map((s) => p.LABEL_STATUS[s]);
+  assert.equal(new Set(label).size, label.length, 'label harus unik: ' + label.join(' | '));
+});
+tes('label berbahasa Indonesia', () => {
+  assert.equal(p.LABEL_STATUS.STOCK_CHECK, 'Diperiksa Stok');
+  assert.equal(p.LABEL_STATUS.RECEIVED_ISSUE, 'Diterima dengan Selisih');
+  assert.equal(p.LABEL_STATUS.REVISI_DOKUMEN, 'Perlu Revisi Dokumen');
+});
+
+console.log('\nWARNA_STATUS dan IKON_STATUS');
+tes('setiap status punya warna dan ikon', () => {
+  for (const s of p.STATUS_PENGIRIMAN) {
+    assert.ok(p.WARNA_STATUS[s], 'warna kosong untuk ' + s);
+    assert.ok(p.IKON_STATUS[s], 'ikon kosong untuk ' + s);
+  }
+});
+tes('setiap ikon benar-benar ada di font', () => {
+  const font = readFileSync(
+    'node_modules/@flaticon/flaticon-uicons/css/all/all.rounded.css',
+    'utf8',
+  );
+  for (const s of p.STATUS_PENGIRIMAN) {
+    const nama = p.IKON_STATUS[s];
+    assert.ok(
+      font.includes('.fi-sr-' + nama + ':before'),
+      'ikon "' + nama + '" untuk ' + s + ' tidak ada di font',
+    );
+  }
+});
+tes('REVISI_DOKUMEN berwarna danger', () => {
+  // Barang tidak boleh bergerak selama order ada di sini; warnanya harus
+  // menuntut perhatian, bukan menyamar sebagai status biasa.
+  assert.equal(p.WARNA_STATUS.REVISI_DOKUMEN, 'danger');
+});
+
+console.log('\nTAHAP_TAB');
+tes('setiap status masuk TEPAT satu tab', () => {
+  for (const s of p.STATUS_PENGIRIMAN) {
+    const tab = p.TAHAP_TAB.filter((t) => t.status.includes(s));
+    assert.equal(tab.length, 1, s + ' masuk ' + tab.length + ' tab');
+  }
+});
+tes('tidak ada tab kosong', () => {
+  for (const t of p.TAHAP_TAB) {
+    assert.ok(t.status.length > 0, 'tab ' + t.kunci + ' kosong');
+  }
+});
+tes('REVISI_DOKUMEN masuk Perlu Tindakan', () => {
+  const tab = p.TAHAP_TAB.find((t) => t.kunci === 'perlu-tindakan');
+  assert.ok(tab.status.includes('REVISI_DOKUMEN'));
+});
+tes('kunci tab tidak kembar', () => {
+  const kunci = p.TAHAP_TAB.map((t) => t.kunci);
+  assert.equal(new Set(kunci).size, kunci.length);
+});
+
+console.log('\nkelompokkanPerTab');
+tes('menghitung per tab', () => {
+  const h = p.kelompokkanPerTab([
+    { status: 'REVIEW' },
+    { status: 'REVISI_DOKUMEN' },
+    { status: 'SHIPPED' },
+    { status: 'COMPLETED' },
+  ]);
+  assert.equal(h['perlu-tindakan'], 2);
+  assert.equal(h['perjalanan'], 1);
+  assert.equal(h.selesai, 1);
+  assert.equal(h.tidakDikenal, 0);
+});
+tes('status tak dikenal dihitung, bukan dibuang diam-diam', () => {
+  const h = p.kelompokkanPerTab([{ status: 'NGAWUR' }, { status: 'REVIEW' }]);
+  assert.equal(h.tidakDikenal, 1);
+  assert.equal(h['perlu-tindakan'], 1);
+});
+tes('daftar kosong tidak melempar', () => {
+  const h = p.kelompokkanPerTab([]);
+  assert.equal(h.tidakDikenal, 0);
+  assert.equal(h['perlu-tindakan'], 0);
+});
+tes('masukan aneh tidak melempar', () => {
+  assert.doesNotThrow(() => p.kelompokkanPerTab(null));
+  assert.doesNotThrow(() => p.kelompokkanPerTab([{}]));
+});
+
+console.log('\nformatSelisih');
+tes('positif pakai tanda plus', () => {
+  assert.equal(p.formatSelisih(3), '+3');
+});
+tes('negatif pakai tanda minus', () => {
+  assert.equal(p.formatSelisih(-2), '-2');
+});
+tes('nol tanpa tanda', () => {
+  assert.equal(p.formatSelisih(0), '0');
+});
+tes('angka berbentuk string tetap benar', () => {
+  assert.equal(p.formatSelisih('4'), '+4');
+  assert.equal(p.formatSelisih('-4'), '-4');
+});
+tes('nilai kosong jadi nol', () => {
+  assert.equal(p.formatSelisih(null), '0');
+  assert.equal(p.formatSelisih(undefined), '0');
+});
+
+console.log('\nringkasKurang');
+tes('hanya menghitung baris yang kurang', () => {
+  const r = p.ringkasKurang([{ kurang: 2 }, { kurang: 0 }, { kurang: 3 }]);
+  assert.deepEqual(r, { barisKurang: 2, totalKurang: 5 });
+});
+tes('kurang negatif tidak dihitung', () => {
+  const r = p.ringkasKurang([{ kurang: -2 }, { kurang: 1 }]);
+  assert.deepEqual(r, { barisKurang: 1, totalKurang: 1 });
+});
+tes('daftar kosong', () => {
+  assert.deepEqual(p.ringkasKurang([]), { barisKurang: 0, totalKurang: 0 });
+});
+
+console.log('\nperluTindakan');
+tes('status antrean admin dianggap perlu tindakan', () => {
+  assert.equal(p.perluTindakan('REVISI_DOKUMEN'), true);
+  assert.equal(p.perluTindakan('REVIEW'), true);
+});
+tes('status berjalan bukan perlu tindakan', () => {
+  assert.equal(p.perluTindakan('SHIPPED'), false);
+  assert.equal(p.perluTindakan('COMPLETED'), false);
+});
+
+console.log('');
+if (process.exitCode) console.error('ADA TES GAGAL');
+else console.log('SEMUA ' + lulus + ' TES LULUS');
