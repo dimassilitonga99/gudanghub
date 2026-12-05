@@ -225,6 +225,65 @@ if (adaWorker) {
     }
     assert.doesNotMatch(isi, /undefined/, 'PATH_AKSI tidak boleh berisi undefined');
   });
+
+  tes('jalur berkas internal dijaga kunci, bukan terbuka', () => {
+    // Endpoint /arsip bisa dijangkau siapa pun yang tahu URL Worker. Tanpa
+    // pemeriksaan X-Catalog-Sync, siapa pun bisa menulis ke bucket produksi.
+    assert.match(workerJs, /case "arsip":/, 'aksi arsip harus ada');
+    assert.match(
+      workerJs,
+      /case "arsip":\s*\{[\s\S]{0,200}?kunciInternalCocok\(env, request\)/,
+      'arsip wajib memeriksa kunci internal'
+    );
+    assert.match(workerJs, /function kunciInternalCocok/, 'harus ada pemeriksa kunci');
+    // Perbandingan harus waktu-tetap, bukan ===, supaya kunci tidak bisa
+    // ditebak lewat perbedaan waktu jawaban.
+    assert.doesNotMatch(
+      workerJs,
+      /dikirim\s*===\s*diharapkan|diharapkan\s*===\s*dikirim/,
+      'perbandingan kunci tidak boleh memakai ==='
+    );
+  });
+
+  tes('prefix berkas dibatasi daftar putih', () => {
+    // Tanpa batas prefix, jalur ini bisa dipakai menimpa gambar produk.
+    assert.match(workerJs, /PREFIX_BERKAS\s*=\s*\[[^\]]*"pengiriman\/"/);
+    assert.match(workerJs, /PREFIX_BERKAS\.some/);
+    assert.match(workerJs, /indexOf\("\.\."\)/, 'harus menolak key yang memuat titik-titik');
+  });
+
+  tes('batas ukuran berkas konsisten dengan kompresi web', () => {
+    assert.match(workerJs, /BATAS_BERKAS\s*=\s*400\s*\*\s*1024/);
+  });
+
+  tes('runAction menerima request, karena jalur berkas memeriksa headernya', () => {
+    // Tanpa ini, `kunciInternalCocok(env, request)` melempar ReferenceError dan
+    // Worker menjawab 500 HTML. Gejalanya: "berkas gagal disimpan" tanpa sebab
+    // yang jelas, padahal akarnya variabel yang tidak pernah diteruskan.
+    assert.match(
+      workerJs,
+      /async function runAction\([^)]*request\)/,
+      'runAction harus menerima request'
+    );
+    // Semua pemanggil harus meneruskannya.
+    const pemanggil = [...workerJs.matchAll(/runAction\(([^)]*)\)/g)]
+      .map((m) => m[1])
+      .filter((a) => !a.startsWith('action, payload, env, ctx, request'));
+    assert.deepEqual(pemanggil, [], 'semua pemanggil runAction harus meneruskan request');
+  });
+
+  tes('Worker menerima payload JSON, bukan hanya FormData', () => {
+    // Backend memanggil Worker dengan JSON. Kalau hanya FormData yang dibaca,
+    // payload sampai kosong dan endpoint menolak dengan pesan yang menyalahkan
+    // isi ("Lokasi berkas tidak diizinkan") padahal bentuknya yang tidak cocok.
+    assert.match(
+      workerJs,
+      /content-type[\s\S]{0,120}application\/json[\s\S]{0,200}request\.text\(\)/,
+      'harus membaca body JSON'
+    );
+    // Bentuk `{ payload: {...} }` juga harus diterima.
+    assert.match(workerJs, /payload\.payload/, 'harus menerima payload terbungkus');
+  });
 } else {
   console.log('\nsisi Worker TIDAK DIPERIKSA: gudanghub-proxy tidak ditemukan.');
   for (const p of KANDIDAT_WORKER) console.log('  ' + p);
