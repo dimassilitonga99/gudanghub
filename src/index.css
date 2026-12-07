@@ -118,4 +118,31 @@ input[type='number'] {
     transition: none !important;
     text-shadow: none !important;
   }
+
+  /* Bagian layar yang tidak boleh ikut tercetak: tombol, saringan, daftar
+     barang. Hanya label yang dipilih yang keluar di kertas. */
+  .no-print {
+    display: none !important;
+  }
+
+  .print-area {
+    display: block !important;
+  }
+
+  /* Label dicetak apa adanya: latar putih, tanpa bayangan, dan tidak boleh
+     terpotong di tengah. `break-inside: avoid` mencegah satu label terbelah
+     dua halaman - label terbelah tidak bisa dipindai. */
+  .print-area > * > * {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+/* Di layar, area cetak tetap terlihat supaya admin bisa memeriksa hasilnya
+   sebelum menekan Cetak. */
+.print-area {
+  background: #fff;
+  border-radius: 0.5rem;
+  padding: 4mm;
+  color: #000;
 }

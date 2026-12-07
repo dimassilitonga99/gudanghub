@@ -34,6 +34,9 @@ const BERKAS = [
   'src/components/dashboard/tab-selisih.tsx',
   'src/components/dashboard/tab-stok.tsx',
   'src/components/dashboard/tab-performa.tsx',
+  'src/pages/Label.tsx',
+  'src/lib/barcode.ts',
+  'src/pages/Rekap.tsx',
 ];
 
 let lulus = 0;

@@ -17,6 +17,8 @@ import UserManagement from './pages/UserManagement';
 import Pengiriman from './pages/Pengiriman';
 import PengirimanDetail from './pages/PengirimanDetail';
 import Terima from './pages/Terima';
+import Label from './pages/Label';
+import Rekap from './pages/Rekap';
 
 function Protected({ children, roles }: { children: React.ReactNode; roles?: string[] }) {
   const { valid, session, homeRoute } = useAuth();
@@ -161,6 +163,26 @@ export default function App() {
           // di depan truk. Sidebar dan menu hanya memakan ruang layar.
           <Protected roles={['cabang']}>
             <Terima />
+          </Protected>
+        }
+      />
+      <Route
+        path={ROUTES.label}
+        element={
+          <Protected roles={['admin', 'picker']}>
+            <AppShell>
+              <Label />
+            </AppShell>
+          </Protected>
+        }
+      />
+      <Route
+        path={ROUTES.rekap}
+        element={
+          <Protected roles={['admin']}>
+            <AppShell>
+              <Rekap />
+            </AppShell>
           </Protected>
         }
       />

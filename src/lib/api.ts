@@ -1121,6 +1121,24 @@ export const rekap = {
   },
 };
 
+// ── label barcode ──────────────────────────────────────────────────────
+//
+// `cache: false` disengaja: setelah menandai "sudah dicetak", daftar yang
+// tersimpan di cache akan menampilkan barang yang sama seolah belum dicetak,
+// dan petugas mencetaknya dua kali.
+export const label = {
+  daftar(q: string, hanyaBelum: boolean): Promise<ApiResult> {
+    return callApi(
+      'getLabel',
+      { q, hanyaBelum: hanyaBelum ? '1' : '' },
+      { dedupe: false, cache: false, timeout: 30000 },
+    );
+  },
+  tandai(kode: string[]): Promise<ApiResult> {
+    return callApi('tandaiLabel', { kode }, { dedupe: false, cache: false, timeout: 30000 });
+  },
+};
+
 // Scan foto form order → baris item (OCR via Worker + Workers AI).
 export const scan = {
   orderForm(gambar: string): Promise<ApiResult> {

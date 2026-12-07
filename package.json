@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build && node scripts/build-sw.mjs",
     "preview": "vite preview",
-    "test": "node test/lib-utils.mjs && node test/peran-web.mjs && node test/pengiriman-lib.mjs && node test/ikon-teks.mjs && node test/kompres-foto.mjs && node test/cetak-dokumen.mjs && node test/kontrak-api.mjs && node test/dashboard-preferensi.mjs",
+    "test": "node test/lib-utils.mjs && node test/peran-web.mjs && node test/pengiriman-lib.mjs && node test/ikon-teks.mjs && node test/kompres-foto.mjs && node test/cetak-dokumen.mjs && node test/kontrak-api.mjs && node test/dashboard-preferensi.mjs && node test/label-barcode.mjs",
     "deploy": "npm run build && npx wrangler pages deploy dist --project-name=gudanghub --commit-dirty=true"
   },
   "devDependencies": {

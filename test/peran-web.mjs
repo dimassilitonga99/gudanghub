@@ -147,6 +147,30 @@ tes('setiap menu menunjuk rute yang benar-benar terdaftar', () => {
   }
 });
 
+tes('menu Rekap hanya muncul untuk admin', () => {
+  // Rekap memuat angka keuangan seluruh cabang. Menu yang terlihat tetapi
+  // ditolak server hanya membuat admin mengira fiturnya rusak.
+  const baris = appShell
+    .split('\n')
+    .find((l) => l.includes('ROUTES.rekap'));
+  assert.ok(baris, 'menu Rekap tidak ada di AppShell');
+  assert.match(baris, /roles: \['admin'\]/, 'menu Rekap harus khusus admin');
+});
+
+tes('menu Label Barcode muncul untuk admin dan picker', () => {
+  // Picker yang mencetak label di gudang; admin yang memutuskan sumbernya.
+  const baris = appShell
+    .split('\n')
+    .find((l) => l.includes('ROUTES.label'));
+  assert.ok(baris, 'menu Label tidak ada di AppShell');
+  assert.match(baris, /roles: \['admin', 'picker'\]/);
+});
+
+tes('halaman rekap dan label hanya bisa dibuka peran yang mengizinkannya', () => {
+  assert.deepEqual(ruteDiizinkan.rekap, ['admin'], '/rekap harus khusus admin');
+  assert.deepEqual(ruteDiizinkan.label, ['admin', 'picker'], '/label untuk admin dan picker');
+});
+
 tes('setiap ikon menu ada di font', () => {
   const font = readFileSync(
     resolve(here, '../node_modules/@flaticon/flaticon-uicons/css/all/all.rounded.css'),
