@@ -1,4 +1,4 @@
-﻿import { fetchEventSource } from '@microsoft/fetch-event-source';
+import { fetchEventSource } from '@microsoft/fetch-event-source';
 import { API_URL, SETTINGS } from './config';
 import { getSession, touchSession } from './session';
 
@@ -985,6 +985,139 @@ export const pengiriman = {
       cache: false,
       timeout: 60000,
     });
+  },
+
+  // ── fase 5: keputusan selisih, koreksi stok, buka kembali ────────────
+  //
+  // Semua aksi di bawah mengubah status atau uang, jadi cache pengiriman
+  // dibersihkan lebih dulu: daftar dan detail yang masih memuat status lama
+  // akan membuat admin menekan tombol yang sama dua kali.
+  putuskanSelisih(orderId: string, cekId: number, keputusan: string, alasan: string): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('putuskanSelisih', { orderId, cekId, keputusan, alasan }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  koreksiStok(orderId: string, baris: unknown[]): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('koreksiStok', { orderId, baris }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  putuskanKoreksiStok(
+    orderId: string,
+    koreksiId: number,
+    setuju: boolean,
+    catatan: string,
+  ): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('putuskanKoreksiStok', { orderId, koreksiId, setuju, catatan }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  selesaikan(orderId: string): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('selesaikanPengiriman', { orderId }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  bukaKembali(orderId: string, alasan: string, fotoKey?: string): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('bukaKembali', { orderId, alasan, fotoKey }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  putuskanBukaKembali(
+    orderId: string,
+    pengajuanId: number,
+    setuju: boolean,
+    catatan: string,
+  ): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('putuskanBukaKembali', { orderId, pengajuanId, setuju, catatan }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+};
+
+// ── dashboard ──────────────────────────────────────────────────────────
+//
+// Satu panggilan untuk enam tab. `cache: false` disengaja: angka dashboard
+// adalah pekerjaan hari ini, dan angka kemarin yang tersimpan di cache akan
+// membuat admin mengira tidak ada yang perlu dikerjakan.
+export interface PreferensiDashboardApi {
+  tabPembuka: string;
+  urutanTab: string[];
+  tabTersembunyi: string[];
+  semuaTab: string[];
+  tabWajib: string[];
+  tampil: string[];
+}
+
+export const dashboard = {
+  ringkasan(): Promise<ApiResult> {
+    return callApi('ringkasanDashboard', {}, { dedupe: false, cache: false, timeout: 30000 });
+  },
+  preferensi(): Promise<ApiResult> {
+    return callApi('getPreferensiDashboard', {}, { dedupe: false, cache: false, timeout: 30000 });
+  },
+  simpanPreferensi(data: {
+    tabPembuka: string;
+    urutanTab: string[];
+    tabTersembunyi: string[];
+  }): Promise<ApiResult> {
+    return callApi('simpanPreferensiDashboard', data, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+};
+
+// ── rekap dan arsip ────────────────────────────────────────────────────
+export const rekap = {
+  susun(jenis: string, dari: string, sampai: string, cabang?: string): Promise<ApiResult> {
+    return callApi('getRekap', { jenis, dari, sampai, cabang }, {
+      dedupe: false,
+      cache: false,
+      timeout: 60000,
+    });
+  },
+  arsipkan(
+    jenis: string,
+    dari: string,
+    sampai: string,
+    format: 'XLSX' | 'PDF',
+    cabang?: string,
+  ): Promise<ApiResult> {
+    return callApi('arsipkanRekap', { jenis, dari, sampai, format, cabang }, {
+      dedupe: false,
+      cache: false,
+      timeout: 120000,
+    });
+  },
+  daftarArsip(jenis?: string): Promise<ApiResult> {
+    return callApi('getArsipRekap', jenis ? { jenis } : {}, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  // Mengembalikan base64; web yang menyusun blob dan memicu unduhan.
+  unduh(id: number): Promise<ApiResult> {
+    return callApi('unduhRekap', { id }, { dedupe: false, cache: false, timeout: 120000 });
   },
 };
 

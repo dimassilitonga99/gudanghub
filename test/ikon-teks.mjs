@@ -1,4 +1,4 @@
-﻿// Pemeriksa ikon dan teks untuk halaman baru fase 1.
+// Pemeriksa ikon dan teks untuk halaman baru fase 1.
 //
 // Kenapa diuji: nama ikon yang salah TIDAK menimbulkan error apa pun - ia hanya
 // tampil sebagai kotak kosong. Begitu juga emoji dan karakter rusak (mojibake):
@@ -21,6 +21,19 @@ const BERKAS = [
   'src/components/layout/AppShell.tsx',
   'src/components/pengiriman/cetak-dokumen.tsx',
   'src/pages/Terima.tsx',
+  // Dashboard enam tab: nama ikon salah di sini tampil sebagai kotak kosong,
+  // dan emoji di teks UI melanggar aturan tampilan. Keduanya tidak pernah
+  // menimbulkan error saat build, jadi diperiksa di sini.
+  'src/pages/Dashboard.tsx',
+  'src/components/dashboard/preferensi.ts',
+  'src/components/dashboard/kartu.tsx',
+  'src/components/dashboard/pengaturan-tab.tsx',
+  'src/components/dashboard/tab-perlu-tindakan.tsx',
+  'src/components/dashboard/tab-hari-ini.tsx',
+  'src/components/dashboard/tab-pengiriman.tsx',
+  'src/components/dashboard/tab-selisih.tsx',
+  'src/components/dashboard/tab-stok.tsx',
+  'src/components/dashboard/tab-performa.tsx',
 ];
 
 let lulus = 0;
@@ -52,8 +65,7 @@ for (const b of BERKAS) {
   });
 }
 
-tes('nama ikon di IKON_STATUS ada di font', () => {
-  const isi = readFileSync(resolve(akar, 'src/lib/pengiriman.ts'), 'utf8');
+tes('nama ikon di IKON_STATUS ada di font', () => {  const isi = readFileSync(resolve(akar, 'src/lib/pengiriman.ts'), 'utf8');
   const blok = isi.slice(isi.indexOf('IKON_STATUS'), isi.indexOf('export type KunciTab'));
   const nama = [...blok.matchAll(/:\s*'([a-z0-9-]+)'/g)].map((m) => m[1]);
   assert.ok(nama.length >= 15, 'IKON_STATUS harus memuat 15 nama ikon, terbaca ' + nama.length);

@@ -1,4 +1,4 @@
-﻿// Tes kontrak nama field antara klien web dan API.
+// Tes kontrak nama field antara klien web dan API.
 //
 // Kenapa diuji: nama field yang tidak cocok TIDAK menimbulkan error TypeScript.
 // Yang terjadi adalah server menolak dengan pesan yang membingungkan ("Daftar
@@ -288,9 +288,15 @@ if (adaWorker) {
     // Cabang hanya memegang token dari QR; ia tidak tahu orderId. Kalau ketiga
     // aksi ini dipetakan lewat PATH_AKSI (yang menyisipkan orderId), jalurnya
     // menjadi /pengiriman//terima/... dan setiap penerimaan gagal 404.
-    const blok = workerJs.slice(workerJs.indexOf('case "terimaDetail"'));
-    assert.ok(blok.length > 0, 'blok aksi penerimaan tidak ditemukan di Worker');
-    const isi = blok.slice(0, blok.indexOf('jalur berkas internal'));
+    //
+    // Batas potongnya adalah penanda bagian berikutnya (`// ── `), bukan teks
+    // bebas: memakai penanda bagian membuat pemeriksaan ini tetap tepat saat
+    // aksi lain ditambahkan sesudah blok penerimaan.
+    const mulai = workerJs.indexOf('case "terimaDetail"');
+    assert.ok(mulai >= 0, 'blok aksi penerimaan tidak ditemukan di Worker');
+    const sesudah = workerJs.indexOf('\n    // ── ', mulai);
+    assert.ok(sesudah > mulai, 'penanda bagian setelah penerimaan tidak ditemukan');
+    const isi = workerJs.slice(mulai, sesudah);
 
     assert.match(isi, /\/pengiriman\/terima\//, 'harus memakai jalur /pengiriman/terima/:token');
     assert.doesNotMatch(
