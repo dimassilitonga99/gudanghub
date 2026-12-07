@@ -5,7 +5,8 @@ import { toast } from 'sonner';
 import { toastError, toastSuccess } from '@/lib/toast';
 
 import { orders as ordersApi } from '@/lib/api';
-import { SETTINGS, type Order } from '@/lib/config';
+import { SETTINGS, KELAS_BADGE, getStatusInfo, type Order } from '@/lib/config';
+import { STATUS_PENGIRIMAN } from '@/lib/pengiriman';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
 import { formatTimeAgo, formatWita, parseAnyDate, cn, bolehAksesCabang } from '@/lib/utils';
 import { useAuth } from '@/context/AuthContext';
@@ -40,13 +41,176 @@ interface NotifOrder extends Order {
   TANGGAL_PROSES?: string;
 }
 
-const FILTERS: { key: string; label: string; icon: string }[] = [
+// Filter status TIDAK lagi ditulis tangan. Dulu daftarnya hanya
+// PENDING/APPROVED/REJECTED, sehingga order yang sedang berjalan
+// (STOCK_CHECK, PREPARED, SHIPPED, ...) tidak bisa disaring sama sekali - dan
+// lebih buruk, jatuh ke cabang "else" yang menampilkannya sebagai "Ditolak".
+// Sekarang chip filter dibangun dari status yang benar-benar ADA di data.
+const FILTER_DASAR: { key: string; label: string; icon: string }[] = [
   { key: 'all', label: 'Semua', icon: 'list' },
   { key: 'unread', label: 'Belum Dibaca', icon: 'envelope' },
-  { key: 'PENDING', label: 'Menunggu', icon: 'clock' },
-  { key: 'APPROVED', label: 'Disetujui', icon: 'check-circle' },
-  { key: 'REJECTED', label: 'Ditolak', icon: 'circle-xmark' },
 ];
+
+/** Warna wadah ikon notifikasi per warna status. */
+const WADAH_IKON: Record<string, string> = {
+  success: 'bg-success/15 text-success',
+  warning: 'bg-warning/15 text-warning',
+  danger: 'bg-danger/15 text-danger',
+  info: 'bg-info/15 text-info',
+  muted: 'bg-muted text-muted-foreground',
+};
+
+/**
+ * Kalimat notifikasi untuk satu status.
+ *
+ * Dibuat sebagai fungsi murni supaya SETIAP status punya kalimatnya sendiri dan
+ * tidak ada lagi status yang "kehabisan cabang" lalu tampil sebagai penolakan.
+ * Status yang belum dikenal pun dijelaskan apa adanya - bukan ditebak.
+ */
+function jelaskanNotif(
+  status: string,
+  peran: string,
+  order: NotifOrder,
+  namaCabang: string,
+): { title: string; desc: React.ReactNode } {
+  const id = <strong>{order.ORDER_ID}</strong>;
+  const cab = <strong>{order.ID_CABANG}</strong>;
+  const admin = peran === 'admin';
+
+  switch (status) {
+    case 'PENDING':
+      return admin
+        ? {
+            title: 'Order Baru dari ' + namaCabang,
+            desc: (
+              <>
+                Cabang {cab} mengirim order {id} dengan {(order.DETAIL || []).length} item. Menunggu
+                pemeriksaan stok oleh picker.
+              </>
+            ),
+          }
+        : {
+            title: 'Order Menunggu Pemeriksaan Stok',
+            desc: <>Order {id} sudah masuk dan sedang menunggu pemeriksaan stok di gudang.</>,
+          };
+    case 'STOCK_CHECK':
+      return {
+        title: admin ? 'Menunggu Keputusan Anda' : 'Stok Sedang Diperiksa',
+        desc: admin ? (
+          <>
+            Picker sudah melaporkan stok order {id}. Putuskan setiap baris supaya order bisa
+            dilanjutkan.
+          </>
+        ) : (
+          <>Picker sedang menghitung stok untuk order {id}.</>
+        ),
+      };
+    case 'REVIEW':
+      return {
+        title: admin ? 'Menunggu Persetujuan Cabang' : 'Perlu Persetujuan Anda',
+        desc: admin ? (
+          <>Keputusan Anda sudah tersimpan. Order {id} menunggu persetujuan cabang.</>
+        ) : (
+          <>
+            Admin sudah meninjau order {id}. Buka layar Pengiriman untuk menyetujui hasil
+            revisinya.
+          </>
+        ),
+      };
+    case 'APPROVED':
+      return {
+        title: admin ? 'Order Disetujui Cabang' : 'Order Anda Disetujui',
+        desc: (
+          <>
+            Order {id} disetujui dan menunggu disiapkan di gudang.
+          </>
+        ),
+      };
+    case 'PREPARED':
+      return {
+        title: 'Barang Sedang Disiapkan',
+        desc: <>Order {id} sedang disiapkan di gudang dan belum berangkat.</>,
+      };
+    case 'ISSUED':
+      return {
+        title: 'Dokumen Terbit',
+        desc: (
+          <>
+            Faktur dan surat jalan order {id} sudah terbit. Barang menunggu pemeriksaan checker
+            sebelum boleh berangkat.
+          </>
+        ),
+      };
+    case 'CHECKED':
+      return {
+        title: 'Lolos Pemeriksaan',
+        desc: <>Barang order {id} sudah diperiksa dan cocok dengan dokumen. Menunggu keberangkatan.</>,
+      };
+    case 'REVISI_DOKUMEN':
+      return {
+        title: 'Perlu Revisi Dokumen',
+        desc: (
+          <>
+            Checker menemukan ketidaksesuaian pada order {id}. Barang TIDAK boleh berangkat sampai
+            dokumen revisinya terbit.
+          </>
+        ),
+      };
+    case 'SHIPPED':
+      return {
+        title: 'Barang Dalam Perjalanan',
+        desc: (
+          <>
+            Order {id} sedang di jalan menuju {cab}. Bukti terima dibuat saat barang tiba.
+          </>
+        ),
+      };
+    case 'RECEIVED':
+      return {
+        title: 'Barang Diterima',
+        desc: <>Order {id} sudah diterima cabang dan menunggu penyelesaian.</>,
+      };
+    case 'RECEIVED_ISSUE':
+      return {
+        title: 'Diterima dengan Selisih',
+        desc: (
+          <>
+            Order {id} diterima dengan selisih. Admin harus memutuskan selisihnya sebelum order
+            bisa diselesaikan.
+          </>
+        ),
+      };
+    case 'COMPLETED':
+      return {
+        title: 'Order Selesai',
+        desc: <>Order {id} sudah selesai dan terkunci.</>,
+      };
+    case 'PROBLEM':
+      return {
+        title: 'Order Bermasalah',
+        desc: (
+          <>
+            Order {id} dibuka kembali karena ada masalah. Menunggu tindak lanjut admin.
+          </>
+        ),
+      };
+    case 'REJECTED':
+      return {
+        title: 'Order Ditolak',
+        desc: <>Order {id} ditolak. Periksa email untuk alasannya.</>,
+      };
+    default:
+      return {
+        title: 'Status ' + status,
+        desc: (
+          <>
+            Order {id} berstatus <strong>{status}</strong>, yang belum dikenali layar ini. Laporkan
+            ke admin supaya tidak ada kabar yang terlewat.
+          </>
+        ),
+      };
+  }
+}
 
 export default function Notifikasi() {
   const { session } = useAuth();
@@ -110,23 +274,25 @@ export default function Notifikasi() {
         if (status === 'PENDING') {
           message = `Order baru dari ${branchName}!`;
         } else {
-          message = `Update: ${first.ORDER_ID} — ${status}`;
+          message = `Update: ${first.ORDER_ID} — ${getStatusInfo(status).label}`;
         }
       } else {
-        if (status === 'APPROVED') {
-          message = `Order ${first.ORDER_ID} disetujui!`;
+        // Pesan memakai label status yang sebenarnya. Dulu hanya 4 status yang
+        // punya kalimat, sehingga order SHIPPED/PREPARED jatuh ke pesan
+        // "ditolak" - kabar yang keliru tentang barang yang sedang di jalan.
+        const label = getStatusInfo(status).label;
+        if (status === 'PENDING') {
+          message = `Order ${first.ORDER_ID} menunggu pemeriksaan stok.`;
         } else if (status === 'REJECTED') {
           message = `Order ${first.ORDER_ID} ditolak.`;
-        } else if (status === 'PICKED') {
-          message = `Order ${first.ORDER_ID} sedang diverifikasi picker.`;
-        } else if (status === 'PENDING') {
-          message = `Order ${first.ORDER_ID} menunggu persetujuan.`;
+        } else {
+          message = `Order ${first.ORDER_ID}: ${label}.`;
         }
       }
 
       if (message) {
         const full = message + (newlyAdded.length > 1 ? ` (+${newlyAdded.length - 1} lainnya)` : '');
-        if (status === 'APPROVED') toastSuccess(full, { duration: 5000 });
+        if (status === 'COMPLETED' || status === 'RECEIVED') toastSuccess(full, { duration: 5000 });
         else if (status === 'REJECTED') toastError(full, { duration: 5000 });
         else toast.info(full, { duration: 5000 });
         sendBrowserNotification(full);
@@ -227,11 +393,33 @@ export default function Notifikasi() {
   const counts = useMemo(() => {
     const total = orders.length;
     const unread = orders.filter((o) => !readIds.has(String(o.ORDER_ID))).length;
-    const pending = orders.filter((o) => String(o.STATUS || '').toUpperCase() === 'PENDING').length;
-    const approved = orders.filter((o) => String(o.STATUS || '').toUpperCase() === 'APPROVED').length;
-    const rejected = orders.filter((o) => String(o.STATUS || '').toUpperCase() === 'REJECTED').length;
-    return { total, unread, pending, approved, rejected };
+    // Hitungan per status dihitung dari data, bukan dari daftar tetap: status
+    // apa pun yang muncul di data akan punya chip-nya sendiri.
+    const perStatus: Record<string, number> = {};
+    for (const o of orders) {
+      const s = String(o.STATUS || 'PENDING').toUpperCase();
+      perStatus[s] = (perStatus[s] || 0) + 1;
+    }
+    return { total, unread, perStatus };
   }, [orders, readIds]);
+
+  // Chip filter: dua chip dasar, lalu satu chip untuk SETIAP status yang ada di
+  // data - urut sesuai perjalanan rantai supaya enak dibaca.
+  const filters = useMemo(() => {
+    const ada = Object.keys(counts.perStatus);
+    const urut = [
+      ...STATUS_PENGIRIMAN.filter((s) => ada.includes(s)),
+      ...ada.filter((s) => !STATUS_PENGIRIMAN.includes(s as never)).sort(),
+    ];
+    return [
+      ...FILTER_DASAR,
+      ...urut.map((s) => ({
+        key: s,
+        label: getStatusInfo(s).label,
+        icon: getStatusInfo(s).iconName,
+      })),
+    ];
+  }, [counts.perStatus]);
 
   const filtered = useMemo(() => {
     if (filter === 'unread') {
@@ -319,17 +507,9 @@ export default function Notifikasi() {
 
       {/* Filter chips */}
       <div className="flex flex-wrap gap-2">
-        {FILTERS.map((f) => {
+        {filters.map((f) => {
           const count =
-            f.key === 'all'
-              ? counts.total
-              : f.key === 'unread'
-                ? counts.unread
-                : f.key === 'PENDING'
-                  ? counts.pending
-                  : f.key === 'APPROVED'
-                    ? counts.approved
-                    : counts.rejected;
+            f.key === 'all' ? counts.total : f.key === 'unread' ? counts.unread : counts.perStatus[f.key] || 0;
           return (
             <button
               key={f.key}
@@ -384,83 +564,14 @@ export default function Notifikasi() {
               const status = String(order.STATUS || 'PENDING').toUpperCase();
               const branch = cabangById(cabangMap, order.ID_CABANG) || { pic: '-' };
               const unread = !readIds.has(String(order.ORDER_ID));
+              const info = getStatusInfo(status);
 
-              const iconCls =
-                status === 'PENDING'
-                  ? 'bg-warning/15 text-warning'
-                  : status === 'APPROVED'
-                    ? 'bg-success/15 text-success'
-                    : 'bg-danger/15 text-danger';
-
-              const statusIcon =
-                status === 'APPROVED' ? (
-                  <Icon name="check-circle" size={22} />
-                ) : status === 'REJECTED' ? (
-                  <Icon name="circle-xmark" size={22} />
-                ) : (
-                  <Icon name="clock" size={22} />
-                );
-
-              let title: string;
-              let desc: React.ReactNode;
-              let titleIcon: React.ReactNode;
-              if (session?.role === 'admin') {
-                if (status === 'PENDING') {
-                  titleIcon = <Icon name="package" size={16} />;
-                  title = `Order Baru dari ${branch.pic}`;
-                  desc = (
-                    <>
-                      Cabang <strong>{order.ID_CABANG}</strong> mengirim order{' '}
-                      <strong>{order.ORDER_ID}</strong> dengan {(order.DETAIL || []).length} item.
-                      Menunggu persetujuan Anda.
-                    </>
-                  );
-                } else if (status === 'APPROVED') {
-                  titleIcon = <Icon name="check-circle" size={16} />;
-                  title = 'Order Disetujui';
-                  desc = (
-                    <>
-                      Order <strong>{order.ORDER_ID}</strong> dari {branch.pic} telah Anda setujui.
-                    </>
-                  );
-                } else {
-                  titleIcon = <Icon name="circle-xmark" size={16} />;
-                  title = 'Order Ditolak';
-                  desc = (
-                    <>
-                      Order <strong>{order.ORDER_ID}</strong> dari {branch.pic} ditolak.
-                    </>
-                  );
-                }
-              } else {
-                if (status === 'PENDING') {
-                  titleIcon = <Icon name="clock" size={16} />;
-                  title = 'Order Menunggu Persetujuan';
-                  desc = (
-                    <>
-                      Order <strong>{order.ORDER_ID}</strong> sedang menunggu review dari admin
-                      gudang.
-                    </>
-                  );
-                } else if (status === 'APPROVED') {
-                  titleIcon = <Icon name="check-circle" size={16} />;
-                  title = 'Order Anda Disetujui!';
-                  desc = (
-                    <>
-                      Admin gudang telah menyetujui order <strong>{order.ORDER_ID}</strong>. Segera
-                      cek email untuk detail.
-                    </>
-                  );
-                } else {
-                  titleIcon = <Icon name="circle-xmark" size={16} />;
-                  title = 'Order Anda Ditolak';
-                  desc = (
-                    <>
-                      Order <strong>{order.ORDER_ID}</strong> ditolak. Cek email untuk alasannya.
-                    </>
-                  );
-                }
-              }
+              // Warna dan ikon diambil dari satu sumber (lib/pengiriman.ts),
+              // jadi status apa pun - termasuk yang belum dikenal - tampil
+              // dengan warnanya sendiri, bukan merah "ditolak" secara default.
+              const iconCls = WADAH_IKON[info.color] || WADAH_IKON.muted;
+              const statusIcon = <Icon name={info.iconName} size={22} />;
+              const { title, desc } = jelaskanNotif(status, session?.role || '', order, branch.pic);
 
               return (
                 <button
@@ -478,7 +589,7 @@ export default function Notifikasi() {
                   <span className="min-w-0 flex-1">
                     <span className="flex items-start justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-sm font-bold">
-                        {titleIcon}
+                        <Icon name={info.iconName} size={16} />
                         {title}
                         {unread && <span className="h-2 w-2 shrink-0 rounded-full bg-primary" />}
                       </span>
@@ -497,16 +608,12 @@ export default function Notifikasi() {
                       </span>
                       <span
                         className={cn(
-                          'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold',
-                          status === 'PENDING'
-                            ? 'bg-warning/15 text-warning'
-                            : status === 'APPROVED'
-                              ? 'bg-success/15 text-success'
-                              : 'bg-danger/15 text-danger',
+                          'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold',
+                          KELAS_BADGE[info.color],
                         )}
                       >
-                        {statusIcon}
-                        {status}
+                        <Icon name={info.iconName} size={12} />
+                        {info.label}
                       </span>
                       {order.TANGGAL_PROSES && (
                         <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold opacity-60">

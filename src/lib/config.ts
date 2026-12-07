@@ -216,45 +216,80 @@ export function getKategoriIconName(kategori: string): string {
   return KATEGORI_ICON_NAMES.default;
 }
 
-export type OrderStatus = 'PENDING' | 'PICKED' | 'APPROVED' | 'REJECTED';
+// Status order untuk layar cabang/picker (Order, Laporan, Notifikasi).
+//
+// SATU SUMBER KEBENARAN: label, warna, dan ikon diambil dari `lib/pengiriman.ts`,
+// bukan ditulis ulang di sini. Sebelumnya berkas ini punya daftar sendiri yang
+// hanya mengenal PENDING/PICKED/APPROVED/REJECTED, sehingga SEBELAS status rantai
+// (STOCK_CHECK, REVIEW, PREPARED, ISSUED, CHECKED, REVISI_DOKUMEN, SHIPPED,
+// RECEIVED, RECEIVED_ISSUE, COMPLETED, PROBLEM) tampil sebagai "Tertunda" abu-abu
+// di layar cabang - termasuk order yang sedang dalam perjalanan. Dua daftar untuk
+// satu hal yang sama selalu berakhir menyimpang.
+import {
+  LABEL_STATUS,
+  WARNA_STATUS,
+  IKON_STATUS,
+  STATUS_PENGIRIMAN,
+  type StatusPengiriman,
+} from './pengiriman';
+
+export type OrderStatus = StatusPengiriman;
 
 export interface StatusInfo {
   label: string;
   iconName: string;
-  color: 'warning' | 'info' | 'success' | 'danger';
+  color: 'warning' | 'info' | 'success' | 'danger' | 'muted';
   badge: string;
 }
 
-export const STATUS: Record<OrderStatus, StatusInfo> = {
-  PENDING: {
-    label: 'Tertunda',
-    iconName: 'clock',
-    color: 'warning',
-    badge: 'badge-warning',
-  },
-  PICKED: {
-    label: 'Diverifikasi Picker',
-    iconName: 'check-double',
-    color: 'info',
-    badge: 'badge-info',
-  },
-  APPROVED: {
-    label: 'Disetujui',
-    iconName: 'check-circle',
-    color: 'success',
-    badge: 'badge-success',
-  },
-  REJECTED: {
-    label: 'Ditolak',
-    iconName: 'circle-xmark',
-    color: 'danger',
-    badge: 'badge-danger',
-  },
+const BADGE_BY_WARNA: Record<StatusInfo['color'], string> = {
+  success: 'badge-success',
+  warning: 'badge-warning',
+  danger: 'badge-danger',
+  info: 'badge-info',
+  muted: 'badge-muted',
 };
 
+/** Kelas Tailwind badge per warna. Dipakai layar yang tidak memakai `badge-*`. */
+export const KELAS_BADGE: Record<StatusInfo['color'], string> = {
+  success: 'border-success/40 bg-success/15 text-success',
+  warning: 'border-warning/40 bg-warning/15 text-warning',
+  danger: 'border-danger/40 bg-danger/15 text-danger',
+  info: 'border-info/40 bg-info/15 text-info',
+  muted: 'border-border bg-muted text-muted-foreground',
+};
+
+export const STATUS = Object.fromEntries(
+  STATUS_PENGIRIMAN.map((s) => [
+    s,
+    {
+      label: LABEL_STATUS[s],
+      iconName: IKON_STATUS[s],
+      color: WARNA_STATUS[s],
+      badge: BADGE_BY_WARNA[WARNA_STATUS[s]],
+    } satisfies StatusInfo,
+  ]),
+) as Record<OrderStatus, StatusInfo>;
+
+/**
+ * Info tampilan sebuah status.
+ *
+ * Status yang tidak dikenal TIDAK dilempar ke "Tertunda": menampilkan status
+ * tak dikenal sebagai "Tertunda" menyembunyikan kesalahan dan membuat order
+ * tampak belum diproses padahal sudah jauh di rantai. Yang tidak dikenal
+ * ditampilkan apa adanya dengan warna netral, supaya kelihatan bahwa ada yang
+ * tidak cocok antara API dan layar.
+ */
 export function getStatusInfo(status: string): StatusInfo {
-  const key = String(status || 'PENDING').toUpperCase() as OrderStatus;
-  return STATUS[key] || STATUS.PENDING;
+  const key = String(status || 'PENDING').toUpperCase();
+  const dikenal = STATUS[key as OrderStatus];
+  if (dikenal) return dikenal;
+  return {
+    label: key || 'Tidak diketahui',
+    iconName: 'triangle-warning',
+    color: 'muted',
+    badge: BADGE_BY_WARNA.muted,
+  };
 }
 
 export const ITEM_STATUS: Record<string, { label: string; iconName: string; color: string }> = {

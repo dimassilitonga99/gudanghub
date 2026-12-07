@@ -97,14 +97,26 @@ tes('unggah foto mengirim `jenis` dan `dataUrl`', () => {
   assert.match(badan, /callApi\('unggahFoto',\s*\{[^}]*\bdataUrl\b/, 'harus mengirim dataUrl');
 });
 
-tes('metode penerimaan cabang mengirim `token`, bukan orderId', () => {
+tes('metode penerimaan cabang mengirim `tokenTerima`, bukan `token` dan bukan orderId', () => {
   // Cabang hanya memegang token dari QR. Kalau metode ini mengirim orderId,
   // Worker akan memanggil jalur yang salah dan penerimaan tidak pernah bisa
   // diselesaikan dari ponsel cabang.
+  //
+  // DAN `token` tidak boleh dipakai: nama itu milik token SESI, yang ditimpakan
+  // attachToken() ke setiap payload. Selama token QR memakai nama yang sama, ia
+  // tertimpa token sesi dan halaman /terima/:token selalu menjawab "Kode
+  // penerimaan tidak dikenal" - penerimaan tidak akan pernah tercatat.
   for (const nama of ['terimaDetail', 'unggahTtd', 'unggahFotoBarisToken', 'terima']) {
     const badan = badanMetode(nama);
     assert.ok(badan, 'metode ' + nama + ' tidak ditemukan');
-    assert.match(badan, /\{\s*token\b/, nama + ' harus mengirim field token');
+    assert.match(badan, /\{\s*tokenTerima\b/, nama + ' harus mengirim field tokenTerima');
+    // `token:` sebagai KEY tidak boleh ada. Parameter fungsi bernama `token`
+    // juga ditolak, karena pemanggil akan mengira fieldnya `token`.
+    assert.doesNotMatch(
+      badan,
+      /(^|[^A-Za-z0-9_])token\s*:/,
+      nama + ' tidak boleh mengirim key `token` (itu milik token sesi)',
+    );
     assert.doesNotMatch(badan, /\borderId\b/, nama + ' tidak boleh mengirim orderId');
   }
 });
@@ -222,6 +234,67 @@ tes('layar detail benar-benar memakai setiap aksi fase 5', () => {
   assert.match(detail, /c\.keputusan/, 'layar harus membaca keputusan selisih per baris');
 });
 
+tes('tidak ada jalur tulis status di luar transisiStatus', () => {
+  // `PATCH /orders/:id/status` dulu jalur kedua untuk satu peristiwa bisnis:
+  // admin menekan "Setujui" di tab lama dan order melompat dari PENDING ke
+  // APPROVED tanpa STOCK_CHECK, REVIEW, dokumen, maupun pemeriksaan checker -
+  // dan tanpa satu pun baris order_kejadian. Cacat ini tidak menimbulkan error,
+  // jadi hanya tes yang bisa menjaganya.
+  //
+  // Yang diperiksa di sisi web: metode `updateStatus` dan aksinya harus HILANG.
+  // Selama masih ada, cepat atau lambat ada layar yang memakainya kembali.
+  assert.doesNotMatch(
+    apiTs,
+    /updateStatus\s*\(/,
+    'api.ts tidak boleh lagi punya metode updateStatus',
+  );
+  assert.doesNotMatch(
+    apiTs,
+    /callApi\('updateStatus'/,
+    'api.ts tidak boleh lagi memanggil aksi updateStatus',
+  );
+
+  // Panel lama harus mengarahkan ke rantai, bukan menulis status.
+  //
+  // Komentar DIBUANG lebih dulu: komentar penjelas di berkas ini menyebut nama
+  // `orders.updateStatus` justru untuk menerangkan bahwa ia sudah dihapus, dan
+  // tanpa penyaringan itu tes melaporkan pelanggaran yang tidak ada di kode.
+  const buangKomentar = (teks) =>
+    teks
+      .split('\n')
+      .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
+      .join('\n');
+  const tabLama = buangKomentar(
+    readFileSync(resolve(akar, 'src/components/dashboard/tab-lama.tsx'), 'utf8'),
+  );
+  assert.doesNotMatch(
+    tabLama,
+    /orders\.updateStatus/,
+    'tab-lama tidak boleh memanggil orders.updateStatus',
+  );
+  assert.match(
+    tabLama,
+    /navigate\('\/pengiriman\//,
+    'tab-lama harus mengarahkan ke /pengiriman/:orderId',
+  );
+  // "Kirim Email" di EditModal dulu memaksa status APPROVED/REJECTED. Field
+  // `kirimEmail` boleh tetap ada - sekarang artinya hanya "kirim notifikasi
+  // perubahan item" - tetapi layar TIDAK boleh lagi menghitung status darinya.
+  // Penjaga sebenarnya ada di sisi API (tes di atas: /edit tidak menulis
+  // orders.status); tes ini menjaga sisi layar supaya tidak menampilkan janji
+  // palsu "Approve & Kirim" kepada petugas.
+  assert.doesNotMatch(
+    tabLama,
+    /statusNow/,
+    'layar tidak boleh lagi menghitung status pesanan dari jumlah item',
+  );
+  assert.doesNotMatch(
+    tabLama,
+    /Approve & Kirim/,
+    'tombol tidak boleh menjanjikan persetujuan - persetujuan hanya di rantai',
+  );
+});
+
 // Kontrak sisi API hanya bisa diperiksa kalau repo API ada di mesin ini.
 // Dicari di beberapa lokasi lazim supaya tes ini tetap berjalan tanpa
 // konfigurasi tambahan, tetapi kalau tidak ditemukan sama sekali hasilnya
@@ -243,7 +316,21 @@ if (adaApi) {
     assert.match(apiJs, /validasiKeputusan\(\s*body\.keputusan/);
   });
   tes('API laporan-picker membaca `body.baris`', () => {
-    assert.match(apiJs, /validasiLaporan\(body\.baris/);
+    // Penulisan laporan dipusatkan di simpanLaporanPicker() supaya jalur Picker
+    // lama dan endpoint rantai baru tidak bisa menyimpang lagi. Yang diperiksa:
+    // endpoint benar-benar meneruskan `body.baris` ke fungsi itu - bukan
+    // memanggilnya tanpa data, atau membaca nama field lain.
+    assert.match(
+      apiJs,
+      /simpanLaporanPicker\(\s*sql,\s*\{[^}]*baris:\s*body\.baris/,
+      'rute laporan-picker harus meneruskan body.baris ke simpanLaporanPicker',
+    );
+    // Fungsi bersama itu sendiri tetap wajib memvalidasi lewat validasiLaporan.
+    assert.match(
+      apiJs,
+      /validasiLaporan\(\s*baris\s*,/,
+      'simpanLaporanPicker harus memvalidasi baris lewat validasiLaporan',
+    );
   });
   tes('API cek-checker membaca `body.baris`', () => {
     assert.match(apiJs, /validasiCek\(body\.baris/);
@@ -258,6 +345,54 @@ if (adaApi) {
     assert.match(apiJs, /validasiBatalDokumen\(body\.alasan\)/);
     assert.match(apiJs, /validasiBukaGembok\(body\.alasan\)/);
   });
+
+  // ── Jalur tulis status kedua di app.js harus tetap tertutup ──
+  const KANDIDAT_APP = [
+    resolve(akar, '../gudanghub-api/src/app.js'),
+    resolve(akar, '../Documents/gudanghub-api/src/app.js'),
+    resolve(akar, '../../Documents/gudanghub-api/src/app.js'),
+    resolve(akar, '../../gudanghub-api/src/app.js'),
+  ];
+  const adaApp = KANDIDAT_APP.find((p) => existsSync(p)) || null;
+  if (adaApp) {
+    const appJs = readFileSync(adaApp, 'utf8');
+
+    tes('PATCH /orders/:id/status tidak lagi menulis orders.status', () => {
+      const mulai = appJs.indexOf("app.patch('/orders/:id/status'");
+      assert.ok(mulai >= 0, 'rute PATCH /orders/:id/status tidak ditemukan');
+      // Potong sampai rute berikutnya, bukan sampai akhir berkas: kalau tidak,
+      // pemeriksaan ini ikut membaca rute lain dan hasilnya menyesatkan.
+      const sisa = appJs.slice(mulai);
+      const berikut = sisa.indexOf('\napp.');
+      const blok = berikut === -1 ? sisa : sisa.slice(0, berikut);
+      assert.doesNotMatch(
+        blok,
+        /UPDATE orders SET status/,
+        'rute status tidak boleh menulis orders.status - itu jalur kedua yang melewati rantai',
+      );
+      assert.match(blok, /410/, 'rute status harus menjawab 410 Gone');
+    });
+
+    tes('edit order tidak lagi menulis orders.status', () => {
+      const mulai = appJs.indexOf("app.post('/orders/:id/edit'");
+      assert.ok(mulai >= 0, "rute POST /orders/:id/edit tidak ditemukan");
+      const sisa = appJs.slice(mulai);
+      const berikut = sisa.indexOf('\napp.');
+      const blok = berikut === -1 ? sisa : sisa.slice(0, berikut);
+      assert.doesNotMatch(
+        blok,
+        /UPDATE orders SET status/,
+        'edit order tidak boleh menulis status: persetujuan hanya lewat transisiStatus',
+      );
+      assert.doesNotMatch(
+        blok,
+        /newStatus/,
+        'edit order tidak boleh lagi menghitung status header',
+      );
+    });
+  } else {
+    console.log('\nsisi app.js TIDAK DIPERIKSA: gudanghub-api/src/app.js tidak ditemukan.');
+  }
 } else {
   console.log('\nsisi API TIDAK DIPERIKSA: repo gudanghub-api tidak ditemukan.');
   console.log('Dicari di:');
@@ -292,6 +427,26 @@ if (adaWorker) {
 
   tes('ada aksi yang terbaca dari api.ts', () => {
     assert.ok(unik.length >= 20, 'hanya terbaca ' + unik.length + ' aksi, pola callApi berubah?');
+  });
+
+  tes('Worker membaca `tokenTerima` untuk aksi penerimaan, bukan `token`', () => {
+    // Sisi lain kontrak yang sama dengan tes `tokenTerima` di api.ts. Kalau
+    // Worker membaca `P.token`, ia membaca token SESI - bukan token QR - dan
+    // seluruh jalur penerimaan cabang mati tanpa pesan yang jelas.
+    const mulai = workerJs.indexOf('case "terimaDetail"');
+    assert.ok(mulai > 0, 'blok case terimaDetail tidak ditemukan');
+    const sesudah = workerJs.indexOf('\n    // ── ', mulai);
+    const blok = workerJs.slice(mulai, sesudah > mulai ? sesudah : mulai + 1200);
+    assert.match(blok, /P\.tokenTerima/, 'Worker harus membaca P.tokenTerima');
+    assert.doesNotMatch(blok, /P\.token\b/, 'Worker tidak boleh membaca P.token untuk token QR');
+    // Field token QR juga tidak boleh diteruskan ke body permintaan backend:
+    // backend membacanya dari URL, dan body yang memuat token berarti token
+    // ikut tercatat di log.
+    assert.match(
+      blok,
+      /k === "tokenTerima"/,
+      'token QR harus dibuang dari body sebelum diteruskan ke backend',
+    );
   });
 
   tes('setiap aksi web punya case di Worker', () => {

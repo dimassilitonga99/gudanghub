@@ -1,11 +1,19 @@
 import { Icon } from '../ui/icon';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { toastError, toastSuccess } from '@/lib/toast';
 
 import { katalog, orders, storeTakes, subscribeCatalog } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
-import { APP, SETTINGS, type Barang, type Order, type DetailItem, type StoreTake } from '@/lib/config';
+import { APP, SETTINGS, KELAS_BADGE, getStatusInfo, type Barang, type Order, type DetailItem, type StoreTake } from '@/lib/config';
+import {
+  STATUS_PENGIRIMAN,
+  TAHAP_TAB,
+  perluTindakan,
+  type KunciTab,
+  type StatusPengiriman,
+} from '@/lib/pengiriman';
 import { useCabangMap, cabangById, type CabangMap } from '@/lib/cabang-store';
 import {
   cn,
@@ -41,34 +49,20 @@ function toNum(v: unknown): number {
   return isFinite(n) ? n : 0;
 }
 
+/**
+ * Badge status untuk panel lama.
+ *
+ * Dulu komponen ini punya peta sendiri berisi EMPAT status dan jatuh ke
+ * "Tertunda" untuk status lain - sehingga order SHIPPED, CHECKED, RECEIVED,
+ * COMPLETED, PROBLEM semuanya tampil sebagai "Tertunda" abu-abu. Sekarang label,
+ * ikon, dan warnanya diambil dari `getStatusInfo` (satu sumber: pengiriman.ts),
+ * dan status tak dikenal ditampilkan apa adanya sebagai peringatan.
+ */
 function StatusBadge({ status }: { status: string }) {
-  const st = String(status || 'PENDING').toUpperCase();
-  const map: Record<string, { cls: string; label: string; icon: React.ReactNode }> = {
-    PENDING: {
-      cls: 'bg-warning/15 text-warning border-warning/30',
-      label: 'Tertunda',
-      icon: <Icon name="clock" size={12} />,
-    },
-    PICKED: {
-      cls: 'bg-info/15 text-info border-info/30',
-      label: 'Diverifikasi Picker',
-      icon: <Icon name="box-check" size={12} />,
-    },
-    APPROVED: {
-      cls: 'bg-success/15 text-success border-success/30',
-      label: 'Disetujui',
-      icon: <Icon name="check-circle" size={12} />,
-    },
-    REJECTED: {
-      cls: 'bg-danger/15 text-danger border-danger/30',
-      label: 'Ditolak',
-      icon: <Icon name="circle-xmark" size={12} />,
-    },
-  };
-  const info = map[st] || map.PENDING;
+  const info = getStatusInfo(status);
   return (
-    <Badge variant="outline" className={cn('gap-1', info.cls)}>
-      {info.icon} {info.label}
+    <Badge variant="outline" className={cn('gap-1', KELAS_BADGE[info.color])}>
+      <Icon name={info.iconName} size={12} /> {info.label}
     </Badge>
   );
 }
@@ -221,11 +215,24 @@ function buildDayBuckets(
   return buckets;
 }
 
+/**
+ * Kelompokkan satu order ke kelompok rantai untuk grafik tren.
+ *
+ * Dulu hanya tiga status yang dihitung (PENDING/APPROVED/REJECTED) dan sisanya
+ * jatuh ke "other" - sehingga tren order tidak bergerak sama sekali begitu
+ * order melewati APPROVED, walau barangnya masih berjalan di rantai. Sekarang
+ * kelompoknya diambil dari TAHAP_TAB, sumber yang sama dengan tab Pengiriman.
+ */
+const kelompokRantai = (status: string): KunciTab | 'lain' => {
+  const s = String(status || '').toUpperCase();
+  if (!(STATUS_PENGIRIMAN as readonly string[]).includes(s)) return 'lain';
+  return TAHAP_TAB.find((t) => t.status.includes(s as StatusPengiriman))?.kunci ?? 'lain';
+};
+
 const classifyByStatus = (o: Order) => {
-  const st = String(o.STATUS || 'PENDING').toUpperCase();
-  const key = st === 'APPROVED' ? 'approved' : st === 'PENDING' ? 'pending' : st === 'REJECTED' ? 'rejected' : 'other';
+  const k = kelompokRantai(String(o.STATUS || ''));
   return [
-    { key, value: 1 },
+    { key: k, value: 1 },
     { key: 'total', value: 1 },
   ];
 };
@@ -248,11 +255,21 @@ const classifyQty = (o: Order) => {
   return qty > 0 ? [{ key: 'qty', value: qty }] : [];
 };
 
+const WARNA_TAB: Record<string, string> = {
+  'perlu-tindakan': '#ef4444',
+  diproses: '#f59e0b',
+  'siap-kirim': '#0ea5e9',
+  perjalanan: '#8b5cf6',
+  selesai: '#22c55e',
+  bermasalah: '#64748b',
+  lain: '#94a3b8',
+};
+
+// Seri grafik dibangun dari TAHAP_TAB supaya tidak ada lagi daftar kedua yang
+// bisa menyimpang dari rantai.
 const ORDER_SERIES = [
   { key: 'total', label: 'Total', color: '#ff6b00' },
-  { key: 'approved', label: 'Disetujui', color: '#22c55e' },
-  { key: 'pending', label: 'Tertunda', color: '#f59e0b' },
-  { key: 'rejected', label: 'Ditolak', color: '#ef4444' },
+  ...TAHAP_TAB.map((t) => ({ key: t.kunci as string, label: t.label, color: WARNA_TAB[t.kunci] })),
 ];
 
 // Daftar cabang untuk seri grafik dibangun dari data API (lihat
@@ -818,6 +835,17 @@ function EditModal({
     return errors;
   };
 
+  /**
+   * Simpan perubahan item.
+   *
+   * Dulu ada dua jalur dan jalur kedua ("Kirim Email") MEMAKSA status order
+   * menjadi APPROVED/REJECTED - itulah yang menembus rantai: order melompat ke
+   * APPROVED tanpa PREPARED, dokumen, dan pemeriksaan checker.
+   *
+   * Sekarang `kirimEmail` hanya berarti "kirim notifikasi perubahan item ke
+   * cabang". Status TIDAK disentuh di sini; persetujuan pesanan dikerjakan di
+   * rantai pengiriman.
+   */
   const handleSave = async (sendEmail: boolean) => {
     if (items.length === 0) {
       toast.warning('Pesanan kosong.');
@@ -835,21 +863,20 @@ function EditModal({
     const total = items
       .filter((i) => i.itemStatus === 'APPROVED')
       .reduce((s, i) => s + i.qty * i.harga, 0);
-    const statusNow = approved === 0 ? 'REJECTED' : 'APPROVED';
 
     const ok = await confirm(
       sendEmail
         ? {
             icon: 'envelope',
-            title: 'Approve & Kirim Email?',
-            message: `Order ${order.ORDER_ID}\nStatus: ${statusNow}\nEmail dikirim ke cabang.\n\n${approved} disetujui (${edited} diedit)\n${rejected} ditolak\n${deleted} dihapus\nTotal: ${formatRupiah(total)}`,
-            okText: 'Approve & Kirim',
+            title: 'Simpan & Kirim Email?',
+            message: `Order ${order.ORDER_ID}\nStatus TETAP - persetujuan lewat rantai pengiriman.\nNotifikasi perubahan item dikirim ke cabang.\n\n${approved} disetujui (${edited} diedit)\n${rejected} ditolak\n${deleted} dihapus\nTotal: ${formatRupiah(total)}`,
+            okText: 'Simpan & Kirim',
             okVariant: 'secondary',
           }
         : {
             icon: 'disk',
             title: 'Simpan Perubahan?',
-            message: `Order ${order.ORDER_ID}\nStatus TETAP.\n\n${approved} disetujui (${edited} diedit)\n${rejected} ditolak\n${deleted} dihapus\nTotal: ${formatRupiah(total)}`,
+            message: `Order ${order.ORDER_ID}\nStatus TETAP - persetujuan lewat rantai pengiriman.\n\n${approved} disetujui (${edited} diedit)\n${rejected} ditolak\n${deleted} dihapus\nTotal: ${formatRupiah(total)}`,
             okText: 'Ya, Simpan',
             okVariant: 'secondary',
           },
@@ -884,7 +911,7 @@ function EditModal({
         })),
       });
       if (result.status === 'ok') {
-        toastSuccess(sendEmail ? 'Tersimpan & email terkirim!' : 'Perubahan tersimpan!');
+        toastSuccess(sendEmail ? 'Tersimpan, notifikasi terkirim.' : 'Perubahan tersimpan.');
         onSaved();
         onClose();
       } else {
@@ -1188,7 +1215,7 @@ function EditModal({
             />
           </div>
 
-          {/* Footer 4 tombol */}
+          {/* Footer */}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <Button
               onClick={() => void handleSave(false)}
@@ -1204,7 +1231,7 @@ function EditModal({
               className="bg-info text-white hover:bg-info/90"
             >
               <Icon name="paper-plane" size={16} />
-              Kirim Email
+              Simpan &amp; Email
             </Button>
             <Button
               variant="outline"
@@ -1254,7 +1281,8 @@ type DashboardTab = 'dashboard' | 'orders' | 'katalog' | 'cabang' | 'takes';
 
 export function PanelLama() {
   const { session } = useAuth();
-  const { confirm, prompt, dialog } = useDialog();
+  const { dialog } = useDialog();
+  const navigate = useNavigate();
   const cabangMap = useCabangMap();
   const [tab, setTab] = useState<DashboardTab>('dashboard');
   const [ordersList, setOrdersList] = useState<Order[]>([]);
@@ -1447,52 +1475,71 @@ export function PanelLama() {
     return () => window.removeEventListener('keydown', onKey);
   }, [loadFresh]);
 
-  // Order yang masih butuh tindakan admin: PENDING (belum dipicker) dan
-  // PICKED (sudah diverifikasi picker, menunggu persetujuan admin).
-  const MENUNGGU = ['PENDING', 'PICKED'];
+  // Order yang masih butuh tindakan admin.
+  //
+  // Dulu hanya PENDING dan PICKED. Setelah rantai berjalan, pekerjaan admin
+  // justru paling banyak di tahap REVIEW, REVISI_DOKUMEN, RECEIVED_ISSUE, dan
+  // PROBLEM - dan semuanya tidak pernah muncul di panel "Order Menunggu
+  // Persetujuan" ini. Sumber kebenarannya sekarang `perluTindakan()` dari
+  // pengiriman.ts, sama dengan tab "Perlu Tindakan" di Dashboard.
   const pendingCount = useMemo(
-    () => ordersList.filter((o) => MENUNGGU.includes(String(o.STATUS || '').toUpperCase())).length,
+    () => ordersList.filter((o) => perluTindakan(String(o.STATUS || ''))).length,
     [ordersList],
   );
 
   const pendingOrders = useMemo(
-    () =>
-      ordersList
-        .filter((o) => MENUNGGU.includes(String(o.STATUS || '').toUpperCase()))
-        .slice(0, 5),
+    () => ordersList.filter((o) => perluTindakan(String(o.STATUS || ''))).slice(0, 5),
     [ordersList],
   );
 
+  // Rekap donut per tab rantai. Setiap status sah masuk tepat satu kelompok;
+  // status tak dikenal dihitung terpisah supaya kelihatan, tidak disembunyikan.
   const donut = useMemo(() => {
-    const count = (s: string) =>
-      ordersList.filter((o) => String(o.STATUS || '').toUpperCase() === s).length;
-    return {
-      total: ordersList.length,
-      approved: count('APPROVED'),
-      pending: count('PENDING'),
-      picked: count('PICKED'),
-      rejected: count('REJECTED'),
-    };
+    const per = new Map<string, number>();
+    let lain = 0;
+    for (const o of ordersList) {
+      const k = kelompokRantai(String(o.STATUS || ''));
+      if (k === 'lain') lain++;
+      per.set(k, (per.get(k) || 0) + 1);
+    }
+    return { total: ordersList.length, per, lain };
   }, [ordersList]);
+
+  const donutSegments = useMemo(
+    () =>
+      [
+        ...TAHAP_TAB.map((t) => ({
+          label: t.label,
+          value: donut.per.get(t.kunci) || 0,
+          color: WARNA_TAB[t.kunci],
+        })),
+        ...(donut.lain > 0 ? [{ label: 'Status tak dikenal', value: donut.lain, color: WARNA_TAB.lain }] : []),
+      ].filter((s) => s.value > 0),
+    [donut],
+  );
 
   const perCabangStacked = useMemo(
     () =>
       Object.keys(cabangMap).map((id) => {
         const o = ordersList.filter((x) => String(x.ID_CABANG || '').toUpperCase() === id);
+        const hitung = (kunci: string) =>
+          o.filter((x) => kelompokRantai(String(x.STATUS || '')) === kunci).length;
         return {
           id,
           pic: cabangMap[id].pic || id,
-          pending: o.filter((x) => String(x.STATUS || '').toUpperCase() === 'PENDING').length,
-          approved: o.filter((x) => String(x.STATUS || '').toUpperCase() === 'APPROVED').length,
-          rejected: o.filter((x) => String(x.STATUS || '').toUpperCase() === 'REJECTED').length,
+          total: o.length,
+          berjalan: hitung('diproses') + hitung('siap-kirim') + hitung('perjalanan'),
+          perluTindakan: hitung('perlu-tindakan'),
+          selesai: hitung('selesai'),
+          ditolak: hitung('bermasalah'),
+          lain: hitung('lain'),
         };
       }),
     [ordersList, cabangMap],
   );
-  // Leaderboard "Pesanan per Cabang" — data sama dengan perCabangStacked, gaya podium + ranking
+  // Leaderboard "Pesanan per Cabang" - data sama dengan perCabangStacked, gaya podium + ranking
   const cabangLeaderboard = useMemo(() => {
     const ranked = [...perCabangStacked]
-      .map((c) => ({ ...c, total: c.pending + c.approved + c.rejected }))
       .sort((a, b) => b.total - a.total || a.id.localeCompare(b.id))
       .map((c, i) => ({ ...c, rank: i + 1 }));
     return {
@@ -1506,7 +1553,7 @@ export function PanelLama() {
         userId: c.id,
         rank: c.rank,
         userName: c.pic || c.id,
-        byline: `${c.id} · Disetujui ${c.approved} · Tertunda ${c.pending} · Ditolak ${c.rejected}`,
+        byline: `${c.id} · Selesai ${c.selesai} · Berjalan ${c.berjalan} · Perlu tindakan ${c.perluTindakan}`,
         value: c.total,
         displayed: true as const,
       })),
@@ -1544,7 +1591,10 @@ export function PanelLama() {
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return ordersList.filter((o) => {
-      const statusOk = orderFilter === 'ALL' || String(o.STATUS || '').toUpperCase() === orderFilter;
+      // Filter memakai KELOMPOK tab rantai, bukan nama status tunggal: satu tab
+      // berisi beberapa status (mis. "Dalam Perjalanan" = SHIPPED), dan
+      // membandingkan dengan nama status akan mengosongkan tab itu.
+      const statusOk = orderFilter === 'ALL' || kelompokRantai(String(o.STATUS || '')) === orderFilter;
       if (!statusOk) return false;
       if (!q) return true;
       return (
@@ -1591,62 +1641,15 @@ export function PanelLama() {
     return { total: katalogList.length, empty, low, ok: katalogList.length - empty - low };
   }, [katalogList]);
 
-  // Quick approve/reject dengan optimistic update + rollback
-  const doUpdateStatus = useCallback(
-    async (order: Order, status: 'APPROVED' | 'REJECTED', alasan: string) => {
-      const orderId = String(order.ORDER_ID);
-      const prev = String(order.STATUS || 'PENDING');
-      dataSeqRef.current++;
-      setOrdersList((list) =>
-        list.map((o) => (String(o.ORDER_ID) === orderId ? { ...o, STATUS: status } : o)),
-      );
-      toast.info('Memproses...');
-      try {
-        const result = await orders.updateStatus({ orderId, status, alasan });
-        if (result.status === 'ok') {
-          toastSuccess(status === 'APPROVED' ? 'Order disetujui!' : 'Order ditolak.');
-          void loadFresh();
-        } else {
-          setOrdersList((list) =>
-            list.map((o) => (String(o.ORDER_ID) === orderId ? { ...o, STATUS: prev } : o)),
-          );
-          toastError(String(result.message || 'Gagal.'));
-        }
-      } catch (e) {
-        setOrdersList((list) =>
-          list.map((o) => (String(o.ORDER_ID) === orderId ? { ...o, STATUS: prev } : o)),
-        );
-        toastError((e as Error).message);
-      }
-    },
-    [loadFresh],
-  );
-
-  const quickApprove = async (order: Order) => {
-    const cabang = cabangById(cabangMap, order.ID_CABANG);
-    const ok = await confirm({
-      icon: 'check-circle',
-      title: 'Setujui Pesanan?',
-      message: `Order ${order.ORDER_ID}\nCabang: ${cabang ? `${cabang.nama} (${cabang.pic})` : order.ID_CABANG}\n\nSemua item akan disetujui. Email akan dikirim ke cabang.`,
-      okText: 'Ya, Setujui',
-      okVariant: 'secondary',
-    });
-    if (ok) void doUpdateStatus(order, 'APPROVED', '');
-  };
-
-  const quickReject = async (order: Order) => {
-    const cabang = cabangById(cabangMap, order.ID_CABANG);
-    const alasan = await prompt({
-      icon: 'circle-xmark',
-      title: 'Tolak Seluruh Pesanan',
-      message: `Order ${order.ORDER_ID}\nCabang: ${cabang ? `${cabang.nama} (${cabang.pic})` : order.ID_CABANG}\n\nIsi alasan penolakan:`,
-      placeholder: 'Contoh: Stok habis...',
-      okText: 'Ya, Tolak',
-      okVariant: 'destructive',
-      required: true,
-    });
-    if (alasan === null) return;
-    void doUpdateStatus(order, 'REJECTED', typeof alasan === 'string' ? alasan : '');
+  // Persetujuan/penolakan pesanan TIDAK lagi dikerjakan dari panel ini.
+  //
+  // Dulu ada `doUpdateStatus` yang memanggil `orders.updateStatus` - jalur
+  // kedua yang menulis `orders.status` langsung, melewati urutan rantai
+  // (STOCK_CHECK, REVIEW, dokumen, checker) dan tanpa satu pun baris
+  // `order_kejadian`. Sekarang satu-satunya jalan adalah membuka rantai order
+  // dan memutuskan di tahap yang sedang berjalan.
+  const bukaRantai = (order: Order) => {
+    navigate('/pengiriman/' + encodeURIComponent(String(order.ORDER_ID)));
   };
 
   const stokTone = (stok: number) => {
@@ -1669,32 +1672,35 @@ export function PanelLama() {
       tone: 'bg-brand/15 text-brand',
     },
     {
-      label: 'Menunggu',
-      sub: 'Perlu persetujuan',
-      value: donut.pending,
-      icon: <Icon name="clock" size={20} className="text-warning" />,
-      tone: 'bg-warning/15 text-warning',
+      label: 'Perlu Tindakan',
+      sub: 'Menunggu keputusan admin',
+      value: donut.per.get('perlu-tindakan') || 0,
+      icon: <Icon name="triangle-warning" size={20} className="text-danger" />,
+      tone: 'bg-danger/15 text-danger',
     },
     {
-      label: 'Diverifikasi Picker',
-      sub: 'Menunggu persetujuan admin',
-      value: donut.picked,
-      icon: <Icon name="box-check" size={20} className="text-info" />,
+      label: 'Berjalan',
+      sub: 'Diproses, siap kirim, di jalan',
+      value:
+        (donut.per.get('diproses') || 0) +
+        (donut.per.get('siap-kirim') || 0) +
+        (donut.per.get('perjalanan') || 0),
+      icon: <Icon name="truck-side" size={20} className="text-info" />,
       tone: 'bg-info/15 text-info',
     },
     {
-      label: 'Disetujui',
-      sub: 'Pesanan berhasil',
-      value: donut.approved,
-      icon: <Icon name="check-circle" size={20} className="text-success" />,
+      label: 'Selesai',
+      sub: 'Sudah diterima cabang',
+      value: donut.per.get('selesai') || 0,
+      icon: <Icon name="check-double" size={20} className="text-success" />,
       tone: 'bg-success/15 text-success',
     },
     {
       label: 'Ditolak',
       sub: 'Pesanan ditolak',
-      value: donut.rejected,
-      icon: <Icon name="circle-xmark" size={20} className="text-danger" />,
-      tone: 'bg-danger/15 text-danger',
+      value: donut.per.get('bermasalah') || 0,
+      icon: <Icon name="circle-xmark" size={20} className="text-muted-foreground" />,
+      tone: 'bg-muted text-muted-foreground',
     },
   ];
 
@@ -1816,8 +1822,8 @@ export function PanelLama() {
               <CardContent className="p-4">
                 <div className="mb-3 flex items-center justify-between">
                   <h2 className="flex items-center gap-2 text-sm font-semibold">
-                    <Icon name="clock" size={16} className="text-warning" />
-                    Order Menunggu Persetujuan
+                    <Icon name="triangle-warning" size={16} className="text-danger" />
+                    Order Perlu Tindakan
                   </h2>
                   <button
                     onClick={() => goTab('orders')}
@@ -1835,7 +1841,7 @@ export function PanelLama() {
                 ) : pendingOrders.length === 0 ? (
                   <div className="flex flex-col items-center gap-2 py-8 text-sm text-muted-foreground">
                     <Icon name="check-circle" size={40} className="text-success" />
-                    Semua order sudah diproses!
+                    Tidak ada order yang menunggu tindakan.
                   </div>
                 ) : (
                   <div className="overflow-x-auto">
@@ -1861,15 +1867,13 @@ export function PanelLama() {
                             <td className="py-2.5 text-center">{((o.DETAIL as unknown[]) || []).length}</td>
                             <td className="py-2.5">
                               <div className="flex justify-end gap-1">
-                                <Button size="icon" variant="outline" className="h-8 w-8 text-success" title="Setujui" onClick={() => void quickApprove(o)}>
-                                  <Icon name="check" size={16} />
-                                </Button>
-                                <Button size="icon" variant="outline" className="h-8 w-8 text-danger" title="Tolak" onClick={() => void quickReject(o)}>
-                                  <Icon name="circle-xmark" size={16} />
-                                </Button>
-                                <Button size="sm" variant="outline" onClick={() => setEditOrder(o)}>
-                                  <Icon name="edit" size={14} />
-                                  Kelola
+                                <StatusBadge status={String(o.STATUS || 'PENDING')} />
+                                {/* Dulu di sini ada tombol Setujui/Tolak yang menulis
+                                    status langsung. Sekarang tombolnya membuka rantai:
+                                    keputusan hanya sah di tahap yang sedang berjalan. */}
+                                <Button size="sm" variant="outline" onClick={() => bukaRantai(o)}>
+                                  <Icon name="route" size={14} />
+                                  Buka Rantai
                                 </Button>
                               </div>
                             </td>
@@ -1889,12 +1893,11 @@ export function PanelLama() {
                   <Icon name="chart-pie" size={14} className="text-brand" /> Status Order
                 </h2>
                 <DonutChart
-                  segments={[
-                    { label: 'Disetujui', value: donut.approved, color: '#22c55e' },
-                    { label: 'Diverifikasi Picker', value: donut.picked, color: '#0ea5e9' },
-                    { label: 'Tertunda', value: donut.pending, color: '#f59e0b' },
-                    { label: 'Ditolak', value: donut.rejected, color: '#ef4444' },
-                  ]}
+                  segments={
+                    donutSegments.length > 0
+                      ? donutSegments
+                      : [{ label: 'Belum ada order', value: 1, color: 'hsl(var(--muted))' }]
+                  }
                   total={donut.total}
                 />
               </CardContent>
@@ -2010,23 +2013,25 @@ export function PanelLama() {
                 className="pl-9"
               />
             </div>
-            <div className="flex gap-1">
-              {(
-                [
-                  ['ALL', 'Semua'],
-                  ['PENDING', 'Tertunda'],
-                  ['PICKED', 'Diverifikasi Picker'],
-                  ['APPROVED', 'Disetujui'],
-                  ['REJECTED', 'Ditolak'],
-                ] as const
-              ).map(([val, label]) => (
+            <div className="flex flex-wrap gap-1">
+              {/* Filter dibangun dari rantai: dulu hanya lima status lama, jadi
+                  order di PREPARED/ISSUED/CHECKED/SHIPPED/RECEIVED tidak bisa
+                  dicari sama sekali. */}
+              <Button
+                size="sm"
+                variant={orderFilter === 'ALL' ? 'default' : 'outline'}
+                onClick={() => setOrderFilter('ALL')}
+              >
+                Semua
+              </Button>
+              {TAHAP_TAB.map((t) => (
                 <Button
-                  key={val}
+                  key={t.kunci}
                   size="sm"
-                  variant={orderFilter === val ? 'default' : 'outline'}
-                  onClick={() => setOrderFilter(val)}
+                  variant={orderFilter === t.kunci ? 'default' : 'outline'}
+                  onClick={() => setOrderFilter(t.kunci)}
                 >
-                  {label}
+                  {t.label}
                 </Button>
               ))}
             </div>
@@ -2070,20 +2075,20 @@ export function PanelLama() {
                         </td>
                         <td className="p-3">
                           <div className="flex justify-end gap-1">
-                            {(st === 'PENDING' || st === 'PICKED') && (
-                              <>
-                                <Button size="icon" variant="outline" className="h-8 w-8 text-success" title="Setujui" onClick={() => void quickApprove(o)}>
-                                  <Icon name="check" size={16} />
-                                </Button>
-                                <Button size="icon" variant="outline" className="h-8 w-8 text-danger" title="Tolak" onClick={() => void quickReject(o)}>
-                                  <Icon name="circle-xmark" size={16} />
-                                </Button>
-                              </>
-                            )}
-                            <Button size="sm" variant="outline" onClick={() => setEditOrder(o)}>
-                              <Icon name="edit" size={14} />
-                              Kelola
+                            {/* Setujui/Tolak dihapus: keduanya menembus rantai.
+                                Yang tersisa hanya pintu masuk ke rantai, plus
+                                "Kelola" untuk order yang masih PENDING (satu-
+                                satunya tahap di mana item boleh diubah). */}
+                            <Button size="sm" variant="outline" onClick={() => bukaRantai(o)}>
+                              <Icon name="route" size={14} />
+                              Buka Rantai
                             </Button>
+                            {st === 'PENDING' && (
+                              <Button size="sm" variant="outline" onClick={() => setEditOrder(o)}>
+                                <Icon name="edit" size={14} />
+                                Kelola
+                              </Button>
+                            )}
                           </div>
                         </td>
                       </tr>

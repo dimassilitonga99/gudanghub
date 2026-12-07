@@ -12,6 +12,7 @@ import {
   APP,
   KATEGORI_MANUAL,
   SATUAN_OPTIONS,
+  KELAS_BADGE,
   getKategoriIconName,
   getStatusInfo,
   type Barang,
@@ -1731,12 +1732,7 @@ function HistoryTab({
                     </div>
                     <Badge
                       variant="outline"
-                      className={cn(
-                        'gap-1',
-                        st === 'PENDING' && 'border-warning/40 bg-warning/15 text-warning',
-                        st === 'APPROVED' && 'border-success/40 bg-success/15 text-success',
-                        (st === 'REJECTED' || st === 'PICKED') && 'border-danger/40 bg-danger/15 text-danger',
-                      )}
+                      className={cn('gap-1', KELAS_BADGE[info.color])}
                     >
                       <Icon name={info.iconName} size={12} /> {info.label}
                     </Badge>

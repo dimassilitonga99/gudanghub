@@ -239,8 +239,11 @@ export default function Picker() {
     for (const o of filtered) {
       const s = String(o.STATUS || '').toUpperCase();
       if (s === 'PENDING') pending++;
-      else if (s === 'PICKED') picked++;
-      else if (s === 'APPROVED') approved++;
+      // STOCK_CHECK = picker sudah melapor, menunggu review admin. PICKED hanya
+      // tersisa pada order lama sebelum jalur ini disatukan; tetap dihitung
+      // supaya angka di layar tidak melompat saat data lama belum dipulihkan.
+      else if (s === 'STOCK_CHECK' || s === 'PICKED') picked++;
+      else if (s === 'APPROVED' || s === 'PREPARED') approved++;
       else if (s === 'REJECTED') rejected++;
     }
     return { pending, picked, approved, rejected, total: filtered.length };
@@ -325,6 +328,18 @@ export default function Picker() {
       return;
     }
 
+    // Laporan picker hanya bisa masuk kalau SEMUA baris terisi. Gembok REVIEW
+    // menuntut jumlah laporan = jumlah item, jadi mengirim sebagian hanya
+    // memindahkan masalah ke admin: order akan tertahan di STOCK_CHECK tanpa
+    // pesan yang menjelaskan sebabnya.
+    if (filledCount < details.length) {
+      toast.warning(
+        `Masih ada ${details.length - filledCount} barang belum diisi. Semua barang wajib dilaporkan.`,
+        { duration: 5000 },
+      );
+      return;
+    }
+
     const unlockedCount = details.filter((_item, idx) => {
       const data = pickerDataRef.current[`${orderId}_${idx}`];
       return data && data.value !== '' && !data.locked;
@@ -335,21 +350,26 @@ export default function Picker() {
     }
 
     const pickerNoteText = pickerNote[orderId] ?? getPickerNote(order);
-    const isResubmit = String(order.STATUS || '').toUpperCase() === 'PICKED';
+    const isResubmit = String(order.STATUS || '').toUpperCase() !== 'PENDING';
 
     const ok = await confirm({
       icon: isResubmit ? 'refresh' : 'clipboard-list',
-      title: isResubmit ? 'Update Verifikasi?' : 'Kirim Verifikasi?',
+      title: isResubmit ? 'Perbarui Laporan Stok?' : 'Kirim Laporan Stok?',
       message: `Order ${orderId}\n\n${filledCount} dari ${details.length} item sudah diisi.\n\n${
-        isResubmit ? 'Perubahan akan langsung terkirim ke Admin.' : 'Status akan berubah menjadi PICKED.'
+        isResubmit
+          ? 'Laporan akan diperbarui dan tetap menunggu review Admin.'
+          : 'Status akan berubah menjadi STOCK_CHECK dan Admin akan meninjau.'
       }`,
-      okText: isResubmit ? 'Ya, Update' : 'Ya, Kirim',
+      okText: isResubmit ? 'Ya, Perbarui' : 'Ya, Kirim',
     });
     if (!ok) return;
 
     setSendingId(orderId);
     try {
       toast.info('Mengirim...', { duration: 10000 });
+      // SATU jalur dengan layar admin: `pickerVerify` kini meneruskan ke
+      // laporan_picker (lihat POST /orders/:id/pick di API). Dulu layar ini
+      // menulis status PICKED yang tidak pernah dibaca layar admin.
       const result = await callApi(
         'pickerVerify',
         {
@@ -365,7 +385,10 @@ export default function Picker() {
         toastError(String(result.message || 'Gagal.'));
         return;
       }
-      toastSuccess(isResubmit ? 'Verifikasi diupdate!' : 'Verifikasi dikirim!', { duration: 4000 });
+      toastSuccess(
+        isResubmit ? 'Laporan stok diperbarui!' : 'Laporan stok terkirim ke Admin!',
+        { duration: 4000 },
+      );
       await loadOrders();
     } catch (error) {
       toastError('Gagal: ' + (error as Error).message);
@@ -500,7 +523,8 @@ export default function Picker() {
           [
             ['ALL', 'Semua', 'list'],
             ['PENDING', 'Menunggu', 'clock'],
-            ['PICKED', 'Sudah Dicek', 'check-double'],
+            ['STOCK_CHECK', 'Sudah Dilapor', 'check-double'],
+            ['REVIEW', 'Ditinjau', 'hourglass'],
             ['APPROVED', 'Disetujui', 'check-circle'],
           ] as const
         ).map(([value, label, name]) => (
@@ -561,7 +585,11 @@ export default function Picker() {
             const status = String(order.STATUS || 'PENDING').toUpperCase();
             const branch = cabangById(cabangMap, order.ID_CABANG) || { nama: '-', pic: '-' };
             const details = itemsOf(order);
-            const canEdit = status === 'PENDING' || status === 'PICKED';
+            // Picker boleh mengisi/memperbaiki laporan selama order belum
+            // ditinjau admin. PICKED adalah status lama: masih bisa diperbaiki
+            // supaya order yang terdampar tidak terkunci tanpa jalan keluar.
+            const canEdit =
+              status === 'PENDING' || status === 'STOCK_CHECK' || status === 'PICKED';
 
             const filledItems = details.filter((item, idx) => {
               const data = pickerDataRef.current[`${order.ORDER_ID}_${idx}`];
@@ -576,19 +604,29 @@ export default function Picker() {
             const statusColor =
               status === 'PENDING'
                 ? 'border-warning/40 bg-warning/15 text-warning'
-                : status === 'PICKED'
+                : status === 'STOCK_CHECK' || status === 'PICKED'
                   ? 'border-info/40 bg-info/15 text-info'
-                  : status === 'APPROVED'
-                    ? 'border-success/40 bg-success/15 text-success'
-                    : 'border-danger/40 bg-danger/15 text-danger';
+                  : status === 'REVIEW'
+                    ? 'border-info/40 bg-info/15 text-info'
+                    : status === 'APPROVED' || status === 'PREPARED'
+                      ? 'border-success/40 bg-success/15 text-success'
+                      : 'border-danger/40 bg-danger/15 text-danger';
             const statusLabel =
               status === 'PENDING'
                 ? 'Menunggu'
-                : status === 'PICKED'
-                  ? 'Sudah Diverifikasi'
-                  : status === 'APPROVED'
-                    ? 'Disetujui'
-                    : 'Ditolak';
+                : status === 'STOCK_CHECK'
+                  ? 'Sudah Dilapor'
+                  : status === 'PICKED'
+                    ? 'Sudah Diverifikasi'
+                    : status === 'REVIEW'
+                      ? 'Ditinjau Admin'
+                      : status === 'APPROVED'
+                        ? 'Disetujui'
+                        : status === 'PREPARED'
+                          ? 'Disiapkan'
+                          : status === 'REJECTED'
+                            ? 'Ditolak'
+                            : status;
 
             return (
               <Card key={String(order.ORDER_ID)}>
@@ -617,7 +655,7 @@ export default function Picker() {
                       </div>
                     </div>
                     <Badge variant="outline" className={cn('gap-1', statusColor)}>
-                      {status === 'PENDING' ? <Icon name="clock" size={12} /> : status === 'PICKED' ? <Icon name="check-double" size={12} /> : status === 'APPROVED' ? <Icon name="check-circle" size={12} /> : <Icon name="circle-xmark" size={12} />}
+                      {status === 'PENDING' ? <Icon name="clock" size={12} /> : status === 'STOCK_CHECK' || status === 'PICKED' ? <Icon name="check-double" size={12} /> : status === 'REVIEW' ? <Icon name="hourglass" size={12} /> : status === 'APPROVED' || status === 'PREPARED' ? <Icon name="check-circle" size={12} /> : <Icon name="circle-xmark" size={12} />}
                       {statusLabel}
                     </Badge>
                   </div>
@@ -808,12 +846,12 @@ export default function Picker() {
                         disabled={sendingId === String(order.ORDER_ID)}
                         onClick={() => void submitPicked(order)}
                       >
-                        {status === 'PICKED' ? <Icon name="refresh" size={16} /> : <Icon name="paper-plane" size={16} />}
+                        {status === 'PENDING' ? <Icon name="paper-plane" size={16} /> : <Icon name="refresh" size={16} />}
                         {sendingId === String(order.ORDER_ID)
                           ? 'Mengirim...'
-                          : status === 'PICKED'
-                            ? 'Update Verifikasi'
-                            : 'Kirim Verifikasi ke Admin'}
+                          : status === 'PENDING'
+                            ? 'Kirim Laporan Stok ke Admin'
+                            : 'Perbarui Laporan Stok'}
                       </Button>
                     </>
                   )}

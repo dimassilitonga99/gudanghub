@@ -770,11 +770,6 @@ export const orders = {
     clearLSCache('getOrders');
     return callApi('submitOrder', data, { dedupe: false, timeout: 60000 });
   },
-  updateStatus(data: Record<string, unknown>): Promise<ApiResult> {
-    clearCache('getOrders');
-    clearLSCache('getOrders');
-    return callApi('updateStatus', data, { dedupe: false, timeout: 30000 });
-  },
   edit(data: Record<string, unknown>): Promise<ApiResult> {
     clearCache('getOrders');
     clearLSCache('getOrders');
@@ -952,18 +947,27 @@ export const pengiriman = {
 
   // ── fase 2: penerimaan cabang (token QR) ─────────────────────────────
   //
-  // Cabang hanya memegang token dari QR, bukan orderId. Karena itu ketiga
-  // metode di bawah mengirim `token`, dan Worker memetakannya ke
+  // Cabang hanya memegang token dari QR, bukan orderId. Karena itu keempat
+  // metode di bawah mengirim token QR, dan Worker memetakannya ke
   // /pengiriman/terima/:token.
-  terimaDetail(token: string): Promise<ApiResult> {
-    return callApi('terimaDetail', { token }, {
+  //
+  // NAMA FIELD: `tokenTerima`, BUKAN `token`.
+  //
+  // `token` sudah dipakai untuk token SESI oleh attachToken() di bawah. Selama
+  // token QR memakai nama yang sama, attachToken menimpanya dan yang sampai ke
+  // Worker selalu token sesi - akibatnya halaman /terima/:token SELALU menjawab
+  // "Kode penerimaan tidak dikenal", dan tidak ada penerimaan yang pernah bisa
+  // dicatat. Satu nama untuk dua makna adalah akar cacatnya, jadi nama fieldnya
+  // yang dipisahkan - bukan urutan penulisannya yang diakali.
+  terimaDetail(tokenTerima: string): Promise<ApiResult> {
+    return callApi('terimaDetail', { tokenTerima }, {
       dedupe: false,
       cache: false,
       timeout: 30000,
     });
   },
-  unggahTtd(token: string, peran: string, nama: string, dataUrl: string): Promise<ApiResult> {
-    return callApi('unggahTtd', { token, peran, nama, dataUrl }, {
+  unggahTtd(tokenTerima: string, peran: string, nama: string, dataUrl: string): Promise<ApiResult> {
+    return callApi('unggahTtd', { tokenTerima, peran, nama, dataUrl }, {
       dedupe: false,
       cache: false,
       timeout: 60000,
@@ -972,18 +976,34 @@ export const pengiriman = {
 
   // Foto barang salah kirim, diunggah cabang lewat token karena cabang tidak
   // memegang orderId.
-  unggahFotoBarisToken(token: string, orderItemId: number, dataUrl: string): Promise<ApiResult> {
-    return callApi('unggahFotoBarisToken', { token, orderItemId, dataUrl }, {
+  unggahFotoBarisToken(tokenTerima: string, orderItemId: number, dataUrl: string): Promise<ApiResult> {
+    return callApi('unggahFotoBarisToken', { tokenTerima, orderItemId, dataUrl }, {
       dedupe: false,
       cache: false,
       timeout: 60000,
     });
   },
-  terima(token: string, baris: unknown[]): Promise<ApiResult> {
-    return callApi('terima', { token, baris }, {
+  terima(tokenTerima: string, baris: unknown[]): Promise<ApiResult> {
+    return callApi('terima', { tokenTerima, baris }, {
       dedupe: false,
       cache: false,
       timeout: 60000,
+    });
+  },
+
+  /**
+   * Terbitkan ulang QR penerimaan untuk order yang sudah berjalan.
+   *
+   * Hanya admin. Dipakai ketika QR di surat jalan hilang atau kedaluwarsa
+   * (masa berlakunya 72 jam): tanpa ini, order yang sudah SHIPPED tidak bisa
+   * diterima cabang dan menggantung selamanya.
+   */
+  pulihkanQr(orderId: string): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('pulihkanQr', { orderId }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
     });
   },
 

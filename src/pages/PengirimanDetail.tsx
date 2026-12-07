@@ -156,6 +156,9 @@ interface DetailPengiriman {
   koreksiStok: BarisKoreksi[];
   bukaKembali: BarisBukaKembali[];
   qr: { token: string; expiresAt: string; cabangTujuan: string } | null;
+  // Syarat gembok dihitung SERVER. Panel buka gembok darurat memakainya untuk
+  // menunjukkan apa yang akan dilewati, sebelum admin menekan tombol.
+  gembok: { berikutnya: string[]; syaratKurang: string[] };
   foto: { id: number; jenis: string; r2Key: string; diambilOleh: string }[];
   ttd: { id: number; peran: string; nama: string; ttdKey: string }[];
   timeline: Kejadian[];
@@ -225,6 +228,13 @@ export default function PengirimanDetail() {
   const [sedangProses, setSedangProses] = useState('');
   const [formTruk, setFormTruk] = useState({ truk: '', plat: '', supir: '', jumlahKoli: '' });
   const [bukaTerbit, setBukaTerbit] = useState(false);
+
+  // Panel buka gembok darurat. Syarat yang ditampilkan berasal dari server
+  // (`data.gembok`), bukan dihitung ulang di layar: kalau layar menghitung
+  // sendiri, ia bisa menampilkan "tidak ada yang kurang" sementara server tetap
+  // menolak - dan admin membuka gembok tanpa tahu apa yang ia lewati.
+  const [bukaGembok, setBukaGembok] = useState(false);
+  const [formGembok, setFormGembok] = useState({ ke: '', alasan: '' });
 
   // Baris pemeriksaan checker yang sedang diisi. Kuncinya orderItemId supaya
   // hasil per baris tidak bisa tertukar saat daftar dimuat ulang.
@@ -510,9 +520,54 @@ export default function PengirimanDetail() {
     if (ok) toastSuccess('Barang ditandai siap di gudang.');
   };
 
+  // Memulihkan QR untuk order yang sudah berjalan. Dipakai ketika kertas surat
+  // jalan hilang atau QR-nya kedaluwarsa (72 jam): tanpa ini cabang tidak punya
+  // apa pun untuk dipindai dan order menggantung di SHIPPED.
+  const aksiPulihkanQr = async () => {
+    setSedangProses('pulihkan-qr');
+    const r = await apiPengiriman.pulihkanQr(orderId);
+    setSedangProses('');
+    if (r.status !== 'ok') {
+      toastError(String(r.message || 'QR gagal dipulihkan.'));
+      return;
+    }
+    const d = (r.data || {}) as { baru?: boolean };
+    await muat();
+    toastSuccess(
+      d.baru
+        ? 'QR penerimaan diterbitkan ulang. Cetak ulang surat jalan sebelum truk tiba.'
+        : 'QR penerimaan masih berlaku. Nomornya ditampilkan untuk dicetak.',
+    );
+  };
+
   const aksiMulaiStok = async () => {
     const ok = await jalankan('mulai-stok', () => apiPengiriman.mulaiStok(orderId));
     if (ok) toastSuccess('Pemeriksaan stok dimulai. Isi laporan tiap baris.');
+  };
+
+  // Buka gembok DARURAT. Ini hanya melewati syarat gembok, BUKAN urutan rantai:
+  // server tetap menolak lompatan status. Alasannya dicatat permanen, jadi
+  // layar wajib menyebutkan syarat apa yang sedang dilewati - admin tidak boleh
+  // menekan tombol ini tanpa tahu akibatnya.
+  const aksiBukaGembok = async () => {
+    if (!data) return;
+    const ke = formGembok.ke || data.gembok.berikutnya[0] || '';
+    if (!ke) {
+      toastError('Tidak ada status tujuan yang bisa dituju dari status sekarang.');
+      return;
+    }
+    if (formGembok.alasan.trim().length < 20) {
+      toastError('Alasan buka gembok minimal 20 karakter - jelaskan mengapa syarat dilewati.');
+      return;
+    }
+    const ok = await jalankan('buka-gembok', () =>
+      apiPengiriman.bukaGembok(orderId, ke, formGembok.alasan.trim()),
+    );
+    if (ok) {
+      setBukaGembok(false);
+      setFormGembok({ ke: '', alasan: '' });
+      toastSuccess('Gembok dibuka. Alasannya tercatat permanen di garis waktu.');
+    }
   };
 
   const aksiSimpanLaporan = async () => {
@@ -944,6 +999,23 @@ export default function PengirimanDetail() {
               </Button>
             )}
 
+            {/* QR hilang atau kedaluwarsa. Tanpa tombol ini, order yang sudah
+                berjalan tidak punya jalan pulih dan cabang tidak bisa menerima
+                barang. Ditampilkan hanya bila memang tidak ada QR hidup. */}
+            {['ISSUED', 'CHECKED', 'SHIPPED'].includes(data.order.status) &&
+              bolehTerbitkan &&
+              !data.qr && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={sedangProses === 'pulihkan-qr'}
+                  onClick={() => void aksiPulihkanQr()}
+                >
+                  <Icon name="refresh" size={14} className="mr-1.5" />
+                  Pulihkan QR Penerimaan
+                </Button>
+              )}
+
             {bisaSelesaikan && bolehTerbitkan && (
               <Button
                 size="sm"
@@ -1081,15 +1153,16 @@ export default function PengirimanDetail() {
             </div>
           )}
 
-          {data.order.status === 'REVIEW' && bolehReview && (
+          {data.order.status === 'STOCK_CHECK' && bolehReview && (
             <div className="space-y-3 border-t border-border pt-3">
               <div className="flex items-center gap-2">
                 <Icon name="list-check" size={16} />
                 <p className="text-sm font-semibold">Keputusan admin</p>
               </div>
               <p className="text-xs text-muted-foreground">
-                Putuskan SETIAP baris. Revisi qty tidak boleh melebihi jumlah yang bisa disiapkan
-                picker. Setelah tersimpan, cabang harus menyetujui revisinya.
+                Putuskan SETIAP baris setelah laporan stok picker lengkap. Revisi qty tidak boleh
+                melebihi jumlah yang bisa disiapkan picker. Setelah tersimpan, order masuk tahap
+                review dan cabang harus menyetujui revisinya.
               </p>
 
               <div className="space-y-2">
@@ -1647,7 +1720,95 @@ export default function PengirimanDetail() {
         </CardContent>
       </Card>
 
-      {/* ── Riwayat dokumen ────────────────────────────────────────── */}
+      {/* ── Buka gembok darurat (admin) ─────────────────────────────────
+          Syarat gembok dihitung SERVER (`data.gembok`). Panel ini hanya
+          ditampilkan bila memang ada syarat yang belum terpenuhi - kalau
+          semuanya sudah lolos, tidak ada yang perlu dibuka. Membuka gembok
+          hanya melewati syaratnya, BUKAN urutan rantai, dan alasannya
+          tercatat permanen. */}
+      {bolehTerbitkan && data.gembok.syaratKurang.length > 0 && (
+        <Card className="border-warning/40">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Icon name="lock" size={16} className="text-warning" />
+              Buka gembok darurat
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-xs text-muted-foreground">
+              Tahap berikutnya masih tertahan syarat di bawah ini. Buka gembok hanya untuk keadaan
+              darurat: urutan rantai tetap tidak bisa dilompati, dan alasan Anda dicatat permanen di
+              garis waktu serta tidak bisa dihapus.
+            </p>
+
+            <div className="rounded-lg border border-warning/30 bg-warning/5 p-3">
+              <p className="text-xs font-semibold text-warning">Syarat yang belum terpenuhi</p>
+              <ul className="mt-1 list-inside list-disc space-y-1 text-xs text-muted-foreground">
+                {data.gembok.syaratKurang.map((s, i) => (
+                  <li key={i}>{s}</li>
+                ))}
+              </ul>
+            </div>
+
+            {!bukaGembok ? (
+              <Button variant="outline" size="sm" onClick={() => setBukaGembok(true)}>
+                <Icon name="lock" size={14} className="mr-1.5" />
+                Buka gembok...
+              </Button>
+            ) : (
+              <div className="space-y-2">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="space-y-1 text-xs">
+                    <span className="text-muted-foreground">Tahap tujuan</span>
+                    <select
+                      value={formGembok.ke || data.gembok.berikutnya[0] || ''}
+                      onChange={(e) => setFormGembok((f) => ({ ...f, ke: e.target.value }))}
+                      className="h-8 w-full rounded-md border border-border bg-background px-2 text-sm"
+                    >
+                      {data.gembok.berikutnya.map((s) => (
+                        <option key={s} value={s}>
+                          {LABEL_STATUS[s as StatusPengiriman] || s}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1 text-xs">
+                    <span className="text-muted-foreground">Alasan (minimal 20 karakter)</span>
+                    <Input
+                      value={formGembok.alasan}
+                      onChange={(e) => setFormGembok((f) => ({ ...f, alasan: e.target.value }))}
+                      placeholder="Contoh: barang sudah dimuat, checker tidak tersedia"
+                      className="h-8"
+                    />
+                  </label>
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={sedangProses === 'buka-gembok'}
+                    onClick={() => void aksiBukaGembok()}
+                  >
+                    <Icon name="triangle-warning" size={14} className="mr-1.5" />
+                    Ya, buka gembok
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setBukaGembok(false);
+                      setFormGembok({ ke: '', alasan: '' });
+                    }}
+                  >
+                    Batal
+                  </Button>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-base">Riwayat Dokumen</CardTitle>

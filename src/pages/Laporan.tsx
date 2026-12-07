@@ -4,7 +4,8 @@ import { toastError } from '@/lib/toast';
 
 import { orders as ordersApi } from '@/lib/api';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
-import { SETTINGS, type Order } from '@/lib/config';
+import { SETTINGS, KELAS_BADGE, getStatusInfo, type Order } from '@/lib/config';
+import { STATUS_PENGIRIMAN, LABEL_STATUS, TAHAP_TAB, perluTindakan, type StatusPengiriman } from '@/lib/pengiriman';
 import { formatRupiah, formatWita, parseAnyDate, cn, cabangMilikSaya, witaDayRange, todayWita } from '@/lib/utils';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -31,8 +32,45 @@ const PERIODS: Record<string, string> = {
   custom: 'Rentang Kustom',
 };
 
-function countByStatus(orders: Order[], status: string): number {
-  return orders.filter((o) => String(o.STATUS || '').toUpperCase() === status).length;
+/**
+ * Kelompok status untuk laporan.
+ *
+ * Laporan ini dulu hanya menghitung PENDING/APPROVED/REJECTED. Setelah rantai
+ * berjalan, order yang sudah melewati APPROVED (PREPARED, ISSUED, CHECKED,
+ * SHIPPED, RECEIVED, COMPLETED) tidak masuk hitungan mana pun - sehingga cabang
+ * yang barangnya sudah tiba tetap terbaca "0 disetujui, 0%". Angka yang salah
+ * lebih berbahaya daripada tidak ada angka: orang mengambil keputusan darinya.
+ *
+ * Sekarang setiap status WAJIB masuk tepat satu kelompok, dan kelompoknya
+ * diambil dari TAHAP_TAB yang juga dipakai layar Pengiriman - satu sumber.
+ * Status yang tidak dikenal TIDAK ditebak menjadi "ditolak" (dulu cabang `else`
+ * melakukan itu): ia dihitung terpisah sebagai `lain` agar kelihatan.
+ */
+type Kelompok = 'selesai' | 'ditolak' | 'perlu-tindakan' | 'berjalan' | 'lain';
+
+function kelompokStatus(status: string): Kelompok {
+  const s = String(status || '').toUpperCase();
+  if (!(STATUS_PENGIRIMAN as readonly string[]).includes(s)) return 'lain';
+  if (perluTindakan(s)) return 'perlu-tindakan';
+  const tab = TAHAP_TAB.find((t) => t.status.includes(s as StatusPengiriman));
+  if (!tab) return 'lain';
+  if (tab.kunci === 'selesai') return 'selesai';
+  if (tab.kunci === 'bermasalah') return 'ditolak';
+  return 'berjalan';
+}
+
+/** Rekap satu kumpulan order ke dalam kelompok status. */
+function rekapKelompok(orders: Order[]) {
+  const hasil = { total: orders.length, selesai: 0, ditolak: 0, perluTindakan: 0, berjalan: 0, lain: 0 };
+  for (const o of orders) {
+    const k = kelompokStatus(String(o.STATUS || ''));
+    if (k === 'selesai') hasil.selesai++;
+    else if (k === 'ditolak') hasil.ditolak++;
+    else if (k === 'perlu-tindakan') hasil.perluTindakan++;
+    else if (k === 'berjalan') hasil.berjalan++;
+    else hasil.lain++;
+  }
+  return hasil;
 }
 
 function calcTotal(order: Order): number {
@@ -160,42 +198,44 @@ export default function Laporan() {
   }, [filterPeriod, filterFrom, filterTo]);
 
   const stats = useMemo(() => {
-    const approved = countByStatus(filtered, 'APPROVED');
-    const pending = countByStatus(filtered, 'PENDING');
-    const rejected = countByStatus(filtered, 'REJECTED');
+    const r = rekapKelompok(filtered);
     return {
-      total: filtered.length,
-      approved,
-      pending,
-      rejected,
-      approvalRate: filtered.length > 0 ? Math.round((approved / filtered.length) * 100) : 0,
-      rejectRate: filtered.length > 0 ? Math.round((rejected / filtered.length) * 100) : 0,
+      ...r,
+      // "Selesai" = order yang benar-benar tuntas diterima/ditutup. Bukan lagi
+      // "disetujui", yang dulu berhenti di APPROVED padahal barang belum jalan.
+      persenSelesai: r.total > 0 ? Math.round((r.selesai / r.total) * 100) : 0,
+      persenDitolak: r.total > 0 ? Math.round((r.ditolak / r.total) * 100) : 0,
     };
   }, [filtered]);
 
   const perCabang = useMemo(() => {
-    let grandTotal = 0;
-    let grandPending = 0;
-    let grandApproved = 0;
-    let grandRejected = 0;
+    let grand = { total: 0, selesai: 0, ditolak: 0, perluTindakan: 0, berjalan: 0, lain: 0 };
     // Admin melihat semua cabang; akun cabang/picker hanya cabangnya sendiri.
     const milik = cabangMilikSaya(session);
     const daftarCabang = Object.entries(cabangMap).filter(([id]) => isAdmin || milik.includes(id));
     const rows = daftarCabang.map(([id, info]) => {
       const branchOrders = filtered.filter((o) => String(o.ID_CABANG || '').toUpperCase() === id);
-      const total = branchOrders.length;
-      const pending = countByStatus(branchOrders, 'PENDING');
-      const approved = countByStatus(branchOrders, 'APPROVED');
-      const rejected = countByStatus(branchOrders, 'REJECTED');
-      const rate = total > 0 ? Math.round((approved / total) * 100) : 0;
-      grandTotal += total;
-      grandPending += pending;
-      grandApproved += approved;
-      grandRejected += rejected;
-      return { id, info, total, pending, approved, rejected, rate };
+      const r = rekapKelompok(branchOrders);
+      grand = {
+        total: grand.total + r.total,
+        selesai: grand.selesai + r.selesai,
+        ditolak: grand.ditolak + r.ditolak,
+        perluTindakan: grand.perluTindakan + r.perluTindakan,
+        berjalan: grand.berjalan + r.berjalan,
+        lain: grand.lain + r.lain,
+      };
+      return {
+        id,
+        info,
+        ...r,
+        persenSelesai: r.total > 0 ? Math.round((r.selesai / r.total) * 100) : 0,
+      };
     });
-    const grandRate = grandTotal > 0 ? Math.round((grandApproved / grandTotal) * 100) : 0;
-    return { rows, grandTotal, grandPending, grandApproved, grandRejected, grandRate };
+    return {
+      rows,
+      grand,
+      grandPersenSelesai: grand.total > 0 ? Math.round((grand.selesai / grand.total) * 100) : 0,
+    };
   }, [filtered, isAdmin, session, cabangMap]);
 
   const sorted = useMemo(() => {
@@ -259,10 +299,10 @@ export default function Laporan() {
           </div>
           <div>
             <div className="flex items-center gap-1 text-[11px] uppercase tracking-wide text-muted-foreground print:text-gray-500">
-              <Icon name="check-circle" size={12} />
-              Rate persetujuan
+              <Icon name="check-double" size={12} />
+              Rate selesai
             </div>
-            <div className="mt-0.5 font-bold">{stats.approvalRate}%</div>
+            <div className="mt-0.5 font-bold">{stats.persenSelesai}%</div>
           </div>
         </div>
       </Card>
@@ -327,9 +367,14 @@ export default function Laporan() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="">Semua status</SelectItem>
-              <SelectItem value="PENDING">Tertunda</SelectItem>
-              <SelectItem value="APPROVED">Disetujui</SelectItem>
-              <SelectItem value="REJECTED">Ditolak</SelectItem>
+              {/* Daftar status diambil dari rantai, bukan tiga status lama:
+                  filter yang hanya menawarkan PENDING/APPROVED/REJECTED membuat
+                  order yang sedang berjalan tidak bisa dicari sama sekali. */}
+              {STATUS_PENGIRIMAN.map((s) => (
+                <SelectItem key={s} value={s}>
+                  {LABEL_STATUS[s]}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -416,38 +461,39 @@ export default function Laporan() {
             </Card>
             <Card className="p-4 print:border print:border-gray-300 print:bg-white">
               <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted-foreground print:text-gray-500">
-                <Icon name="check-circle" size={12} />
-                Disetujui
+                <Icon name="check-double" size={12} />
+                Selesai
               </div>
               <div className="mt-2 text-[26px] font-extrabold leading-none text-success tabular-nums print:text-black">
-                {stats.approved}
+                {stats.selesai}
               </div>
               <div className="mt-1 text-[11px] text-muted-foreground print:text-gray-500">
-                {stats.approvalRate}% dari total
+                {stats.persenSelesai}% dari total
               </div>
             </Card>
             <Card className="p-4 print:border print:border-gray-300 print:bg-white">
               <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted-foreground print:text-gray-500">
-                <Icon name="clock" size={12} />
-                Tertunda
+                <Icon name="truck-side" size={12} />
+                Berjalan
               </div>
               <div className="mt-2 text-[26px] font-extrabold leading-none text-warning tabular-nums print:text-black">
-                {stats.pending}
+                {stats.berjalan}
               </div>
               <div className="mt-1 text-[11px] text-muted-foreground print:text-gray-500">
-                {stats.pending > 0 ? 'Perlu diproses' : 'Semua terproses'}
+                {stats.berjalan > 0 ? 'Sedang di rantai' : 'Tidak ada yang berjalan'}
               </div>
             </Card>
             <Card className="p-4 print:border print:border-gray-300 print:bg-white">
               <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted-foreground print:text-gray-500">
                 <Icon name="circle-xmark" size={12} />
-                Ditolak
+                Perlu Tindakan / Ditolak
               </div>
               <div className="mt-2 text-[26px] font-extrabold leading-none text-danger tabular-nums print:text-black">
-                {stats.rejected}
+                {stats.perluTindakan + stats.ditolak}
               </div>
               <div className="mt-1 text-[11px] text-muted-foreground print:text-gray-500">
-                {stats.total > 0 ? `${stats.rejectRate}% ditolak` : '-'}
+                {stats.perluTindakan} perlu tindakan, {stats.ditolak} ditolak
+                {stats.lain > 0 ? `, ${stats.lain} status tak dikenal` : ''}
               </div>
             </Card>
           </div>
@@ -466,10 +512,11 @@ export default function Laporan() {
                     <th className="whitespace-nowrap px-3.5 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">Nama Toko</th>
                     <th className="whitespace-nowrap px-3.5 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">PIC</th>
                     <th className="whitespace-nowrap px-3.5 py-3 text-right text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">Total</th>
-                    <th className="whitespace-nowrap px-3.5 py-3 text-right text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">Pending</th>
-                    <th className="whitespace-nowrap px-3.5 py-3 text-right text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">Approved</th>
-                    <th className="whitespace-nowrap px-3.5 py-3 text-right text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">Rejected</th>
-                    <th className="whitespace-nowrap px-3.5 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">Rate</th>
+                    <th className="whitespace-nowrap px-3.5 py-3 text-right text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">Berjalan</th>
+                    <th className="whitespace-nowrap px-3.5 py-3 text-right text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">Selesai</th>
+                    <th className="whitespace-nowrap px-3.5 py-3 text-right text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">Perlu Tindakan</th>
+                    <th className="whitespace-nowrap px-3.5 py-3 text-right text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">Ditolak</th>
+                    <th className="whitespace-nowrap px-3.5 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-muted-foreground print:text-gray-500">Rate Selesai</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -484,18 +531,19 @@ export default function Laporan() {
                       <td className="px-3.5 py-3">{r.info.nama}</td>
                       <td className="px-3.5 py-3 text-muted-foreground">{r.info.pic}</td>
                       <td className="px-3.5 py-3 text-right font-bold tabular-nums">{r.total}</td>
-                      <td className="px-3.5 py-3 text-right text-warning tabular-nums">{r.pending}</td>
-                      <td className="px-3.5 py-3 text-right font-bold text-success tabular-nums">{r.approved}</td>
-                      <td className="px-3.5 py-3 text-right text-danger tabular-nums">{r.rejected}</td>
+                      <td className="px-3.5 py-3 text-right text-warning tabular-nums">{r.berjalan}</td>
+                      <td className="px-3.5 py-3 text-right font-bold text-success tabular-nums">{r.selesai}</td>
+                      <td className="px-3.5 py-3 text-right text-danger tabular-nums">{r.perluTindakan}</td>
+                      <td className="px-3.5 py-3 text-right text-danger tabular-nums">{r.ditolak}</td>
                       <td className="px-3.5 py-3">
                         <div className="flex items-center gap-2">
                           <div className="h-1.5 min-w-[60px] flex-1 overflow-hidden rounded-full bg-muted">
                             <div
                               className="h-full rounded-full bg-gradient-to-r from-success to-primary transition-all duration-500"
-                              style={{ width: `${r.rate}%` }}
+                              style={{ width: `${r.persenSelesai}%` }}
                             />
                           </div>
-                          <span className="min-w-[40px] text-right text-xs font-bold text-success tabular-nums">{r.rate}%</span>
+                          <span className="min-w-[40px] text-right text-xs font-bold text-success tabular-nums">{r.persenSelesai}%</span>
                         </div>
                       </td>
                     </tr>
@@ -504,19 +552,20 @@ export default function Laporan() {
                     <td colSpan={3} className="px-3.5 py-3 text-primary">
                       TOTAL
                     </td>
-                    <td className="px-3.5 py-3 text-right text-primary tabular-nums">{perCabang.grandTotal}</td>
-                    <td className="px-3.5 py-3 text-right text-primary tabular-nums">{perCabang.grandPending}</td>
-                    <td className="px-3.5 py-3 text-right text-primary tabular-nums">{perCabang.grandApproved}</td>
-                    <td className="px-3.5 py-3 text-right text-primary tabular-nums">{perCabang.grandRejected}</td>
+                    <td className="px-3.5 py-3 text-right text-primary tabular-nums">{perCabang.grand.total}</td>
+                    <td className="px-3.5 py-3 text-right text-primary tabular-nums">{perCabang.grand.berjalan}</td>
+                    <td className="px-3.5 py-3 text-right text-primary tabular-nums">{perCabang.grand.selesai}</td>
+                    <td className="px-3.5 py-3 text-right text-primary tabular-nums">{perCabang.grand.perluTindakan}</td>
+                    <td className="px-3.5 py-3 text-right text-primary tabular-nums">{perCabang.grand.ditolak}</td>
                     <td className="px-3.5 py-3">
                       <div className="flex items-center gap-2">
                         <div className="h-1.5 min-w-[60px] flex-1 overflow-hidden rounded-full bg-muted">
                           <div
                             className="h-full rounded-full bg-gradient-to-r from-success to-primary"
-                            style={{ width: `${perCabang.grandRate}%` }}
+                            style={{ width: `${perCabang.grandPersenSelesai}%` }}
                           />
                         </div>
-                        <span className="min-w-[40px] text-right text-xs font-bold text-primary tabular-nums">{perCabang.grandRate}%</span>
+                        <span className="min-w-[40px] text-right text-xs font-bold text-primary tabular-nums">{perCabang.grandPersenSelesai}%</span>
                       </div>
                     </td>
                   </tr>
@@ -559,20 +608,10 @@ export default function Laporan() {
                       const branch = cabangById(cabangMap, order.ID_CABANG) || { pic: '-' };
                       const itemCount = (order.DETAIL as DetailItem[] | undefined)?.length || 0;
                       const total = calcTotal(order);
-                      const statusIcon =
-                        status === 'APPROVED' ? (
-                          <Icon name="check-circle" size={12} />
-                        ) : status === 'REJECTED' ? (
-                          <Icon name="circle-xmark" size={12} />
-                        ) : (
-                          <Icon name="clock" size={12} />
-                        );
-                      const statusCls =
-                        status === 'APPROVED'
-                          ? 'text-success'
-                          : status === 'REJECTED'
-                            ? 'text-danger'
-                            : 'text-warning';
+                      // Label, ikon, dan warna status diambil dari satu sumber
+                      // (getStatusInfo) supaya tidak ada lagi cabang `else` yang
+                      // menebak status tak dikenal sebagai "Tertunda".
+                      const info = getStatusInfo(status);
                       return (
                         <tr key={String(order.ORDER_ID)} className="border-b border-border/40 hover:bg-muted/30">
                           <td className="px-3.5 py-3 text-muted-foreground tabular-nums">{i + 1}</td>
@@ -590,9 +629,9 @@ export default function Laporan() {
                           </td>
                           <td className="px-3.5 py-3 text-xs">{formatDateOnly(order.TANGGAL_ORDER)}</td>
                           <td className="px-3.5 py-3">
-                            <span className={cn('inline-flex items-center gap-1 text-[11px] font-bold', statusCls)}>
-                              {statusIcon}
-                              {status}
+                            <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold', KELAS_BADGE[info.color])}>
+                              <Icon name={info.iconName} size={12} />
+                              {info.label}
                             </span>
                           </td>
                           <td className="px-3.5 py-3 text-right tabular-nums">{itemCount}</td>
