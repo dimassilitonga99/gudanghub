@@ -26,6 +26,7 @@ import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TombolCetak, type DokumenCetak, type ItemCetak } from '@/components/pengiriman/cetak-dokumen';
+import { bacaSebagaiDataUrl, kompresGambar } from '@/lib/kompres-foto';
 
 interface BarisCek {
   id: number;
@@ -192,6 +193,11 @@ export default function PengirimanDetail() {
   const bolehCek = peran === 'checker' || peran === 'admin';
   const bolehLapor = peran === 'picker' || peran === 'admin';
   const bolehReview = peran === 'admin';
+  // Foto bukti truk boleh diunggah admin dan picker - mereka yang ada di gudang
+  // saat barang dimuat. Checker memeriksa fisik, bukan memuat.
+  const bolehFotoTruk = peran === 'admin' || peran === 'picker';
+  // Keberangkatan HANYA admin: dialah yang menanggung barang keluar gudang.
+  const bolehBerangkat = peran === 'admin';
 
   const muat = useCallback(async () => {
     setMemuat(true);
@@ -318,6 +324,78 @@ export default function PengirimanDetail() {
     }
     const ok = await jalankan('batal', () => apiPengiriman.batalDokumen(orderId, isi));
     if (ok) toastSuccess('Dokumen dibatalkan.');
+  };
+
+  // Unggah foto bukti untuk SATU baris pemeriksaan. Berkas dikecilkan dulu di
+  // perangkat: foto kamera ponsel 3-5 MB, sedangkan Worker menolak di atas
+  // 400 KB. Tanpa kompresi, unggahan selalu gagal dan pesannya membingungkan.
+  const unggahFotoBaris = async (orderItemId: number, berkas: File) => {
+    try {
+      const mentah = await bacaSebagaiDataUrl(berkas);
+      const kecil = await kompresGambar(mentah, { namaBerkas: berkas.name });
+      const r = await apiPengiriman.unggahFotoBaris(orderId, orderItemId, kecil.dataUrl);
+      if (r.status !== 'ok') {
+        toastError(String(r.message || 'Foto gagal diunggah.'));
+        return;
+      }
+      const key = String(
+        (r.data as { fotoKey?: string } | undefined)?.fotoKey || r.fotoKey || '',
+      );
+      if (!key) {
+        toastError('Server tidak mengembalikan kunci foto. Coba lagi.');
+        return;
+      }
+      setCekBaris((s) => ({
+        ...s,
+        [orderItemId]: {
+          ...(s[orderItemId] || { hasil: 'SALAH_BARANG', qtyNyata: '', catatan: '', fotoKey: '' }),
+          fotoKey: key,
+        },
+      }));
+      toastSuccess('Foto barang tersimpan.');
+    } catch (e) {
+      toastError(String(e instanceof Error ? e.message : e));
+    }
+  };
+
+  // Unggah satu foto bukti truk. `jenis` harus salah satu JENIS_FOTO yang
+  // diakui server; mengunggah ulang jenis yang sama MENGGANTI foto lama,
+  // karena gembok SHIPPED menghitung jenis unik.
+  const unggahFotoTruk = async (jenis: string, berkas: File) => {
+    try {
+      const mentah = await bacaSebagaiDataUrl(berkas);
+      const kecil = await kompresGambar(mentah, { namaBerkas: berkas.name });
+      const r = await apiPengiriman.unggahFoto(orderId, jenis, kecil.dataUrl);
+      if (r.status !== 'ok') {
+        toastError(String(r.message || 'Foto gagal diunggah.'));
+        return;
+      }
+      toastSuccess('Foto ' + jenis + ' tersimpan.');
+      void muat();
+    } catch (e) {
+      toastError(String(e instanceof Error ? e.message : e));
+    }
+  };
+
+  const aksiBerangkat = async () => {
+    const koli = Number(formTruk.jumlahKoli);
+    if (!formTruk.truk.trim() || !formTruk.plat.trim() || !formTruk.supir.trim()) {
+      toastError('Nama truk, nomor plat, dan nama supir wajib diisi.');
+      return;
+    }
+    if (!Number.isInteger(koli) || koli < 1) {
+      toastError('Jumlah koli harus bilangan bulat minimal 1.');
+      return;
+    }
+    const ok = await jalankan('berangkat', () =>
+      apiPengiriman.berangkat(orderId, {
+        truk: formTruk.truk.trim(),
+        plat: formTruk.plat.trim(),
+        supir: formTruk.supir.trim(),
+        jumlahKoli: koli,
+      }),
+    );
+    if (ok) toastSuccess('Truk dicatat berangkat. Barang sedang di jalan.');
   };
 
   const aksiCek = async () => {
@@ -855,12 +933,36 @@ export default function PengirimanDetail() {
                             placeholder="Barang apa yang sebenarnya ada"
                             className="h-8"
                           />
-                          <Input
-                            value={c.fotoKey}
-                            onChange={(e) => ubah({ fotoKey: e.target.value })}
-                            placeholder="Kunci foto barang (wajib)"
-                            className="h-8"
-                          />
+                          {/*
+                            Foto diambil lewat kamera, BUKAN diketik manual.
+                            Sebelumnya kolom ini meminta petugas mengetik kunci
+                            R2 dengan tangan - mustahil dilakukan di gudang, dan
+                            salah ketik satu huruf membuat pemeriksaan ditolak
+                            server tanpa penjelasan. Berkasnya dikecilkan dulu
+                            di perangkat karena Worker menolak di atas 400 KB.
+                          */}
+                          <label
+                            className={cn(
+                              'flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2 text-xs',
+                              c.fotoKey
+                                ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600'
+                                : 'border-border text-muted-foreground hover:bg-muted',
+                            )}
+                          >
+                            <Icon name={c.fotoKey ? 'check-circle' : 'camera'} size={13} />
+                            {c.fotoKey ? 'Foto barang tersimpan' : 'Ambil foto barang'}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) void unggahFotoBaris(it.id, f);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
                         </div>
                       )}
                     </div>
@@ -872,6 +974,74 @@ export default function PengirimanDetail() {
                 <Icon name="clipboard-check" size={14} className="mr-1.5" />
                 Simpan Hasil Pemeriksaan
               </Button>
+            </div>
+          )}
+
+          {/* ── Bukti muat + keberangkatan (CHECKED -> SHIPPED) ────────── */}
+          {(data.order.status === 'PREPARED' ||
+            data.order.status === 'ISSUED' ||
+            data.order.status === 'REVISI_DOKUMEN' ||
+            data.order.status === 'CHECKED') && (
+            <div className="space-y-3 border-t border-border pt-3">
+              <div className="flex items-center gap-2">
+                <Icon name="truck-side" size={16} />
+                <p className="text-sm font-semibold">Bukti muat dan keberangkatan</p>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Empat foto wajib diambil sebelum truk boleh berangkat: supir, kendaraan, isi
+                sebelum bongkar, dan sesudah bongkar. Foto yang sama diambil ulang akan menggantikan
+                yang lama.
+              </p>
+
+              <div className="grid gap-2 sm:grid-cols-2">
+                {[
+                  { jenis: 'SUPIR', label: 'Foto supir' },
+                  { jenis: 'MOBIL', label: 'Foto kendaraan' },
+                  { jenis: 'SEBELUM_BONGKAR', label: 'Sebelum bongkar' },
+                  { jenis: 'SESUDAH_BONGKAR', label: 'Sesudah bongkar' },
+                ].map((f) => {
+                  const ada = data.foto.some((x) => x.jenis === f.jenis);
+                  return (
+                    <label
+                      key={f.jenis}
+                      className={cn(
+                        'flex h-9 items-center justify-center gap-1.5 rounded-md border px-2 text-xs',
+                        ada
+                          ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600'
+                          : 'border-border text-muted-foreground',
+                        bolehFotoTruk ? 'cursor-pointer hover:bg-muted' : 'cursor-not-allowed opacity-60',
+                      )}
+                    >
+                      <Icon name={ada ? 'check-circle' : 'camera'} size={13} />
+                      {ada ? f.label + ' ada' : f.label}
+                      {bolehFotoTruk && (
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="hidden"
+                          onChange={(e) => {
+                            const berkas = e.target.files?.[0];
+                            if (berkas) void unggahFotoTruk(f.jenis, berkas);
+                            e.target.value = '';
+                          }}
+                        />
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+
+              {bolehBerangkat && (
+                <Button
+                  size="sm"
+                  disabled={sedangProses === 'berangkat'}
+                  onClick={() => void aksiBerangkat()}
+                >
+                  <Icon name="ship" size={14} className="mr-1.5" />
+                  Catat Keberangkatan
+                </Button>
+              )}
             </div>
           )}
         </CardContent>
