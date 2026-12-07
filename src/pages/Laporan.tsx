@@ -204,7 +204,6 @@ export default function Laporan() {
       // "Selesai" = order yang benar-benar tuntas diterima/ditutup. Bukan lagi
       // "disetujui", yang dulu berhenti di APPROVED padahal barang belum jalan.
       persenSelesai: r.total > 0 ? Math.round((r.selesai / r.total) * 100) : 0,
-      persenDitolak: r.total > 0 ? Math.round((r.ditolak / r.total) * 100) : 0,
     };
   }, [filtered]);
 
