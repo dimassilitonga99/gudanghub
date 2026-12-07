@@ -41,6 +41,13 @@ interface BarisCek {
   catatan: string;
   fotoKey: string;
   diperiksaOleh: string;
+  // Keputusan admin atas temuan ini. String kosong berarti belum diputuskan;
+  // server memakai DEFAULT '' (bukan null) karena itu jangan diuji dengan
+  // `=== null`.
+  keputusan: string;
+  keputusanAlasan: string;
+  diputuskanOleh: string;
+  diputuskanAt: string | null;
   createdAt: string;
 }
 
@@ -68,6 +75,34 @@ interface Kejadian {
   detail: Record<string, unknown>;
   oleh: string;
   peran: string;
+  createdAt: string;
+}
+
+interface BarisKoreksi {
+  id: number;
+  orderItemId: number | null;
+  kodeBarang: string;
+  nama: string;
+  stokSebelum: number | null;
+  selisih: number | null;
+  stokSesudah: number | null;
+  alasan: string;
+  status: string;
+  diajukanOleh: string;
+  diputuskanOleh: string;
+  diputuskanAt: string | null;
+  createdAt: string;
+}
+
+interface BarisBukaKembali {
+  id: number;
+  alasan: string;
+  fotoKey: string;
+  diajukanOleh: string;
+  status: string;
+  diputuskanOleh: string;
+  catatanKeputusan: string;
+  diputuskanAt: string | null;
   createdAt: string;
 }
 
@@ -118,6 +153,8 @@ interface DetailPengiriman {
   revisi: RevisiDokumen[];
   cekChecker: BarisCek[];
   cekPenerima: BarisCek[];
+  koreksiStok: BarisKoreksi[];
+  bukaKembali: BarisBukaKembali[];
   qr: { token: string; expiresAt: string; cabangTujuan: string } | null;
   foto: { id: number; jenis: string; r2Key: string; diambilOleh: string }[];
   ttd: { id: number; peran: string; nama: string; ttdKey: string }[];
@@ -155,10 +192,30 @@ const LABEL_HASIL: Record<string, string> = {
   SALAH_BARANG: 'Salah Barang',
 };
 
+// Keputusan admin atas temuan penerimaan. Nilainya dipatok server
+// (KEPUTUSAN_SELISIH), jadi label di sini hanya untuk dibaca petugas.
+const LABEL_KEPUTUSAN_SELISIH: Record<string, string> = {
+  TAGIH: 'Ditagihkan',
+  GANTI: 'Diganti',
+  RETUR: 'Diretur',
+};
+
+const LABEL_STATUS_KOREKSI: Record<string, string> = {
+  MENUNGGU: 'Menunggu keputusan',
+  DISETUJUI: 'Disetujui',
+  DITOLAK: 'Ditolak',
+};
+
+const WARNA_STATUS_KOREKSI: Record<string, string> = {
+  MENUNGGU: 'warning',
+  DISETUJUI: 'success',
+  DITOLAK: 'danger',
+};
+
 export default function PengirimanDetail() {
   const { orderId = '' } = useParams();
   const { session } = useAuth();
-  const { prompt, dialog } = useDialog();
+  const { prompt, confirm, dialog } = useDialog();
   const cabangMap = useCabangMap();
   const navigate = useNavigate();
 
@@ -186,6 +243,18 @@ export default function PengirimanDetail() {
   // hanya dipakai untuk REVISI_QTY.
   const [reviewBaris, setReviewBaris] = useState<
     Record<number, { aksi: string; qtyBaru: string; alasan: string }>
+  >({});
+
+  // Keputusan admin atas temuan PENERIMAAN (cekId -> keputusan + alasan).
+  // Dipisah dari reviewBaris karena kuncinya cekId, bukan orderItemId: satu
+  // baris order bisa punya lebih dari satu baris pemeriksaan.
+  const [selisihBaris, setSelisihBaris] = useState<
+    Record<number, { keputusan: string; alasan: string }>
+  >({});
+
+  // Pengajuan koreksi stok oleh cabang (orderItemId -> angka + alasan).
+  const [koreksiBaris, setKoreksiBaris] = useState<
+    Record<number, { stokSesudah: string; alasan: string }>
   >({});
 
   const peran = session?.role || 'cabang';
@@ -509,6 +578,154 @@ export default function PengirimanDetail() {
     if (ok) toastSuccess('Revisi disetujui.');
   };
 
+  // ── fase 5: keputusan selisih, koreksi stok, selesaikan, buka kembali ──
+  //
+  // Tiga alasan handler ini terpisah dari `jalankan` biasa: (1) sebagian
+  // memakai `prompt` untuk alasan yang wajib panjang, (2) sebagian mengubah
+  // stok sehingga butuh konfirmasi eksplisit, dan (3) pesan penolakan server
+  // untuk kasus ini (gembok COMPLETED, stok negatif) sudah menjelaskan sebabnya
+  // dan harus diteruskan apa adanya - bukan diganti "Tindakan gagal".
+
+  const aksiPutuskanSelisih = async (cekId: number) => {
+    const isi = selisihBaris[cekId] || { keputusan: 'TAGIH', alasan: '' };
+    if (!isi.alasan.trim()) {
+      toastError('Alasan keputusan wajib diisi minimal 10 karakter.');
+      return;
+    }
+    if (isi.alasan.trim().length < 10) {
+      toastError('Alasan keputusan minimal 10 karakter - dibaca orang lain di kemudian hari.');
+      return;
+    }
+    const ok = await jalankan('selisih-' + cekId, () =>
+      apiPengiriman.putuskanSelisih(orderId, cekId, isi.keputusan, isi.alasan.trim()),
+    );
+    if (ok) toastSuccess('Keputusan selisih tersimpan.');
+  };
+
+  const aksiAjukanKoreksi = async () => {
+    if (!data) return;
+    const baris = data.item
+      .map((it) => {
+        const k = koreksiBaris[it.id];
+        if (!k) return null;
+        if (k.stokSesudah === '' || !Number.isFinite(Number(k.stokSesudah))) return null;
+        return {
+          orderItemId: it.id,
+          stokSesudah: Number(k.stokSesudah),
+          alasan: k.alasan.trim(),
+        };
+      })
+      .filter((b): b is { orderItemId: number; stokSesudah: number; alasan: string } => b !== null);
+
+    if (baris.length === 0) {
+      toastError('Isi angka stok sesudah pada baris yang perlu dikoreksi.');
+      return;
+    }
+    // Ditolak di klien lebih dulu supaya cabang tidak menunggu perjalanan
+    // bolak-balik hanya untuk diberi tahu hal yang sudah tampak di layar.
+    for (const b of baris) {
+      if (b.stokSesudah < 0) {
+        toastError('Stok sesudah tidak boleh negatif.');
+        return;
+      }
+      if (b.alasan.length < 5) {
+        toastError('Alasan koreksi minimal 5 karakter.');
+        return;
+      }
+    }
+
+    const ok = await jalankan('koreksi', () => apiPengiriman.koreksiStok(orderId, baris));
+    if (ok) {
+      setKoreksiBaris({});
+      toastSuccess('Koreksi stok diajukan. Stok BELUM berubah sampai admin menyetujui.');
+    }
+  };
+
+  const aksiPutuskanKoreksi = async (koreksiId: number, setuju: boolean) => {
+    const catatan = await prompt({
+      title: setuju ? 'Setujui koreksi stok' : 'Tolak koreksi stok',
+      message: setuju
+        ? 'Stok akan berubah sebesar selisih yang diajukan, dihitung dari stok TERKINI - bukan ' +
+          'angka saat pengajuan. Perubahan ini tercatat permanen.'
+        : 'Tuliskan alasan penolakan. Cabang akan membacanya.',
+      placeholder: setuju ? 'Catatan (opsional)' : 'Alasan penolakan (wajib, minimal 5 karakter)',
+      required: !setuju,
+      okText: setuju ? 'Setujui' : 'Tolak',
+      okVariant: setuju ? 'default' : 'destructive',
+      icon: setuju ? 'check-circle' : 'circle-xmark',
+    });
+    if (catatan === null) return;
+    const isi = typeof catatan === 'string' ? catatan.trim() : '';
+    if (!setuju && isi.length < 5) {
+      toastError('Penolakan wajib disertai catatan minimal 5 karakter.');
+      return;
+    }
+    const ok = await jalankan('koreksi-' + koreksiId, () =>
+      apiPengiriman.putuskanKoreksiStok(orderId, koreksiId, setuju, isi),
+    );
+    if (ok) toastSuccess(setuju ? 'Koreksi stok disetujui dan stok diperbarui.' : 'Koreksi stok ditolak.');
+  };
+
+  const aksiSelesaikan = async () => {
+    const ya = await confirm({
+      title: 'Selesaikan pengiriman',
+      message:
+        'Order ditutup dan dinyatakan selesai. Setelah selesai, hanya cabang yang bisa ' +
+        'mengajukan buka kembali, dan itu pun harus disetujui admin.',
+      okText: 'Selesaikan',
+      icon: 'check-double',
+    });
+    if (!ya) return;
+    const ok = await jalankan('selesaikan', () => apiPengiriman.selesaikan(orderId));
+    if (ok) toastSuccess('Pengiriman selesai.');
+  };
+
+  const aksiAjukanBukaKembali = async () => {
+    const teks = await prompt({
+      title: 'Ajukan buka kembali',
+      message:
+        'Jelaskan apa yang salah sehingga order yang sudah selesai harus dibuka. ' +
+        'Alasan minimal 20 karakter dan dibaca admin sebelum memutuskan.',
+      placeholder: 'Contoh: Barang yang dikirim ternyata milik cabang lain, perlu ditukar ulang',
+      required: true,
+      okText: 'Ajukan',
+      icon: 'refresh',
+    });
+    if (teks === null) return;
+    const isi = typeof teks === 'string' ? teks.trim() : '';
+    if (isi.length < 20) {
+      toastError('Alasan buka kembali minimal 20 karakter.');
+      return;
+    }
+    const ok = await jalankan('buka-kembali', () => apiPengiriman.bukaKembali(orderId, isi));
+    if (ok) toastSuccess('Pengajuan buka kembali terkirim. Menunggu keputusan admin.');
+  };
+
+  const aksiPutuskanBukaKembali = async (pengajuanId: number, setuju: boolean) => {
+    const catatan = await prompt({
+      title: setuju ? 'Setujui buka kembali' : 'Tolak buka kembali',
+      message: setuju
+        ? 'Order kembali ke status Bermasalah dan harus melewati rantai dokumen ulang ' +
+          'sebagai revisi baru. Dokumen lama ditandai batal, tidak dihapus.'
+        : 'Tuliskan alasan penolakan. Cabang akan membacanya.',
+      placeholder: setuju ? 'Catatan (opsional)' : 'Alasan penolakan (wajib, minimal 5 karakter)',
+      required: !setuju,
+      okText: setuju ? 'Setujui' : 'Tolak',
+      okVariant: setuju ? 'default' : 'destructive',
+      icon: setuju ? 'refresh' : 'circle-xmark',
+    });
+    if (catatan === null) return;
+    const isi = typeof catatan === 'string' ? catatan.trim() : '';
+    if (!setuju && isi.length < 5) {
+      toastError('Penolakan wajib disertai catatan minimal 5 karakter.');
+      return;
+    }
+    const ok = await jalankan('buka-kembali-' + pengajuanId, () =>
+      apiPengiriman.putuskanBukaKembali(orderId, pengajuanId, setuju, isi),
+    );
+    if (ok) toastSuccess(setuju ? 'Order dibuka kembali.' : 'Pengajuan buka kembali ditolak.');
+  };
+
   const namaCabang = useMemo(
     () => cabangById(cabangMap, data?.order.cabangId)?.nama || data?.order.cabangId || '',
     [cabangMap, data],
@@ -555,6 +772,55 @@ export default function PengirimanDetail() {
     () => (data?.cekChecker || []).filter((c) => c.hasil !== 'SESUAI').length,
     [data],
   );
+
+  // Temuan PENERIMAAN yang masih menahan penyelesaian order. `keputusan`
+  // berdefault '' di server, jadi yang dihitung adalah string kosong - bukan
+  // null. Tanpa pemisahan ini admin melihat seluruh riwayat temuan dan tidak
+  // tahu mana yang masih menggantung.
+  const selisihTerbuka = useMemo(
+    () =>
+      (data?.cekPenerima || []).filter(
+        (c) => c.hasil !== 'SESUAI' && !String(c.keputusan || '').trim(),
+      ),
+    [data],
+  );
+  const selisihSelesai = useMemo(
+    () =>
+      (data?.cekPenerima || []).filter(
+        (c) => c.hasil !== 'SESUAI' && String(c.keputusan || '').trim(),
+      ),
+    [data],
+  );
+  const koreksiMenunggu = useMemo(
+    () => (data?.koreksiStok || []).filter((k) => k.status === 'MENUNGGU'),
+    [data],
+  );
+  const koreksiLain = useMemo(
+    () => (data?.koreksiStok || []).filter((k) => k.status !== 'MENUNGGU'),
+    [data],
+  );
+  const bukaKembaliMenunggu = useMemo(
+    () => (data?.bukaKembali || []).filter((b) => b.status === 'MENUNGGU'),
+    [data],
+  );
+  const bukaKembaliLain = useMemo(
+    () => (data?.bukaKembali || []).filter((b) => b.status !== 'MENUNGGU'),
+    [data],
+  );
+  const bisaSelesaikan =
+    data?.order.status === 'RECEIVED' || data?.order.status === 'RECEIVED_ISSUE';
+
+  // Koreksi stok baru masuk akal setelah barang sampai: sebelum itu stok gudang
+  // belum tentu berkurang, dan koreksi hanya akan mengacaukan angka. Menampilkan
+  // formulirnya sejak PENDING membuat cabang mengajukan koreksi untuk barang
+  // yang belum tentu dikirim.
+  const bolehKoreksiStok = [
+    'SHIPPED',
+    'RECEIVED',
+    'RECEIVED_ISSUE',
+    'COMPLETED',
+    'PROBLEM',
+  ].includes(data?.order.status || '');
 
   if (memuat) {
     return (
@@ -675,6 +941,29 @@ export default function PengirimanDetail() {
               >
                 <Icon name="circle-xmark" size={14} className="mr-1.5" />
                 Batalkan Dokumen
+              </Button>
+            )}
+
+            {bisaSelesaikan && bolehTerbitkan && (
+              <Button
+                size="sm"
+                disabled={sedangProses === 'selesaikan'}
+                onClick={() => void aksiSelesaikan()}
+              >
+                <Icon name="check-double" size={14} className="mr-1.5" />
+                Selesaikan Pengiriman
+              </Button>
+            )}
+
+            {data.order.status === 'COMPLETED' && peran === 'cabang' && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={sedangProses === 'buka-kembali'}
+                onClick={() => void aksiAjukanBukaKembali()}
+              >
+                <Icon name="refresh" size={14} className="mr-1.5" />
+                Ajukan Buka Kembali
               </Button>
             )}
           </div>
@@ -1041,6 +1330,317 @@ export default function PengirimanDetail() {
                   <Icon name="ship" size={14} className="mr-1.5" />
                   Catat Keberangkatan
                 </Button>
+              )}
+            </div>
+          )}
+
+          {/* ── Selisih penerimaan: keputusan admin ──────────────────── */}
+          {data.cekPenerima.some((c) => c.hasil !== 'SESUAI') && (
+            <div className="space-y-3 border-t border-border pt-3">
+              <div className="flex items-center gap-2">
+                <Icon name="triangle-warning" size={16} className="text-danger" />
+                <p className="text-sm font-semibold">Selisih penerimaan cabang</p>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Barang sudah berpindah tangan, jadi selisihnya tidak bisa dibereskan dengan
+                revisi dokumen. Admin memutuskan tiap temuan: ditagihkan ke ekspedisi, diganti,
+                atau diretur. Order tidak bisa diselesaikan selama masih ada yang belum diputuskan.
+              </p>
+
+              {selisihTerbuka.length === 0 ? (
+                <p className="rounded-lg border border-success/30 bg-success/5 p-2 text-xs text-success">
+                  Semua selisih penerimaan sudah diputuskan.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {selisihTerbuka.map((c) => {
+                    const pilih = selisihBaris[c.id] || { keputusan: 'TAGIH', alasan: '' };
+                    const ubah = (patch: Partial<typeof pilih>) =>
+                      setSelisihBaris((s) => ({ ...s, [c.id]: { ...pilih, ...patch } }));
+                    return (
+                      <div key={c.id} className="rounded-lg border border-danger/30 bg-danger/5 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium">{c.nama}</p>
+                            <p className="text-xs text-muted-foreground">
+                              {LABEL_HASIL[c.hasil] || c.hasil} - surat {c.qtySurat ?? '-'} - nyata{' '}
+                              {c.qtyNyata ?? '-'} - selisih {formatSelisih(c.selisih)}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {(['TAGIH', 'GANTI', 'RETUR'] as const).map((k) => (
+                              <Button
+                                key={k}
+                                size="sm"
+                                variant={pilih.keputusan === k ? 'default' : 'outline'}
+                                onClick={() => ubah({ keputusan: k })}
+                              >
+                                {LABEL_KEPUTUSAN_SELISIH[k]}
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+                        {c.catatan && (
+                          <p className="mt-2 rounded bg-background/60 px-2 py-1 text-xs">
+                            Catatan cabang: {c.catatan}
+                          </p>
+                        )}
+                        {bolehTerbitkan && (
+                          <div className="mt-2 flex flex-wrap items-start gap-2">
+                            <Input
+                              value={pilih.alasan}
+                              onChange={(e) => ubah({ alasan: e.target.value })}
+                              placeholder="Alasan keputusan (wajib, minimal 10 karakter)"
+                              className="h-8 flex-1"
+                            />
+                            <Button
+                              size="sm"
+                              disabled={sedangProses === 'selisih-' + c.id}
+                              onClick={() => void aksiPutuskanSelisih(c.id)}
+                            >
+                              <Icon name="check-circle" size={14} className="mr-1.5" />
+                              Putuskan
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {selisihSelesai.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-muted-foreground">
+                    Sudah diputuskan ({selisihSelesai.length})
+                  </p>
+                  {selisihSelesai.map((c) => (
+                    <div
+                      key={c.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-2 text-xs"
+                    >
+                      <span className="min-w-0 truncate">
+                        {c.nama} - {LABEL_HASIL[c.hasil] || c.hasil} - selisih{' '}
+                        {formatSelisih(c.selisih)}
+                      </span>
+                      <span className="rounded-full border border-success/30 bg-success/10 px-2 py-0.5 font-semibold text-success">
+                        {LABEL_KEPUTUSAN_SELISIH[c.keputusan] || c.keputusan}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ── Koreksi stok: cabang mengajukan, admin memutuskan ────── */}
+          {(koreksiMenunggu.length > 0 ||
+            koreksiLain.length > 0 ||
+            (peran === 'cabang' && bolehKoreksiStok) ||
+            bolehTerbitkan) && (
+            <div className="space-y-3 border-t border-border pt-3">
+              <div className="flex items-center gap-2">
+                <Icon name="box" size={16} />
+                <p className="text-sm font-semibold">Koreksi stok</p>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Stok adalah angka yang dipakai untuk membeli barang berikutnya. Karena itu koreksi
+                TIDAK langsung mengubah stok: cabang mengajukan, admin memutuskan. Saat disetujui,
+                yang diterapkan adalah SELISIH yang diajukan dihitung dari stok terkini.
+              </p>
+
+              {koreksiMenunggu.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-warning">
+                    Menunggu keputusan ({koreksiMenunggu.length}) - stok BELUM berubah
+                  </p>
+                  {koreksiMenunggu.map((k) => (
+                    <div key={k.id} className="rounded-lg border border-warning/30 bg-warning/5 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium">
+                            {k.kodeBarang} - {k.nama || 'tanpa nama'}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            Sebelum {k.stokSebelum ?? '-'} menjadi {k.stokSesudah ?? '-'} (selisih{' '}
+                            {formatSelisih(k.selisih)}) - diajukan {k.diajukanOleh || '-'}
+                          </p>
+                        </div>
+                        {bolehTerbitkan && (
+                          <div className="flex gap-1">
+                            <Button
+                              size="sm"
+                              disabled={sedangProses === 'koreksi-' + k.id}
+                              onClick={() => void aksiPutuskanKoreksi(k.id, true)}
+                            >
+                              Setujui
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={sedangProses === 'koreksi-' + k.id}
+                              onClick={() => void aksiPutuskanKoreksi(k.id, false)}
+                            >
+                              Tolak
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                      {k.alasan && (
+                        <p className="mt-2 rounded bg-background/60 px-2 py-1 text-xs">
+                          Alasan: {k.alasan}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {peran === 'cabang' && bolehKoreksiStok && (
+                <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
+                  <p className="text-xs font-semibold">Ajukan koreksi</p>
+                  <p className="text-xs text-muted-foreground">
+                    Isi angka stok yang SEHARUSNYA pada baris yang perlu dikoreksi. Baris yang
+                    dibiarkan kosong tidak ikut diajukan.
+                  </p>
+                  {data.item.map((it) => {
+                    const k = koreksiBaris[it.id] || { stokSesudah: '', alasan: '' };
+                    const ubah = (patch: Partial<typeof k>) =>
+                      setKoreksiBaris((s) => ({ ...s, [it.id]: { ...k, ...patch } }));
+                    return (
+                      <div key={it.id} className="grid gap-2 sm:grid-cols-3">
+                        <p className="self-center truncate text-xs">
+                          {it.kodeBarang} - {it.nama}
+                        </p>
+                        <Input
+                          value={k.stokSesudah}
+                          onChange={(e) => ubah({ stokSesudah: e.target.value })}
+                          placeholder="Stok sesudah"
+                          inputMode="numeric"
+                          className="h-8"
+                        />
+                        <Input
+                          value={k.alasan}
+                          onChange={(e) => ubah({ alasan: e.target.value })}
+                          placeholder="Alasan (wajib bila diisi)"
+                          className="h-8"
+                        />
+                      </div>
+                    );
+                  })}
+                  <Button
+                    size="sm"
+                    disabled={sedangProses === 'koreksi'}
+                    onClick={() => void aksiAjukanKoreksi()}
+                  >
+                    <Icon name="pencil" size={14} className="mr-1.5" />
+                    Ajukan Koreksi Stok
+                  </Button>
+                </div>
+              )}
+
+              {koreksiLain.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-muted-foreground">
+                    Riwayat koreksi ({koreksiLain.length})
+                  </p>
+                  {koreksiLain.map((k) => (
+                    <div
+                      key={k.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-2 text-xs"
+                    >
+                      <span className="min-w-0 truncate">
+                        {k.kodeBarang} - sebelum {k.stokSebelum ?? '-'} menjadi{' '}
+                        {k.stokSesudah ?? '-'} (selisih {formatSelisih(k.selisih)})
+                      </span>
+                      <span
+                        className={cn(
+                          'rounded-full border px-2 py-0.5 font-semibold',
+                          WARNA_BADGE[WARNA_STATUS_KOREKSI[k.status] || 'muted'],
+                        )}
+                      >
+                        {LABEL_STATUS_KOREKSI[k.status] || k.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ── Buka kembali: cabang mengajukan, admin memutuskan ────── */}
+          {(bukaKembaliMenunggu.length > 0 || bukaKembaliLain.length > 0) && (
+            <div className="space-y-3 border-t border-border pt-3">
+              <div className="flex items-center gap-2">
+                <Icon name="refresh" size={16} />
+                <p className="text-sm font-semibold">Buka kembali</p>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Order yang sudah selesai hanya bisa dibuka lewat pengajuan cabang yang disetujui
+                admin. Dokumen lama tidak dihapus: ia ditandai batal dan digantikan revisi baru.
+              </p>
+
+              {bukaKembaliMenunggu.map((b) => (
+                <div key={b.id} className="rounded-lg border border-warning/30 bg-warning/5 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium">Menunggu keputusan admin</p>
+                      <p className="text-xs text-muted-foreground">
+                        Diajukan {b.diajukanOleh || '-'}
+                      </p>
+                    </div>
+                    {bolehTerbitkan && (
+                      <div className="flex gap-1">
+                        <Button
+                          size="sm"
+                          disabled={sedangProses === 'buka-kembali-' + b.id}
+                          onClick={() => void aksiPutuskanBukaKembali(b.id, true)}
+                        >
+                          Setujui
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={sedangProses === 'buka-kembali-' + b.id}
+                          onClick={() => void aksiPutuskanBukaKembali(b.id, false)}
+                        >
+                          Tolak
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                  <p className="mt-2 rounded bg-background/60 px-2 py-1 text-xs">Alasan: {b.alasan}</p>
+                </div>
+              ))}
+
+              {bukaKembaliLain.length > 0 && (
+                <div className="space-y-1">
+                  {bukaKembaliLain.map((b) => (
+                    <div
+                      key={b.id}
+                      className="rounded-lg border border-border bg-muted/30 p-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="min-w-0 truncate">{b.alasan}</span>
+                        <span
+                          className={cn(
+                            'rounded-full border px-2 py-0.5 font-semibold',
+                            b.status === 'DISETUJUI'
+                              ? WARNA_BADGE.success
+                              : WARNA_BADGE.danger,
+                          )}
+                        >
+                          {b.status === 'DISETUJUI' ? 'Disetujui' : 'Ditolak'}
+                        </span>
+                      </div>
+                      {b.catatanKeputusan && (
+                        <p className="mt-1 text-muted-foreground">
+                          Catatan admin: {b.catatanKeputusan}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           )}

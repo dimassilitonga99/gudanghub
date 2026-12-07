@@ -145,11 +145,81 @@ tes('setiap tindakan pengubah status membersihkan cache daftar', () => {
     'terbitkan',
     'batalDokumen',
     'bukaGembok',
+    // Fase 5: semuanya mengubah status atau stok, jadi daftar dan detail yang
+    // masih memuat keadaan lama harus dibuang.
+    'putuskanSelisih',
+    'koreksiStok',
+    'putuskanKoreksiStok',
+    'selesaikan',
+    'bukaKembali',
+    'putuskanBukaKembali',
   ]) {
     const badan = badanMetode(nama);
     assert.ok(badan, 'metode ' + nama + ' tidak ditemukan');
     assert.match(badan, /bersihkanCachePengiriman\(\)/, nama + ' harus membersihkan cache');
   }
+});
+
+tes('keputusan selisih mengirim `cekId`, `keputusan`, dan `alasan`', () => {
+  const badan = badanMetode('putuskanSelisih');
+  assert.ok(badan, 'metode putuskanSelisih tidak ditemukan');
+  for (const f of ['cekId', 'keputusan', 'alasan']) {
+    assert.match(badan, new RegExp('\\b' + f + '\\b'), 'harus mengirim ' + f);
+  }
+  // `orderId` ikut dikirim, tetapi yang menentukan barisnya adalah `cekId`:
+  // satu order bisa punya beberapa baris pemeriksaan penerimaan.
+  assert.match(badan, /\borderId\b/);
+});
+
+tes('koreksi stok mengirim `baris`, keputusannya mengirim `setuju` boolean', () => {
+  const ajukan = badanMetode('koreksiStok');
+  assert.ok(ajukan, 'metode koreksiStok tidak ditemukan');
+  assert.match(ajukan, /callApi\('koreksiStok',\s*\{[^}]*\bbaris\b/, 'harus mengirim baris');
+
+  const putuskan = badanMetode('putuskanKoreksiStok');
+  assert.ok(putuskan, 'metode putuskanKoreksiStok tidak ditemukan');
+  // `setuju` WAJIB boolean di API. Kalau web mengirim string 'true', server
+  // menolak 400 dan admin melihat pesan tentang field, bukan tentang stoknya.
+  assert.match(putuskan, /setuju:\s*boolean/, 'parameter setuju harus boolean');
+  assert.match(putuskan, /\bcatatan\b/, 'harus mengirim catatan');
+});
+
+tes('buka kembali mengirim `alasan` dan keputusannya mengirim `setuju`', () => {
+  const ajukan = badanMetode('bukaKembali');
+  assert.ok(ajukan, 'metode bukaKembali tidak ditemukan');
+  assert.match(ajukan, /\balasan\b/, 'harus mengirim alasan');
+
+  const putuskan = badanMetode('putuskanBukaKembali');
+  assert.ok(putuskan, 'metode putuskanBukaKembali tidak ditemukan');
+  assert.match(putuskan, /\bpengajuanId\b/, 'harus mengirim pengajuanId');
+  assert.match(putuskan, /setuju:\s*boolean/, 'parameter setuju harus boolean');
+});
+
+tes('layar detail benar-benar memakai setiap aksi fase 5', () => {
+  // Metode yang ada di api.ts tetapi tidak dipanggil layar mana pun adalah
+  // fitur yang tidak bisa dipakai: admin memutuskan selisih hanya lewat
+  // database. Tes ini memastikan tombolnya benar-benar terpasang.
+  const detail = readFileSync(resolve(here, '../src/pages/PengirimanDetail.tsx'), 'utf8');
+  for (const metode of [
+    'putuskanSelisih',
+    'koreksiStok',
+    'putuskanKoreksiStok',
+    'selesaikan',
+    'bukaKembali',
+    'putuskanBukaKembali',
+  ]) {
+    assert.match(
+      detail,
+      new RegExp('apiPengiriman\\.' + metode + '\\('),
+      'PengirimanDetail tidak memanggil apiPengiriman.' + metode
+    );
+  }
+
+  // Detail harus membaca data yang menahan penyelesaian, bukan hanya menampilkan
+  // tombolnya: tanpa ini tombol "Selesaikan" gagal tanpa sebab yang terlihat.
+  assert.match(detail, /koreksiStok: BarisKoreksi\[\]/, 'detail harus menerima koreksiStok');
+  assert.match(detail, /bukaKembali: BarisBukaKembali\[\]/, 'detail harus menerima bukaKembali');
+  assert.match(detail, /c\.keputusan/, 'layar harus membaca keputusan selisih per baris');
 });
 
 // Kontrak sisi API hanya bisa diperiksa kalau repo API ada di mesin ini.
@@ -255,6 +325,12 @@ if (adaWorker) {
       'unggahTtd',
       'unggahFotoBarisToken',
       'terima',
+      'putuskanSelisih',
+      'koreksiStok',
+      'putuskanKoreksiStok',
+      'selesaikanPengiriman',
+      'bukaKembali',
+      'putuskanBukaKembali',
     ];
     const hilang = aksiKirim.filter((a) => !caseWorker.has(a));
     assert.deepEqual(hilang, [], 'aksi pengiriman tidak ditangani Worker: ' + hilang.join(', '));
@@ -307,6 +383,33 @@ if (adaWorker) {
     assert.match(isi, /encodeURIComponent\(String\(P\.token/, 'token harus di-encode');
     assert.match(isi, /status === 404/, '404 harus diteruskan sebagai kode yang jujur');
     assert.match(isi, /status === 410/, '410 (kedaluwarsa/sudah dipakai) harus diteruskan');
+  });
+
+  tes('aksi fase 5 memakai jalur REST yang benar di Worker', () => {
+    // Kelima aksi ini punya segmen di TENGAH jalur (`/selisih/:id/putuskan`),
+    // jadi tidak bisa lewat PATH_AKSI. Kalau salah satu lupa dipetakan, admin
+    // memutuskan selisih dan Worker memanggil `/pengiriman/<id>/undefined`.
+    const mulai = workerJs.indexOf('case "putuskanSelisih"');
+    assert.ok(mulai >= 0, 'blok aksi fase 5 tidak ditemukan di Worker');
+    const sesudah = workerJs.indexOf('\n    // ── ', mulai);
+    assert.ok(sesudah > mulai, 'penanda bagian setelah fase 5 tidak ditemukan');
+    const isi = workerJs.slice(mulai, sesudah);
+
+    for (const [aksi, jalur] of [
+      ['putuskanSelisih', '"/selisih/"'],
+      ['koreksiStok', '"/koreksi-stok"'],
+      ['putuskanKoreksiStok', '"/koreksi-stok/"'],
+      ['selesaikanPengiriman', '"/selesaikan"'],
+      ['bukaKembali', '"/buka-kembali"'],
+      ['putuskanBukaKembali', '"/buka-kembali/"'],
+    ]) {
+      assert.match(isi, new RegExp('case "' + aksi + '"'), aksi + ' harus punya case');
+      assert.ok(isi.includes(jalur), aksi + ' harus memanggil jalur ' + jalur);
+    }
+
+    // `setuju` harus boolean dari web, jadi Worker tidak boleh mengubahnya
+    // menjadi string - API menolak 400 bila tipenya salah.
+    assert.doesNotMatch(isi, /setuju:\s*String\(/, 'setuju tidak boleh diubah menjadi string');
   });
 
   tes('jalur berkas internal dijaga kunci, bukan terbuka', () => {
