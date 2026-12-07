@@ -1,4 +1,4 @@
-// Tes kontrak nama field antara klien web dan API.
+﻿// Tes kontrak nama field antara klien web dan API.
 //
 // Kenapa diuji: nama field yang tidak cocok TIDAK menimbulkan error TypeScript.
 // Yang terjadi adalah server menolak dengan pesan yang membingungkan ("Daftar
@@ -32,13 +32,22 @@ const tes = (nama, fn) => {
 };
 
 // Ambil badan satu metode dari objek `pengiriman` di api.ts.
+//
+// Komentar DIBUANG dari hasilnya. Tanpa itu, kata "orderId" di dalam komentar
+// penjelas ikut terbaca sebagai field yang dikirim, dan tes melaporkan
+// pelanggaran yang tidak pernah ada di kode. Tes yang berbohong lebih buruk
+// daripada tidak ada tes: ia melatih orang mengabaikan kegagalan.
 const badanMetode = (nama) => {
   const mulai = apiTs.indexOf('  ' + nama + '(');
   if (mulai === -1) return '';
   // Berhenti di metode berikutnya (indentasi 2 spasi diikuti nama lalu '(').
   const sisa = apiTs.slice(mulai + 1);
   const berikut = sisa.search(/\n  [a-zA-Z]+\(/);
-  return berikut === -1 ? sisa : sisa.slice(0, berikut);
+  const badan = berikut === -1 ? sisa : sisa.slice(0, berikut);
+  return badan
+    .split('\n')
+    .filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l))
+    .join('\n');
 };
 
 console.log('\nnama field yang dikirim ke API');
@@ -92,7 +101,7 @@ tes('metode penerimaan cabang mengirim `token`, bukan orderId', () => {
   // Cabang hanya memegang token dari QR. Kalau metode ini mengirim orderId,
   // Worker akan memanggil jalur yang salah dan penerimaan tidak pernah bisa
   // diselesaikan dari ponsel cabang.
-  for (const nama of ['terimaDetail', 'unggahTtd', 'terima']) {
+  for (const nama of ['terimaDetail', 'unggahTtd', 'unggahFotoBarisToken', 'terima']) {
     const badan = badanMetode(nama);
     assert.ok(badan, 'metode ' + nama + ' tidak ditemukan');
     assert.match(badan, /\{\s*token\b/, nama + ' harus mengirim field token');
@@ -241,8 +250,10 @@ if (adaWorker) {
       'bukaGembok',
       'unggahFoto',
       'berangkat',
+      'unggahFotoBaris',
       'terimaDetail',
       'unggahTtd',
+      'unggahFotoBarisToken',
       'terima',
     ];
     const hilang = aksiKirim.filter((a) => !caseWorker.has(a));

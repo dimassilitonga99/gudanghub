@@ -1,4 +1,4 @@
-// Kompresi foto bukti pengiriman di perangkat SEBELUM dikirim.
+﻿// Kompresi foto bukti pengiriman di perangkat SEBELUM dikirim.
 //
 // Kenapa wajib: jalur unggah ke R2 lewat Worker dibatasi 400 KB per berkas
 // (lihat BATAS_BERKAS di worker.js). Foto kamera ponsel sekarang 3-8 MB. Tanpa
@@ -48,7 +48,7 @@ const KUALITAS = [0.82, 0.72, 0.62, 0.5];
  * @param {string} dataUrl
  * @returns {number} perkiraan jumlah byte data biner
  */
-export function ukuranDataUrl(dataUrl) {
+export function ukuranDataUrl(dataUrl: string): number {
   const teks = String(dataUrl || '');
   const koma = teks.indexOf(',');
   if (koma < 0) return 0;
@@ -79,7 +79,13 @@ export function ukuranDataUrl(dataUrl) {
  * @param {number} [opsi.batasByte] batas yang harus dipenuhi
  * @returns {{percobaan: Array<{sisiMaks:number, kualitas:number}>, sisiMaks:number}}
  */
-export function rencanaKompresi({ lebar, tinggi, batasByte = SASARAN_BYTE } = {}) {
+export interface OpsiRencana {
+  lebar?: number;
+  tinggi?: number;
+  batasByte?: number;
+}
+
+export function rencanaKompresi({ lebar, tinggi, batasByte = SASARAN_BYTE }: OpsiRencana = {}) {
   const w = Number(lebar);
   const h = Number(tinggi);
   const batas = Number(batasByte);
@@ -89,7 +95,7 @@ export function rencanaKompresi({ lebar, tinggi, batasByte = SASARAN_BYTE } = {}
   const sisiAsli = Math.max(Number.isFinite(w) ? w : 0, Number.isFinite(h) ? h : 0);
   const sisiAwal = sisiAsli > 0 ? Math.min(sisiAsli, SISI_AWAL) : SISI_AWAL;
 
-  const percobaan = [];
+  const percobaan: { sisiMaks: number; kualitas: number }[] = [];
   for (const kualitas of KUALITAS) {
     percobaan.push({ sisiMaks: sisiAwal, kualitas });
   }
@@ -128,7 +134,7 @@ export function rencanaKompresi({ lebar, tinggi, batasByte = SASARAN_BYTE } = {}
  * @param {number} sisiMaks
  * @returns {{lebar:number, tinggi:number}}
  */
-export function hitungDimensi(lebar, tinggi, sisiMaks) {
+export function hitungDimensi(lebar: number, tinggi: number, sisiMaks: number): { lebar: number; tinggi: number } {
   const w = Number(lebar);
   const h = Number(tinggi);
   const maks = Number(sisiMaks);
@@ -156,7 +162,7 @@ export function hitungDimensi(lebar, tinggi, sisiMaks) {
  * @param {number} [batasByte]
  * @returns {boolean}
  */
-export function cukupKecil(dataUrl, batasByte = SASARAN_BYTE) {
+export function cukupKecil(dataUrl: string, batasByte: number = SASARAN_BYTE): boolean {
   return ukuranDataUrl(dataUrl) <= batasByte;
 }
 
@@ -172,7 +178,10 @@ export function cukupKecil(dataUrl, batasByte = SASARAN_BYTE) {
  * @param {string} [opsi.namaBerkas] hanya untuk pesan galat
  * @returns {Promise<{dataUrl:string, byte:number, percobaan:number}>}
  */
-export async function kompresGambar(dataUrl, { batasByte = SASARAN_BYTE, namaBerkas = '' } = {}) {
+export async function kompresGambar(
+  dataUrl: string,
+  { batasByte = SASARAN_BYTE, namaBerkas = '' }: { batasByte?: number; namaBerkas?: string } = {},
+): Promise<{ dataUrl: string; byte: number; percobaan: number }> {
   const sumber = String(dataUrl || '');
   if (!/^data:image\//.test(sumber)) {
     throw new Error('Berkas yang dipilih bukan gambar.');
@@ -195,7 +204,7 @@ export async function kompresGambar(dataUrl, { batasByte = SASARAN_BYTE, namaBer
   const ctx = kanvas.getContext('2d');
   if (!ctx) throw new Error('Peramban ini tidak bisa mengolah gambar.');
 
-  let terakhir = null;
+  let terakhir: string | null = null;
   for (let i = 0; i < rencana.percobaan.length; i++) {
     const { sisiMaks, kualitas } = rencana.percobaan[i];
     const dim = hitungDimensi(
@@ -238,7 +247,7 @@ export async function kompresGambar(dataUrl, { batasByte = SASARAN_BYTE, namaBer
  * @param {string} dataUrl
  * @returns {Promise<HTMLImageElement>}
  */
-function muatGambar(dataUrl) {
+function muatGambar(dataUrl: string): Promise<HTMLImageElement> {
   return new Promise((selesai, gagal) => {
     const img = new Image();
     img.onload = () => selesai(img);
@@ -253,7 +262,7 @@ function muatGambar(dataUrl) {
  * @param {File} berkas
  * @returns {Promise<string>}
  */
-export function bacaSebagaiDataUrl(berkas) {
+export function bacaSebagaiDataUrl(berkas: File): Promise<string> {
   return new Promise((selesai, gagal) => {
     const pembaca = new FileReader();
     pembaca.onload = () => selesai(String(pembaca.result || ''));

@@ -16,6 +16,7 @@ import ItemManagement from './pages/ItemManagement';
 import UserManagement from './pages/UserManagement';
 import Pengiriman from './pages/Pengiriman';
 import PengirimanDetail from './pages/PengirimanDetail';
+import Terima from './pages/Terima';
 
 function Protected({ children, roles }: { children: React.ReactNode; roles?: string[] }) {
   const { valid, session, homeRoute } = useAuth();
@@ -150,6 +151,16 @@ export default function App() {
             <AppShell>
               <PengirimanDetail />
             </AppShell>
+          </Protected>
+        }
+      />
+      <Route
+        path={ROUTES.terima}
+        element={
+          // SENGAJA tanpa AppShell: halaman ini dibuka PIC cabang dari ponsel
+          // di depan truk. Sidebar dan menu hanya memakan ruang layar.
+          <Protected roles={['cabang']}>
+            <Terima />
           </Protected>
         }
       />

@@ -279,6 +279,7 @@ export const ROUTES = {
   users: '/users',
   pengiriman: '/pengiriman',
   pengirimanDetail: '/pengiriman/:orderId',
+  terima: '/terima/:token',
 } as const;
 
 export type Role = 'admin' | 'cabang' | 'picker' | 'checker';

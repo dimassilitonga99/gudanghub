@@ -1,4 +1,4 @@
-// Pemeriksa ikon dan teks untuk halaman baru fase 1.
+﻿// Pemeriksa ikon dan teks untuk halaman baru fase 1.
 //
 // Kenapa diuji: nama ikon yang salah TIDAK menimbulkan error apa pun - ia hanya
 // tampil sebagai kotak kosong. Begitu juga emoji dan karakter rusak (mojibake):
@@ -20,6 +20,7 @@ const BERKAS = [
   'src/lib/api.ts',
   'src/components/layout/AppShell.tsx',
   'src/components/pengiriman/cetak-dokumen.tsx',
+  'src/pages/Terima.tsx',
 ];
 
 let lulus = 0;

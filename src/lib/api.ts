@@ -927,6 +927,17 @@ export const pengiriman = {
       timeout: 60000,
     });
   },
+
+  // Foto bukti untuk SATU baris pemeriksaan. Dipakai saat hasilnya
+  // SALAH_BARANG, yang memang mewajibkan foto barang yang benar-benar ada.
+  // Mengembalikan `fotoKey` yang lalu dikirim bersama hasil pemeriksaan.
+  unggahFotoBaris(orderId: string, orderItemId: number, dataUrl: string): Promise<ApiResult> {
+    return callApi('unggahFotoBaris', { orderId, orderItemId, dataUrl }, {
+      dedupe: false,
+      cache: false,
+      timeout: 60000,
+    });
+  },
   berangkat(
     orderId: string,
     data: { truk: string; plat: string; supir: string; jumlahKoli: number },
@@ -953,6 +964,16 @@ export const pengiriman = {
   },
   unggahTtd(token: string, peran: string, nama: string, dataUrl: string): Promise<ApiResult> {
     return callApi('unggahTtd', { token, peran, nama, dataUrl }, {
+      dedupe: false,
+      cache: false,
+      timeout: 60000,
+    });
+  },
+
+  // Foto barang salah kirim, diunggah cabang lewat token karena cabang tidak
+  // memegang orderId.
+  unggahFotoBarisToken(token: string, orderItemId: number, dataUrl: string): Promise<ApiResult> {
+    return callApi('unggahFotoBarisToken', { token, orderItemId, dataUrl }, {
       dedupe: false,
       cache: false,
       timeout: 60000,
