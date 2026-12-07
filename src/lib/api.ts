@@ -913,6 +913,58 @@ export const pengiriman = {
       timeout: 30000,
     });
   },
+
+  // ── fase 2: keberangkatan ────────────────────────────────────────────
+  //
+  // `dataUrl` adalah foto yang SUDAH dikompresi di perangkat (lihat
+  // lib/kompres-foto.ts). Batas 400 KB berlaku pada dataUrl yang sudah base64,
+  // jadi jangan mengirim gambar mentah dari kamera.
+  unggahFoto(orderId: string, jenis: string, dataUrl: string): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('unggahFoto', { orderId, jenis, dataUrl }, {
+      dedupe: false,
+      cache: false,
+      timeout: 60000,
+    });
+  },
+  berangkat(
+    orderId: string,
+    data: { truk: string; plat: string; supir: string; jumlahKoli: number },
+  ): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('berangkat', { orderId, ...data }, {
+      dedupe: false,
+      cache: false,
+      timeout: 45000,
+    });
+  },
+
+  // ── fase 2: penerimaan cabang (token QR) ─────────────────────────────
+  //
+  // Cabang hanya memegang token dari QR, bukan orderId. Karena itu ketiga
+  // metode di bawah mengirim `token`, dan Worker memetakannya ke
+  // /pengiriman/terima/:token.
+  terimaDetail(token: string): Promise<ApiResult> {
+    return callApi('terimaDetail', { token }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  unggahTtd(token: string, peran: string, nama: string, dataUrl: string): Promise<ApiResult> {
+    return callApi('unggahTtd', { token, peran, nama, dataUrl }, {
+      dedupe: false,
+      cache: false,
+      timeout: 60000,
+    });
+  },
+  terima(token: string, baris: unknown[]): Promise<ApiResult> {
+    return callApi('terima', { token, baris }, {
+      dedupe: false,
+      cache: false,
+      timeout: 60000,
+    });
+  },
 };
 
 // Scan foto form order → baris item (OCR via Worker + Workers AI).

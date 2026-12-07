@@ -70,6 +70,46 @@ tes('terbitkan mengirim data truk lengkap', () => {
   }
 });
 
+tes('berangkat mengirim data truk lengkap', () => {
+  const badan = badanMetode('berangkat');
+  assert.ok(badan, 'metode berangkat tidak ditemukan');
+  for (const f of ['truk', 'plat', 'supir', 'jumlahKoli']) {
+    assert.match(badan, new RegExp('\\b' + f + '\\b'), 'berangkat harus mengirim ' + f);
+  }
+});
+
+tes('unggah foto mengirim `jenis` dan `dataUrl`', () => {
+  // Nama field ini HARUS sama dengan yang dibaca rute /unggah-foto. Kalau
+  // bergeser, server menolak dengan "jenis foto tidak dikenal" padahal
+  // penggunanya sudah memilih jenis yang benar.
+  const badan = badanMetode('unggahFoto');
+  assert.ok(badan, 'metode unggahFoto tidak ditemukan');
+  assert.match(badan, /callApi\('unggahFoto',\s*\{[^}]*\bjenis\b/, 'harus mengirim jenis');
+  assert.match(badan, /callApi\('unggahFoto',\s*\{[^}]*\bdataUrl\b/, 'harus mengirim dataUrl');
+});
+
+tes('metode penerimaan cabang mengirim `token`, bukan orderId', () => {
+  // Cabang hanya memegang token dari QR. Kalau metode ini mengirim orderId,
+  // Worker akan memanggil jalur yang salah dan penerimaan tidak pernah bisa
+  // diselesaikan dari ponsel cabang.
+  for (const nama of ['terimaDetail', 'unggahTtd', 'terima']) {
+    const badan = badanMetode(nama);
+    assert.ok(badan, 'metode ' + nama + ' tidak ditemukan');
+    assert.match(badan, /\{\s*token\b/, nama + ' harus mengirim field token');
+    assert.doesNotMatch(badan, /\borderId\b/, nama + ' tidak boleh mengirim orderId');
+  }
+});
+
+tes('terima mengirim `baris` dan unggahTtd mengirim `peran` serta `nama`', () => {
+  const terima = badanMetode('terima');
+  assert.match(terima, /callApi\('terima',\s*\{[^}]*\bbaris\b/, 'terima harus mengirim baris');
+
+  const ttd = badanMetode('unggahTtd');
+  for (const f of ['peran', 'nama', 'dataUrl']) {
+    assert.match(ttd, new RegExp('\\b' + f + '\\b'), 'unggahTtd harus mengirim ' + f);
+  }
+});
+
 tes('batal dokumen mengirim `alasan`', () => {
   const badan = badanMetode('batalDokumen');
   assert.ok(badan, 'metode batalDokumen tidak ditemukan');
@@ -199,6 +239,11 @@ if (adaWorker) {
       'terbitkanDokumen',
       'batalDokumen',
       'bukaGembok',
+      'unggahFoto',
+      'berangkat',
+      'terimaDetail',
+      'unggahTtd',
+      'terima',
     ];
     const hilang = aksiKirim.filter((a) => !caseWorker.has(a));
     assert.deepEqual(hilang, [], 'aksi pengiriman tidak ditangani Worker: ' + hilang.join(', '));
@@ -220,10 +265,31 @@ if (adaWorker) {
       'terbitkanDokumen',
       'batalDokumen',
       'bukaGembok',
+      'unggahFoto',
+      'berangkat',
     ]) {
       assert.match(isi, new RegExp('\\b' + a + '\\s*:'), a + ' tidak ada di PATH_AKSI');
     }
     assert.doesNotMatch(isi, /undefined/, 'PATH_AKSI tidak boleh berisi undefined');
+  });
+
+  tes('aksi penerimaan cabang memakai jalur token, bukan orderId', () => {
+    // Cabang hanya memegang token dari QR; ia tidak tahu orderId. Kalau ketiga
+    // aksi ini dipetakan lewat PATH_AKSI (yang menyisipkan orderId), jalurnya
+    // menjadi /pengiriman//terima/... dan setiap penerimaan gagal 404.
+    const blok = workerJs.slice(workerJs.indexOf('case "terimaDetail"'));
+    assert.ok(blok.length > 0, 'blok aksi penerimaan tidak ditemukan di Worker');
+    const isi = blok.slice(0, blok.indexOf('jalur berkas internal'));
+
+    assert.match(isi, /\/pengiriman\/terima\//, 'harus memakai jalur /pengiriman/terima/:token');
+    assert.doesNotMatch(
+      isi,
+      /PATH_AKSI/,
+      'penerimaan tidak boleh lewat PATH_AKSI yang menyisipkan orderId'
+    );
+    assert.match(isi, /encodeURIComponent\(String\(P\.token/, 'token harus di-encode');
+    assert.match(isi, /status === 404/, '404 harus diteruskan sebagai kode yang jujur');
+    assert.match(isi, /status === 410/, '410 (kedaluwarsa/sudah dipakai) harus diteruskan');
   });
 
   tes('jalur berkas internal dijaga kunci, bukan terbuka', () => {
