@@ -1,4 +1,4 @@
-// Detail satu pengiriman: seluruh bukti rantai dalam satu layar.
+﻿// Detail satu pengiriman: seluruh bukti rantai dalam satu layar.
 //
 // Inti halaman ini adalah TRANSPARANSI. Setiap revisi dokumen ditampilkan
 // lengkap dengan nomornya, alasannya dibatalkan, dan temuan pada revisi itu,
@@ -117,6 +117,7 @@ interface DetailPengiriman {
   revisi: RevisiDokumen[];
   cekChecker: BarisCek[];
   cekPenerima: BarisCek[];
+  qr: { token: string; expiresAt: string; cabangTujuan: string } | null;
   foto: { id: number; jenis: string; r2Key: string; diambilOleh: string }[];
   ttd: { id: number; peran: string; nama: string; ttdKey: string }[];
   timeline: Kejadian[];
@@ -450,6 +451,10 @@ export default function PengirimanDetail() {
       cabangId: data?.order.cabangId || '',
       tanggal: data?.order.tanggal || '',
       catatan: data?.order.catatan || '',
+      // QR hanya sah untuk revisi AKTIF. Revisi lama yang sudah batal
+      // tokennya dimatikan server, jadi jangan ikut dicetak: kertasnya
+      // akan tampak sah padahal tidak bisa dipakai menerima barang.
+      qrToken: r.status === 'AKTIF' ? data?.qr?.token || undefined : undefined,
     }),
     [data, namaCabang],
   );

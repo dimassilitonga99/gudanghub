@@ -1,4 +1,4 @@
-// Cetak faktur dan surat jalan untuk satu revisi dokumen.
+﻿// Cetak faktur dan surat jalan untuk satu revisi dokumen.
 //
 // Kenapa dicetak dari data server, bukan disusun di layar: checker membandingkan
 // barang fisik dengan KERTAS yang sudah di tangannya. Kalau nomor di kertas
@@ -39,7 +39,18 @@ export interface DokumenCetak {
   cabangId: string;
   tanggal: string;
   catatan: string;
+  /**
+   * Token penerimaan yang tercetak sebagai QR di surat jalan.
+   *
+   * Hanya bermakna untuk SURAT_JALAN: faktur adalah dokumen keuangan yang
+   * disimpan di kantor, sedangkan surat jalan ikut supir ke jalan dan
+   * dipegang cabang saat truk tiba. Kalau QR ikut tercetak di faktur, kertas
+   * faktur yang tersimpan bisa dipakai orang lain untuk menerima barang.
+   */
+  qrToken?: string;
 }
+
+import QRCode from 'qrcode';
 
 const escape = (s: unknown): string =>
   String(s ?? '')
@@ -60,6 +71,7 @@ function bangunLembar(
   jenis: 'FAKTUR' | 'SURAT_JALAN',
   dok: DokumenCetak,
   item: ItemCetak[],
+  qrDataUrl?: string,
 ): string {
   const judul = jenis === 'FAKTUR' ? 'FAKTUR' : 'SURAT JALAN';
   const nomor = jenis === 'FAKTUR' ? dok.nomorFaktur : dok.nomorSj;
@@ -89,6 +101,15 @@ function bangunLembar(
     jenis === 'FAKTUR'
       ? '<th class="num">Harga</th><th class="num">Subtotal</th>'
       : '';
+  // QR penerimaan HANYA di surat jalan. Faktur disimpan di kantor dan
+  // tidak ikut ke jalan; kalau QR-nya ikut tercetak di sana, salinan
+  // faktur yang tersimpan bisa dipakai siapa pun untuk menerima barang.
+  const qrBlok =
+    jenis === 'SURAT_JALAN' && qrDataUrl
+      ? `<div class="qr"><img src="${qrDataUrl}" alt="QR penerimaan" />
+         <p>Pindai untuk menerima barang</p></div>`
+      : '';
+
   const barisTotal =
     jenis === 'FAKTUR'
       ? `<tr class="total"><td colspan="5">TOTAL</td>
@@ -144,6 +165,8 @@ function bangunLembar(
       </tfoot>
     </table>
 
+    ${qrBlok}
+
     ${dok.catatan ? `<p class="catatan">Catatan: ${escape(dok.catatan)}</p>` : ''}
 
     <div class="ttd">
@@ -166,10 +189,16 @@ function bangunLembar(
  * memerlukan keduanya sekaligus dan mencetak dua kali memisahkan kertas yang
  * seharusnya dibaca berdampingan.
  */
-export function cetakDokumen(dok: DokumenCetak, item: ItemCetak[]): boolean {
+export async function cetakDokumen(dok: DokumenCetak, item: ItemCetak[]): Promise<boolean> {
+  // QR dibuat di sini, bukan di layar: hanya dokumen yang benar-benar
+  // dicetak yang perlu membawa QR, dan hanya surat jalan yang membawanya.
+  const qrDataUrl = dok.qrToken
+    ? await QRCode.toDataURL(dok.qrToken, { margin: 1, width: 220, errorCorrectionLevel: 'M' })
+    : undefined;
+
   const isi = [
     bangunLembar('FAKTUR', dok, item),
-    bangunLembar('SURAT_JALAN', dok, item),
+    bangunLembar('SURAT_JALAN', dok, item, qrDataUrl),
   ].join('');
 
   const html = `<!doctype html><html lang="id"><head><meta charset="utf-8">
@@ -210,6 +239,9 @@ export function cetakDokumen(dok: DokumenCetak, item: ItemCetak[]): boolean {
   .ttd div { flex: 1; text-align: center; }
   .ttd p { margin: 0 0 28px; font-size: 10px; }
   .garis { border-top: 1px solid #111; margin: 0 8px; }
+  .qr { margin-top: 10px; text-align: center; }
+  .qr img { width: 26mm; height: 26mm; image-rendering: pixelated; }
+  .qr p { margin: 2px 0 0; font-size: 8px; color: #555; }
   .kaki { margin-top: 14px; font-size: 9px; color: #666; text-align: center; }
   @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
 </style></head><body>${isi}
@@ -241,9 +273,9 @@ export function TombolCetak({
 }) {
   const [gagal, setGagal] = useState('');
 
-  const klik = useCallback(() => {
+  const klik = useCallback(async () => {
     setGagal('');
-    const berhasil = cetakDokumen(dok, item);
+    const berhasil = await cetakDokumen(dok, item);
     if (!berhasil) {
       // Jendela baru diblokir peramban. Ini sering terjadi dan pesannya harus
       // menjelaskan apa yang harus dilakukan, bukan sekadar "gagal".
