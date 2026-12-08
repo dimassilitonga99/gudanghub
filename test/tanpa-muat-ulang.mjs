@@ -20,7 +20,6 @@ const DIR_PAGES = join(akar, 'src/pages');
 const DAFTAR_KECUALIAN = [
   'Label.tsx',
   'Laporan.tsx',
-  'Pengiriman.tsx',
   'PengirimanDetail.tsx',
   'Picker.tsx',
   'Rekap.tsx',

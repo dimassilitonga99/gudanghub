@@ -262,6 +262,43 @@ tes('elemen null dalam daftar tidak melempar', () => {
   assert.equal(h[0], null);
 });
 
+console.log('\ntambalDokumen');
+tes('mengisi nomor dokumen pada baris yang cocok saja', () => {
+  const d = [
+    { id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null },
+    { id: 'b', nomorSj: '', nomorFaktur: '', revisiKe: null },
+  ];
+  const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 1 });
+  assert.equal(h[0].nomorSj, 'SJ-1');
+  assert.equal(h[0].nomorFaktur, 'INV-1');
+  assert.equal(h[0].revisiKe, 1);
+  assert.equal(h[1].nomorSj, '');
+});
+tes('tambalDokumen tidak memutasi daftar asli', () => {
+  const d = [{ id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }];
+  p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 1 });
+  assert.equal(d[0].nomorSj, '', 'daftar asli harus tetap utuh untuk gulung balik');
+});
+tes('tambalDokumen mempertahankan identitas baris lain', () => {
+  const d = [{ id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }, { id: 'b', nomorSj: 'X', nomorFaktur: 'Y', revisiKe: 2 }];
+  const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 1 });
+  assert.equal(h[1], d[1]);
+});
+tes('tambalDokumen selalu mengembalikan larik baru', () => {
+  const d = [{ id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }];
+  assert.notEqual(p.tambalDokumen(d, 'zz', { nomorSj: 'S', nomorFaktur: 'F', revisiKe: 1 }), d);
+});
+tes('tambalDokumen aman untuk masukan bukan larik', () => {
+  assert.deepEqual(p.tambalDokumen(null, 'a', { nomorSj: 'S', nomorFaktur: 'F', revisiKe: 1 }), []);
+  assert.deepEqual(p.tambalDokumen(undefined, 'a', { nomorSj: 'S', nomorFaktur: 'F', revisiKe: 1 }), []);
+});
+tes('tambalDokumen aman untuk elemen null', () => {
+  const d = [null, { id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }];
+  const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 1 });
+  assert.equal(h[0], null);
+  assert.equal(h[1].nomorSj, 'SJ-1');
+});
+
 console.log('');
 if (process.exitCode) console.error('ADA TES GAGAL');
 else console.log('SEMUA ' + lulus + ' TES LULUS');

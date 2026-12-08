@@ -270,3 +270,62 @@ export function tambalStatus<T extends { id: string; status: string }>(
     return baris.id === id ? { ...baris, status: statusBaru } : baris;
   });
 }
+
+/** Nomor dokumen satu order, sebagaimana dilaporkan server. */
+export interface DokumenServer {
+  nomorSj: string;
+  nomorFaktur: string;
+  revisiKe: number | null;
+}
+
+/**
+ * Salin daftar order dengan nomor dokumen satu baris diganti.
+ *
+ * Nomor dokumen TIDAK PERNAH ditebak klien. Nilainya selalu berasal dari respons
+ * server, karena hanya server yang tahu nomor urut berikutnya dan revisi ke
+ * berapa. Menebak di klien berarti mencetak nomor yang tidak ada di database.
+ * Karena itu fungsi ini menerima nomor yang SUDAH jadi dan tidak pernah menyusun
+ * sendiri nomor dari tanggal, cabang, atau revisi.
+ *
+ * Dipakai bersama `tambalStatus` sesudah `terbitkan` berhasil: baris order harus
+ * langsung memperlihatkan surat jalan yang baru supaya admin bisa mencetaknya
+ * tanpa mencari ordernya lagi. Tanpa tambalan ini nomor baru baru terlihat
+ * setelah satu perjalanan jaringan tambahan, dan admin yang terburu-buru
+ * mencetak kertas lama.
+ *
+ * Daftar ASLI tidak disentuh. Larik hasil selalu larik baru, dan baris yang tidak
+ * berubah dipertahankan sebagai objek yang SAMA - dengan begitu React hanya
+ * merender ulang satu baris, bukan seluruh daftar.
+ *
+ * Nomor dipangkas spasi di ujungnya: nomor ini dicetak di surat jalan dan
+ * dicocokkan checker dengan kertas di tangannya, jadi satu spasi tak terlihat
+ * membuat nomor yang sama terlihat berbeda.
+ */
+export function tambalDokumen<T extends DokumenServer & { id: string }>(
+  daftar: T[],
+  id: string,
+  dokumen: DokumenServer,
+): T[] {
+  // Nilai dari API bisa berupa null/objek saat terjadi galat bentuk. Melempar di
+  // sini akan menjatuhkan seluruh halaman, jadi masukan bukan larik diperlakukan
+  // sebagai daftar kosong.
+  const asli: T[] = Array.isArray(daftar) ? daftar : [];
+
+  const nomorSj = typeof dokumen?.nomorSj === 'string' ? dokumen.nomorSj.trim() : '';
+  const nomorFaktur =
+    typeof dokumen?.nomorFaktur === 'string' ? dokumen.nomorFaktur.trim() : '';
+  // Revisi yang tidak terbaca sebagai angka disimpan sebagai null, bukan 0:
+  // "revisi 0" tidak pernah ada, dan angka palsu di layar lebih menyesatkan
+  // daripada tanda "-" yang jujur.
+  const revisiKe =
+    typeof dokumen?.revisiKe === 'number' && Number.isFinite(dokumen.revisiKe)
+      ? dokumen.revisiKe
+      : null;
+
+  return asli.map((baris) => {
+    // API bisa mengembalikan elemen kosong. Satu elemen null tidak boleh
+    // menjatuhkan seluruh daftar, dan elemen itu dipertahankan apa adanya.
+    if (!baris || typeof baris !== 'object') return baris;
+    return baris.id === id ? { ...baris, nomorSj, nomorFaktur, revisiKe } : baris;
+  });
+}
