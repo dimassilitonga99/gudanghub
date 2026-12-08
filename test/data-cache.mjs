@@ -173,4 +173,142 @@ tes('kunci detail tidak bertabrakan dengan kunci daftar', () => {
   assert.notEqual(c.KUNCI.pengirimanDetail('x'), c.KUNCI.pengirimanDaftar);
 });
 
+console.log('\nIDENTITAS SNAPSHOT');
+tes('baca mengembalikan objek yang SAMA bila tidak ada perubahan', () => {
+  // Ini kontrak useSyncExternalStore. Kalau baca() membuat objek baru setiap
+  // panggilan, React berputar tanpa henti dan seluruh halaman membeku.
+  c.bersihkanSemua();
+  c.tulis('x', [1]);
+  const a = c.baca('x');
+  const b = c.baca('x');
+  assert.equal(a, b, 'baca() tanpa perubahan harus mengembalikan objek yang sama');
+});
+tes('baca mengembalikan objek BARU setelah perubahan', () => {
+  // Sebaliknya, objek yang sama setelah perubahan berarti layar tidak pernah
+  // memperbarui diri.
+  c.bersihkanSemua();
+  c.tulis('x', [1]);
+  const a = c.baca('x');
+  c.tulis('x', [2]);
+  assert.notEqual(a, c.baca('x'));
+});
+tes('catatGalat mengganti objek walau versi tidak naik', () => {
+  // Galat harus sampai ke layar. Kalau objeknya sama, layar tidak tahu ada galat.
+  c.bersihkanSemua();
+  c.tulis('x', [1]);
+  const a = c.baca('x');
+  c.catatGalat('x', 'putus');
+  const b = c.baca('x');
+  assert.notEqual(a, b, 'objek harus berubah supaya galat terlihat');
+  assert.equal(a.versi, b.versi, 'versi TIDAK boleh naik karena galat bukan perubahan data');
+});
+tes('tandaiSegar mengganti objek walau versi tidak naik', () => {
+  c.bersihkanSemua();
+  c.tulis('x', [1]);
+  const a = c.baca('x');
+  c.tandaiSegar('x', true);
+  const b = c.baca('x');
+  assert.notEqual(a, b, 'objek harus berubah supaya penanda menyegarkan terlihat');
+  assert.equal(a.versi, b.versi);
+});
+
+console.log('\nVERSI TIDAK NAIK KARENA GALAT/PENANDA');
+tes('catatGalat tidak menaikkan versi', () => {
+  c.bersihkanSemua();
+  c.tulis('x', [1]);
+  const v = c.baca('x').versi;
+  c.catatGalat('x', 'putus');
+  assert.equal(c.baca('x').versi, v);
+});
+tes('tandaiSegar tidak menaikkan versi', () => {
+  c.bersihkanSemua();
+  c.tulis('x', [1]);
+  const v = c.baca('x').versi;
+  c.tandaiSegar('x', true);
+  assert.equal(c.baca('x').versi, v);
+});
+
+console.log('\nPELANGGAN MELIHAT DATA BARU');
+tes('pelanggan membaca data baru saat dipanggil', () => {
+  // Kalau pemberitahuan dikirim SEBELUM data ditulis, layar akan merender
+  // nilai lama dan terlihat "tidak berubah" sampai ada perubahan berikutnya.
+  c.bersihkanSemua();
+  let terlihat = null;
+  const lepas = c.langgan('x', () => { terlihat = c.baca('x').data; });
+  c.tulis('x', [7]);
+  assert.deepEqual(terlihat, [7]);
+  lepas();
+});
+tes('pelanggan yang melepas diri saat dipanggil tidak membuat yang lain terlewat', () => {
+  // React melepas langganan di tengah pemberitahuan. Iterasi atas Set yang
+  // sedang dimutasi bisa melewati pelanggan berikutnya.
+  c.bersihkanSemua();
+  const urutan = [];
+  let lepasA = null;
+  lepasA = c.langgan('x', () => { urutan.push('a'); lepasA(); });
+  const lepasB = c.langgan('x', () => { urutan.push('b'); });
+  c.tulis('x', [1]);
+  assert.deepEqual(urutan, ['a', 'b'], 'pelanggan b harus tetap dipanggil');
+  lepasB();
+});
+tes('pelanggan baru yang mendaftar saat dipanggil tidak ikut dipanggil pada putaran itu', () => {
+  // Daftar pelanggan disalin SEBELUM pemberitahuan. Kalau Set diiterasi langsung,
+  // pelanggan yang baru mendaftar di tengah putaran ikut terpanggil untuk
+  // perubahan yang sudah lewat - dan bisa memicu putaran tak berujung.
+  c.bersihkanSemua();
+  let n = 0;
+  let lepasBaru = null;
+  const lepasA = c.langgan('x', () => {
+    if (!lepasBaru) lepasBaru = c.langgan('x', () => { n++; });
+  });
+  c.tulis('x', [1]);
+  assert.equal(n, 0, 'pelanggan baru tidak boleh dipanggil pada putaran yang sama');
+  lepasA();
+  if (lepasBaru) lepasBaru();
+});
+
+console.log('\nLUPAKAN DAN BERSIHKAN');
+tes('lupakan mengembalikan versi ke nol', () => {
+  // Kalau lupakan hanya mengosongkan data tanpa menghapus entri, versi terus
+  // naik dan keadaan "belum pernah ditulis" tidak pernah tercapai lagi.
+  c.bersihkanSemua();
+  c.tulis('x', [1]);
+  c.tulis('x', [2]);
+  assert.equal(c.baca('x').versi, 2);
+  c.lupakan('x');
+  assert.equal(c.baca('x').versi, 0);
+});
+tes('bersihkanSemua melepas semua pelanggan', () => {
+  // Reset antar kasus tes harus benar-benar bersih. Langganan yang tertinggal
+  // akan ikut terpanggil di kasus berikutnya dan membuat tes lain gagal
+  // karena alasan yang membingungkan.
+  c.bersihkanSemua();
+  let n = 0;
+  c.langgan('x', () => { n++; });
+  c.bersihkanSemua();
+  c.tulis('x', [1]);
+  assert.equal(n, 0, 'pelanggan lama tidak boleh dipanggil setelah bersihkanSemua');
+});
+tes('tulis dengan identitas data yang sama tetap menaikkan versi dan memberi kabar', () => {
+  // Optimasi "kalau data sama, tidak perlu apa-apa" akan membuat penyegaran
+  // yang hasilnya identik tidak pernah memberi tahu layar, sehingga penanda
+  // "menyegarkan" tertinggal menyala.
+  c.bersihkanSemua();
+  const arr = [1];
+  let n = 0;
+  c.tulis('x', arr);
+  const lepas = c.langgan('x', () => { n++; });
+  c.tulis('x', arr);
+  assert.equal(c.baca('x').versi, 2);
+  assert.equal(n, 1);
+  lepas();
+});
+
+console.log('\nKUNCI BEKU');
+tes('KUNCI tidak bisa diubah', () => {
+  // Kunci yang bisa diubah saat runtime membuat dua bagian aplikasi memakai
+  // kunci berbeda untuk data yang sama, dan cache tidak pernah cocok.
+  assert.throws(() => { 'use strict'; c.KUNCI.dashboard = 'lain'; }, TypeError);
+});
+
 console.log(gagal === 0 ? '\nSEMUA ' + lulus + ' TES LULUS' : '\nSELESAI: ' + lulus + ' lulus, ' + gagal + ' GAGAL');

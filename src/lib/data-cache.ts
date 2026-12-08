@@ -4,9 +4,12 @@
  * Berkas ini TIDAK mengimpor React dan tidak menyentuh jaringan. Ia hanya peta data
  * terakhir per kunci plus daftar pelanggan. Dua aturan yang membuatnya berguna:
  * (1) `catatGalat` tidak pernah mengosongkan `data`, sehingga penyegaran yang gagal
- * membiarkan layar tetap terisi; (2) setiap perubahan menaikkan `versi` dan memanggil
- * pelanggan secara SINKRON, sehingga `useSyncExternalStore` bisa memakai `versi`
- * sebagai penanda perubahan yang stabil.
+ * membiarkan layar tetap terisi; (2) setiap perubahan pada `data` menaikkan `versi`
+ * dan memanggil pelanggan secara SINKRON. `catatGalat` dan `tandaiSegar` mengubah
+ * entri TANPA menaikkan `versi`, karena kegagalan penyegaran bukan perubahan data.
+ * Akibatnya `useSyncExternalStore` WAJIB memakai identitas objek entri dari `baca()`
+ * sebagai `getSnapshot`, BUKAN `versi`: hanya identitas objek yang berubah pada
+ * ketiga jenis perubahan itu.
  */
 
 export interface Entri<T> {
@@ -68,10 +71,10 @@ export function baca<T>(kunci: string): Entri<T> {
 /**
  * Simpan data baru untuk sebuah kunci.
  *
- * `versi` naik SETIAP kali, termasuk bila data yang ditulis sama persis. Versi
- * adalah penanda perubahan untuk `useSyncExternalStore`; tanpa kenaikan itu,
- * layar tidak dirender ulang setelah penyegaran yang hasilnya identik dan
- * penanda `menyegarkan` bisa tertinggal.
+ * `versi` naik SETIAP kali, termasuk bila data yang ditulis sama persis, dan
+ * entri diganti dengan objek baru sehingga snapshot `useSyncExternalStore`
+ * berubah. Tanpa itu, penyegaran yang hasilnya identik tidak memberi kabar yang
+ * bisa dibedakan dan penanda `menyegarkan` bisa tertinggal.
  */
 export function tulis<T>(kunci: string, data: T): void {
   const lama = ambilEntri(kunci);
@@ -174,20 +177,16 @@ export function lupakan(kunci: string): void {
 }
 
 /**
- * Kosongkan seluruh peta data. Hanya untuk tes (mis. reset antar kasus), bukan
- * untuk alur aplikasi.
+ * Kosongkan seluruh peta data DAN seluruh daftar pelanggan. Hanya untuk tes
+ * (mis. reset antar kasus), bukan untuk alur aplikasi.
  *
- * Daftar pelanggan sengaja TIDAK dibuang dan pelanggannya tetap diberi tahu:
- * komponen yang sedang terpasang tidak boleh kehilangan langganannya hanya
- * karena cache direset. Kalau langganan ikut dihapus, komponen itu tidak akan
- * pernah menerima kabar lagi dan layarnya membeku pada data lama.
+ * Tidak ada komponen terpasang saat fungsi ini dipanggil, karena ia hanya
+ * dipakai tes. Langganan yang lupa dilepas harus ikut mati supaya tidak
+ * mengontaminasi kasus tes berikutnya.
  */
 export function bersihkanSemua(): void {
-  const kunciBerpelanggan = Array.from(petaPelanggan.keys());
   petaEntri.clear();
-  for (const kunci of kunciBerpelanggan) {
-    beriTahu(kunci);
-  }
+  petaPelanggan.clear();
 }
 
 /**
