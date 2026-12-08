@@ -55,6 +55,22 @@ tes('label berbahasa Indonesia', () => {
   assert.equal(p.LABEL_STATUS.RECEIVED_ISSUE, 'Diterima dengan Selisih');
   assert.equal(p.LABEL_STATUS.REVISI_DOKUMEN, 'Perlu Revisi Dokumen');
 });
+tes('label REVIEW menyebut aktor yang benar (cabang, bukan admin)', () => {
+  // `REVIEW` = keputusan admin sudah tersimpan, tinggal persetujuan cabang.
+  // Tombol "Setujui Revisi" hanya dirender untuk peran cabang (Pengiriman.tsx),
+  // jadi label yang menyebut "admin" membuat pihak yang harus bertindak tidak
+  // tahu bahwa dirinya sedang ditunggu.
+  assert.equal(p.LABEL_STATUS.REVIEW, 'Menunggu Persetujuan Cabang');
+});
+tes('label STOCK_CHECK menyebut pemeriksaan stok, bukan review admin', () => {
+  // `STOCK_CHECK` = picker sudah melapor dan admin harus memutuskan tiap baris.
+  // Ini antrean kerja admin, jadi labelnya tidak boleh menyebut pihak lain.
+  assert.equal(p.LABEL_STATUS.STOCK_CHECK, 'Diperiksa Stok');
+  assert.ok(
+    !/admin/i.test(p.LABEL_STATUS.STOCK_CHECK),
+    'label STOCK_CHECK tidak boleh menyebut admin: ' + p.LABEL_STATUS.STOCK_CHECK,
+  );
+});
 
 console.log('\nWARNA_STATUS dan IKON_STATUS');
 tes('setiap status punya warna dan ikon', () => {

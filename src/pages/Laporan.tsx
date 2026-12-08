@@ -294,14 +294,21 @@ export default function Laporan() {
               <Icon name="package" size={12} />
               Total order
             </div>
-            <div className="mt-0.5 font-bold">{stats.total} order</div>
+            {/* Saat data belum siap, `stats.total` masih 0. Menampilkan "0 order"
+                membuat laporan terlihat kosong padahal sedang dimuat - jadi
+                tampilkan penanda muat sampai angka sebenarnya tersedia. */}
+            <div className="mt-0.5 font-bold">
+              {loading ? <span className="text-muted-foreground">memuat…</span> : `${stats.total} order`}
+            </div>
           </div>
           <div>
             <div className="flex items-center gap-1 text-[11px] uppercase tracking-wide text-muted-foreground print:text-gray-500">
               <Icon name="check-double" size={12} />
               Rate selesai
             </div>
-            <div className="mt-0.5 font-bold">{stats.persenSelesai}%</div>
+            <div className="mt-0.5 font-bold">
+              {loading ? <span className="text-muted-foreground">memuat…</span> : `${stats.persenSelesai}%`}
+            </div>
           </div>
         </div>
       </Card>

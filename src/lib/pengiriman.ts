@@ -36,7 +36,12 @@ export const LABEL_STATUS: Record<StatusPengiriman, string> = {
   PENDING: 'Baru Masuk',
   PICKED: 'Diambil Picker',
   STOCK_CHECK: 'Diperiksa Stok',
-  REVIEW: 'Menunggu Review Admin',
+  // `REVIEW` = keputusan admin SUDAH tersimpan, sekarang menunggu CABANG
+  // menyetujui revisi qty. Dulu berlabel "Menunggu Review Admin" - aktor yang
+  // salah: admin sudah selesai, dan justru cabang yang harus menekan "Setujui
+  // Revisi" (lihat Pengiriman.tsx). Label yang menyebut pihak yang tidak punya
+  // tombol membuat pekerjaan itu tidak pernah dikerjakan.
+  REVIEW: 'Menunggu Persetujuan Cabang',
   APPROVED: 'Disetujui Cabang',
   PREPARED: 'Disiapkan di Gudang',
   ISSUED: 'Dokumen Terbit',

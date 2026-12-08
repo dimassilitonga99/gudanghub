@@ -36,12 +36,22 @@ export function TabHariIni({
             nada="info"
           />
           <AngkaKartu label="Siap kirim" nilai={ringkasan.siapKirim} ikon="box" nada="info" />
+          {/* Angka `diJalan` hanya menghitung order BERTANGGAL HARI INI, sedangkan
+              `trukDiJalan` menghitung seluruh truk yang belum sampai tanpa batas
+              tanggal. Dulu keduanya ditampilkan dalam satu kartu sehingga muncul
+              "0" dengan keterangan "1 truk belum sampai" - terbaca seperti salah
+              hitung padahal dua cakupan berbeda. Cakupan keterangan kini disebut
+              eksplisit. */}
           <AngkaKartu
             label="Di jalan"
             nilai={ringkasan.diJalan}
             ikon="truck-side"
             nada="info"
-            keterangan={ringkasan.trukDiJalan + ' truk belum sampai'}
+            keterangan={
+              ringkasan.trukDiJalan > 0
+                ? ringkasan.trukDiJalan + ' truk belum sampai (semua tanggal)'
+                : undefined
+            }
           />
           <AngkaKartu label="Selesai" nilai={ringkasan.selesai} ikon="check-circle" nada="aman" />
           <AngkaKartu
