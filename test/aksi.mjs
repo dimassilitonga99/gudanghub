@@ -230,4 +230,130 @@ await tes('gulungBalik yang melempar tidak mencegah pesan galat', async () => {
   assert.ok(isi.includes('galat:ditolak server'));
 });
 
+console.log('\nDAYA TANGKAP MUTAN');
+
+await tes('tambal melempar tidak menghalangi aksi dikirim ke server', async () => {
+  // Kegagalan tambal hanya berarti tampilan tidak sempat berubah lebih dulu.
+  // Aksinya tetap harus sampai ke server - kalau tidak, pengguna melihat
+  // "tidak terjadi apa-apa" padahal pekerjaannya tidak pernah dikirim.
+  let serverDipanggil = 0;
+  const { efek } = jejak();
+  const r = await a.jalankanAksi(
+    'k',
+    async () => { serverDipanggil++; return { status: 'ok' }; },
+    { tambal: () => { throw new Error('tambal rusak'); } },
+    efek,
+  );
+  assert.equal(serverDipanggil, 1, 'aksi harus tetap dikirim walau tambal melempar');
+  assert.notEqual(r, null);
+  assert.equal(r.status, 'ok');
+});
+
+await tes('aksi selesai tidak membuka kunci aksi lain yang masih berjalan', async () => {
+  // Kalau pembersihan memakai clear() alih-alih delete(kunci), satu aksi yang
+  // selesai membuka SEMUA kunci. Penjaga klik-ganda runtuh di seluruh halaman
+  // sekaligus, dan klik ganda mengirim transisi duplikat yang ditolak 409.
+  let selesaiA;
+  const tahanA = new Promise((r) => { selesaiA = r; });
+  let selesaiB;
+  const tahanB = new Promise((r) => { selesaiB = r; });
+  let aksiB = 0;
+  const { efek } = jejak();
+
+  const janjiA = a.jalankanAksi('a', async () => { await tahanA; return { status: 'ok' }; }, {}, efek);
+  const janjiB = a.jalankanAksi('b', async () => { aksiB++; await tahanB; return { status: 'ok' }; }, {}, efek);
+
+  // Selesaikan A saja. Kunci B harus tetap tertutup.
+  selesaiA();
+  await janjiA;
+
+  const keduaB = await a.jalankanAksi('b', async () => { aksiB++; return { status: 'ok' }; }, {}, efek);
+  assert.equal(keduaB, null, 'kunci b harus tetap tertutup walau aksi a sudah selesai');
+  assert.equal(aksiB, 1, 'aksi b kedua tidak boleh dikirim');
+
+  selesaiB();
+  await janjiB;
+});
+
+await tes('status selain ok diperlakukan sebagai gagal', async () => {
+  // Server bisa mengembalikan status lain (mis. 'warning'). Menganggapnya
+  // sukses berarti gulungBalik dilewati dan pesan sukses muncul untuk
+  // pekerjaan yang tidak tersimpan.
+  const { isi, efek } = jejak();
+  const r = await a.jalankanAksi(
+    'k',
+    async () => ({ status: 'warning', message: 'sebagian gagal' }),
+    { gulungBalik: () => isi.push('gulung'), sukses: 'Tersimpan.' },
+    efek,
+  );
+  assert.equal(r, null);
+  assert.ok(isi.includes('gulung'));
+  assert.ok(!isi.some((x) => x.startsWith('sukses:')));
+});
+
+await tes('gulungBalik dipanggil sebelum pesan galat ditampilkan', async () => {
+  // Urutan ini menentukan apa yang dilihat pengguna: notifikasi galat harus
+  // menempel pada baris yang sudah dikembalikan ke keadaan benar, bukan pada
+  // baris yang masih menampilkan perubahan optimistis.
+  const { isi, efek } = jejak();
+  await a.jalankanAksi(
+    'k',
+    async () => ({ status: 'error', message: 'ditolak' }),
+    { gulungBalik: () => isi.push('gulung') },
+    efek,
+  );
+  const iGulung = isi.indexOf('gulung');
+  const iGalat = isi.findIndex((x) => x.startsWith('galat:'));
+  assert.ok(iGulung >= 0 && iGalat >= 0);
+  assert.ok(iGulung < iGalat, 'gulungBalik harus lebih dulu dari galat');
+});
+
+await tes('pesan galat dari lemparan dipakai apa adanya', async () => {
+  // Pesan seperti "jaringan putus" atau "Server lambat (timeout)" adalah satu-
+  // satunya petunjuk bagi pengguna. Menggantinya dengan pesan bawaan membuat
+  // masalah yang berbeda-beda terlihat sama.
+  const { isi, efek } = jejak();
+  await a.jalankanAksi('k', async () => { throw new Error('Server lambat (timeout)'); }, {}, efek);
+  assert.ok(isi.includes('galat:Server lambat (timeout)'), 'pesan asli harus dipakai: ' + JSON.stringify(isi));
+});
+
+await tes('kunci didaftarkan sebelum proses dinyalakan', async () => {
+  // Kalau proses(true) dipanggil sebelum kunci didaftarkan, dan callback proses
+  // memicu render yang menekan tombol lagi, klik kedua bisa menembus penjaga.
+  let selesai;
+  const tahan = new Promise((r) => { selesai = r; });
+  let aksi = 0;
+  let kedua = 'belum';
+  const efek = {
+    proses: (k, aktif) => {
+      if (aktif && k === 'k') {
+        // Tiru re-entri: coba jalankan aksi yang sama dari dalam callback.
+        a.jalankanAksi('k', async () => { aksi++; return { status: 'ok' }; }, {}, {
+          proses: () => {}, galat: () => {}, sukses: () => {},
+        }).then((r) => { kedua = r; });
+      }
+    },
+    galat: () => {},
+    sukses: () => {},
+  };
+  const janji = a.jalankanAksi('k', async () => { aksi++; await tahan; return { status: 'ok' }; }, {}, efek);
+  await Promise.resolve();
+  assert.equal(kedua, null, 're-entri saat proses dinyalakan harus ditolak');
+  selesai();
+  await janji;
+  assert.equal(aksi, 1);
+});
+
+await tes('lemparan berupa objek dengan message tetap dipakai', async () => {
+  const { isi, efek } = jejak();
+  await a.jalankanAksi('k', async () => { throw { message: 'objek galat' }; }, {}, efek);
+  assert.ok(isi.includes('galat:objek galat'), 'message dari objek harus dipakai: ' + JSON.stringify(isi));
+});
+
+await tes('pesan sukses hanya spasi tidak ditampilkan', async () => {
+  const { isi, efek } = jejak();
+  await a.jalankanAksi('k', async () => ({ status: 'ok' }), { sukses: '   ' }, efek);
+  assert.ok(!isi.some((x) => x.startsWith('sukses:')), 'sukses kosong tidak boleh ditampilkan');
+});
+
 console.log(gagal === 0 ? '\nSEMUA ' + lulus + ' TES LULUS' : '\nSELESAI: ' + lulus + ' lulus, ' + gagal + ' GAGAL');
