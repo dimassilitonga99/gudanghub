@@ -9,6 +9,14 @@ export interface ApiResult<T = unknown> {
   message?: string;
   code?: string;
   data?: T;
+  // Kunci tingkat atas yang dikirim backend di luar `data`. Worker meneruskan
+  // seluruh payload apa adanya, jadi kunci ini benar-benar sampai ke browser.
+  // `dokumen` milik `terbitkanDokumen`: nomor surat jalan + faktur yang baru
+  // terbit, dan nomor itu TIDAK ADA di `data` karena `data` adalah baris tabel
+  // `orders`. `qr` milik `berangkat`: token penerimaan yang harus tercetak.
+  dokumen?: unknown;
+  qr?: unknown;
+  gembokDilewati?: unknown;
   [key: string]: unknown;
 }
 

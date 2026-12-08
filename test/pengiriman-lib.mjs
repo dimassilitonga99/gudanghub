@@ -298,6 +298,49 @@ tes('tambalDokumen aman untuk elemen null', () => {
   assert.equal(h[0], null);
   assert.equal(h[1].nomorSj, 'SJ-1');
 });
+tes('nomor dokumen dipangkas spasi di ujungnya', () => {
+  // Nomor ini dicetak di surat jalan dan dicocokkan checker dengan kertas di
+  // tangannya. Satu spasi tak terlihat membuat nomor yang sama terlihat beda,
+  // dan checker menolak dokumen yang sebenarnya cocok.
+  const d = [{ id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }];
+  const h = p.tambalDokumen(d, 'a', { nomorSj: '  SJ-1 \n', nomorFaktur: ' INV-1 ', revisiKe: 1 });
+  assert.equal(h[0].nomorSj, 'SJ-1');
+  assert.equal(h[0].nomorFaktur, 'INV-1');
+});
+tes('revisiKe tidak terbaca disimpan null, bukan 0', () => {
+  // "Revisi 0" tidak pernah ada. Angka palsu di layar lebih menyesatkan
+  // daripada tanda "-" yang jujur.
+  const d = [{ id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }];
+  for (const buruk of [undefined, null, '3', NaN, Infinity]) {
+    const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: buruk });
+    assert.equal(h[0].revisiKe, null, 'revisiKe=' + String(buruk) + ' harus jadi null');
+  }
+  const h2 = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 2 });
+  assert.equal(h2[0].revisiKe, 2);
+});
+tes('nomor kosong tidak membatalkan tambalan baris', () => {
+  // Respons cacat bentuk tidak boleh membuat status order tetap tampil lama:
+  // statusnya tetap ditambal terpisah oleh pemanggil. Yang penting fungsi ini
+  // tetap mengembalikan larik baru dengan baris yang cocok.
+  const d = [{ id: 'a', nomorSj: 'LAMA', nomorFaktur: 'LAMA', revisiKe: 3 }];
+  const h = p.tambalDokumen(d, 'a', { nomorSj: '', nomorFaktur: '', revisiKe: null });
+  assert.notEqual(h, d);
+  assert.equal(h[0].nomorSj, '');
+  assert.equal(h[0].revisiKe, null);
+  assert.equal(d[0].nomorSj, 'LAMA');
+});
+tes('id dicocokkan ketat, bukan lewat konversi teks', () => {
+  // Dua order berbeda yang kebetulan bernilai sama setelah diubah ke teks akan
+  // tertukar nomor dokumennya kalau pencocokan dilonggarkan - dan surat jalan
+  // tercetak dengan nomor milik order lain.
+  const d = [
+    { id: '1', nomorSj: '', nomorFaktur: '', revisiKe: null },
+    { id: '01', nomorSj: '', nomorFaktur: '', revisiKe: null },
+  ];
+  const h = p.tambalDokumen(d, '1', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 1 });
+  assert.equal(h[0].nomorSj, 'SJ-1');
+  assert.equal(h[1].nomorSj, '');
+});
 
 console.log('');
 if (process.exitCode) console.error('ADA TES GAGAL');
