@@ -161,6 +161,62 @@ tes('baris tanpa pemeriksaan memakai bawaan SESUAI', () => {
   assert.equal(h[22].catatan, '');
   assert.equal(h[22].fotoKey, '');
 });
+tes('pemeriksaan dicocokkan lewat orderItemId, bukan urutan baris', () => {
+  // Kalau pencocokan memakai indeks item, checker melihat TEMUAN MILIK BARANG
+  // LAIN: barang yang sebenarnya sesuai tampil sebagai salah barang beserta foto
+  // dan catatan barang sebelahnya. Kesalahan ini tidak menimbulkan error apa pun,
+  // dan yang tercetak di dokumen adalah temuan yang tidak pernah terjadi.
+  const h = p.isiCekBaris(
+    sumber({
+      item: [{ id: 11 }, { id: 22 }],
+      revisi: [
+        {
+          id: 5,
+          status: 'AKTIF',
+          pemeriksaan: [
+            {
+              orderItemId: 22,
+              hasil: 'SALAH_BARANG',
+              qtyNyata: 9,
+              catatan: 'milik dua puluh dua',
+              fotoKey: 'k/22.jpg',
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.equal(h[11].hasil, p.HASIL_BAWAAN, 'item 11 tidak boleh mewarisi temuan item 22');
+  assert.equal(h[11].catatan, '');
+  assert.equal(h[11].fotoKey, '');
+  assert.equal(h[22].hasil, 'SALAH_BARANG');
+  assert.equal(h[22].catatan, 'milik dua puluh dua');
+});
+tes('memilih baris pemeriksaan yang benar di antara beberapa baris', () => {
+  // Satu revisi bisa memuat pemeriksaan untuk banyak barang. Mengambil baris
+  // pertama saja akan memberi semua barang temuan milik barang pertama.
+  const h = p.isiCekBaris(
+    sumber({
+      item: [{ id: 11 }, { id: 22 }, { id: 33 }],
+      revisi: [
+        {
+          id: 5,
+          status: 'AKTIF',
+          pemeriksaan: [
+            { orderItemId: 11, hasil: 'SESUAI', qtyNyata: null, catatan: '', fotoKey: '' },
+            { orderItemId: 22, hasil: 'KURANG_LEBIH', qtyNyata: 4, catatan: 'kurang', fotoKey: 'a' },
+            { orderItemId: 33, hasil: 'SALAH_BARANG', qtyNyata: null, catatan: 'salah', fotoKey: 'b' },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.equal(h[11].hasil, 'SESUAI');
+  assert.equal(h[22].hasil, 'KURANG_LEBIH');
+  assert.equal(h[22].qtyNyata, '4');
+  assert.equal(h[33].hasil, 'SALAH_BARANG');
+  assert.equal(h[33].fotoKey, 'b');
+});
 tes('qtyNyata nol menjadi "0", bukan string kosong', () => {
   // Nol adalah hasil hitung yang sah dan berbeda artinya dari "belum diisi".
   // Menyamakan keduanya membuat checker yang menghitung nol barang tampak belum

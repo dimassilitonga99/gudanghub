@@ -10,7 +10,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { pengiriman as apiPengiriman } from '@/lib/api';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
-import { KUNCI } from '@/lib/data-cache';
+import { KUNCI, baca } from '@/lib/data-cache';
 import { useResource } from '@/lib/use-resource';
 import { jalankanAksi, type EfekAksi } from '@/lib/aksi';
 import {
@@ -397,9 +397,22 @@ export default function PengirimanDetail() {
       icon: 'refresh',
     });
     if (!ya) return;
+    // Penanda dikosongkan lebih dulu supaya efek pengisian mau berjalan, tetapi
+    // NILAI LAMANYA diingat. Kalau penyegaran gagal, data tidak berubah sehingga
+    // efek pengisian tidak pernah berjalan - penanda yang tertinggal kosong akan
+    // membuat penyegaran berikutnya yang berhasil (mis. saat tab kembali
+    // terlihat) mengisi ulang isian TANPA konfirmasi dan menghapus ketikan
+    // pengguna. Itu persis cacat yang halaman ini perbaiki, hanya berpindah
+    // pemicu.
+    const kunciLama = kunciTerisiRef.current;
+    const trukLama = formTrukDisentuhRef.current;
     kunciTerisiRef.current = '';
     formTrukDisentuhRef.current = '';
     await segarkan(true);
+    if (baca(KUNCI.pengirimanDetail(orderId)).galat) {
+      kunciTerisiRef.current = kunciLama;
+      formTrukDisentuhRef.current = trukLama;
+    }
   };
 
   // Tombol "Terbitkan Dokumen" dirender pada DUA status: PREPARED dan
@@ -1190,6 +1203,21 @@ export default function PengirimanDetail() {
           Muat ulang
         </Button>
       </div>
+
+      {galat && (
+        // Galat saat data SUDAH tampil. Tanpa ini, penyegaran yang gagal hanya
+        // mematikan putaran ikon tanpa penjelasan, dan pengguna mengira datanya
+        // mutakhir padahal tidak. Data lama sengaja tetap ditampilkan: isian dan
+        // posisi gulir tidak boleh hilang hanya karena satu permintaan gagal.
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-danger/40 bg-danger/5 px-3 py-2 text-sm text-danger">
+          <Icon name="triangle-warning" size={16} className="shrink-0" />
+          <span className="min-w-0 flex-1">{galat}</span>
+          <Button variant="outline" size="sm" onClick={() => void segarkan(true)}>
+            <Icon name="refresh" size={14} className="mr-1.5" />
+            Coba lagi
+          </Button>
+        </div>
+      )}
 
       {totalTemuan > 0 && (
         <Card className="border-danger/40 bg-danger/5">
