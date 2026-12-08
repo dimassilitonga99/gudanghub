@@ -1,15 +1,18 @@
-﻿// Detail satu pengiriman: seluruh bukti rantai dalam satu layar.
+// Detail satu pengiriman: seluruh bukti rantai dalam satu layar.
 //
 // Inti halaman ini adalah TRANSPARANSI. Setiap revisi dokumen ditampilkan
 // lengkap dengan nomornya, alasannya dibatalkan, dan temuan pada revisi itu,
 // sehingga "dokumen awal vs dokumen sebelumnya vs temuan lapangan" bisa dibaca
 // berdampingan tanpa membuka layar lain. Dokumen yang sudah batal TIDAK
 // disembunyikan - justru dialah yang menjelaskan mengapa revisi berikutnya ada.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import { pengiriman as apiPengiriman } from '@/lib/api';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
+import { KUNCI } from '@/lib/data-cache';
+import { useResource } from '@/lib/use-resource';
+import { jalankanAksi, type EfekAksi } from '@/lib/aksi';
 import {
   LABEL_STATUS,
   WARNA_STATUS,
@@ -17,6 +20,16 @@ import {
   formatSelisih,
   type StatusPengiriman,
 } from '@/lib/pengiriman';
+import {
+  bolehIsiFormTruk,
+  FORM_TRUK_KOSONG,
+  isiCekBaris,
+  isiFormTruk,
+  isiLaporanBaris,
+  isiReviewBaris,
+  kunciRevisi,
+  perluIsiUlang,
+} from '@/lib/pengiriman-detail';
 import { cn, formatWita, formatRupiah } from '@/lib/utils';
 import { toastError, toastSuccess } from '@/lib/toast';
 import { useDialog } from '@/lib/dialog';
@@ -222,10 +235,29 @@ export default function PengirimanDetail() {
   const cabangMap = useCabangMap();
   const navigate = useNavigate();
 
-  const [data, setData] = useState<DetailPengiriman | null>(null);
-  const [memuat, setMemuat] = useState(true);
-  const [galat, setGalat] = useState('');
-  const [sedangProses, setSedangProses] = useState('');
+  // Seluruh data halaman dibaca lewat cache bersama. `segarkan()` TIDAK PERNAH
+  // mengosongkan `data`, jadi penyegaran berjalan di latar dan isian pengguna
+  // tetap di tempatnya. `awal` sengaja tidak diberikan: halaman detail tidak
+  // punya bentuk kosong yang bermakna, skeleton sampai data pertama tiba memang
+  // benar.
+  //
+  // `memuat` sengaja TIDAK diambil dari hook: nilainya persis `!data && !galat`,
+  // dan kedua cabang itu sudah ditangani langsung di JSX (`if (!data)` lalu
+  // `if (galat)`). Mengambilnya tanpa memakainya akan melanggar
+  // `noUnusedLocals`, dan memakainya sebagai syarat render akan mengembalikan
+  // pola "matikan layar saat memuat" yang justru dihapus task ini.
+  const { data, menyegarkan, galat, segarkan, ubah } = useResource<DetailPengiriman>(
+    KUNCI.pengirimanDetail(orderId),
+    () => apiPengiriman.detail(orderId),
+  );
+
+  // Kunci aksi yang sedang berjalan, sebagai HIMPUNAN bukan satu nilai.
+  //
+  // Dengan satu slot, aksi pertama yang selesai akan mengosongkan slot dan
+  // menyalakan kembali tombol aksi kedua yang permintaannya MASIH berjalan.
+  // Himpunan membuat setiap aksi menutup penandanya sendiri tanpa menyentuh
+  // penanda aksi lain.
+  const [sedangProses, setSedangProses] = useState<ReadonlySet<string>>(() => new Set());
   const [formTruk, setFormTruk] = useState({ truk: '', plat: '', supir: '', jumlahKoli: '' });
   const [bukaTerbit, setBukaTerbit] = useState(false);
 
@@ -278,111 +310,136 @@ export default function PengirimanDetail() {
   // Keberangkatan HANYA admin: dialah yang menanggung barang keluar gudang.
   const bolehBerangkat = peran === 'admin';
 
-  const muat = useCallback(async () => {
-    setMemuat(true);
-    setGalat('');
-    const r = await apiPengiriman.detail(orderId);
-    if (r.status !== 'ok') {
-      setGalat(String(r.message || 'Detail pengiriman gagal dimuat.'));
-      setData(null);
-    } else {
-      const d = r.data as DetailPengiriman;
-      setData(d);
-      if (d?.pengiriman) {
-        setFormTruk({
-          truk: d.pengiriman.truk || '',
-          plat: d.pengiriman.plat || '',
-          supir: d.pengiriman.supir || '',
-          jumlahKoli: d.pengiriman.jumlahKoli === null ? '' : String(d.pengiriman.jumlahKoli),
-        });
-      }
-      // Isi awal form cek dari hasil pemeriksaan terakhir atas revisi AKTIF,
-      // supaya checker yang memperbaiki satu baris tidak perlu mengisi ulang
-      // semua baris dari nol.
-      const aktif = (d.revisi || []).find((x) => x.status === 'AKTIF');
-      const awal: Record<number, { hasil: string; qtyNyata: string; catatan: string; fotoKey: string }> = {};
-      for (const it of d.item || []) {
-        const lama = aktif?.pemeriksaan?.find((c) => c.orderItemId === it.id);
-        awal[it.id] = {
-          hasil: lama?.hasil || 'SESUAI',
-          qtyNyata: lama?.qtyNyata === null || lama?.qtyNyata === undefined ? '' : String(lama.qtyNyata),
-          catatan: lama?.catatan || '',
-          fotoKey: lama?.fotoKey || '',
-        };
-      }
-      setCekBaris(awal);
+  // Kunci revisi: satu-satunya keadaan yang BOLEH mengisi ulang isian pengguna.
+  //
+  // Yang menentukan kunci ini adalah revisi dokumen yang sedang AKTIF, bukan
+  // isi data secara umum: dokumen baru berarti checker memeriksa terhadap
+  // kertas yang berbeda, jadi isian lama memang tidak berlaku lagi. Penyegaran
+  // biasa (aksi lain, tab kembali terlihat, unggahan foto) tidak mengubah kunci
+  // ini, sehingga ketikan yang belum disimpan tidak pernah tertimpa.
+  //
+  // `kunciRevisi` memakai `id` baris `pengiriman_revisi` (dikirim server sebagai
+  // `revisi[].id`, lihat `C:\Users\kassa\Documents\gudanghub-api\src\routes\pengiriman.js`
+  // baris 3594), BUKAN `revisiKe` yang hanya urutan tampilan.
+  const kunciRevisiSekarang = useMemo(
+    () => kunciRevisi(orderId, data?.revisi || []),
+    [orderId, data],
+  );
+  const kunciTerisiRef = useRef<string>('');
+  // Admin bisa sedang mengetik nama supir ketika penyegaran latar datang.
+  // `formTruk` karena itu HANYA diisi bila pengguna belum menyentuhnya PADA
+  // DOKUMEN YANG SEDANG TAMPIL. Penandanya menyimpan kunci revisi, bukan boolean:
+  // komponen ini dipakai ulang saat pengguna berpindah order pada rute yang sama,
+  // dan boolean akan membuat form truk order baru tidak pernah terisi.
+  const formTrukDisentuhRef = useRef<string>('');
 
-      // Laporan picker: isi awal dari laporan yang sudah ada, supaya picker yang
-      // memperbaiki satu baris tidak mengisi ulang semuanya.
-      const awalLapor: Record<number, { stokTersedia: string; bisaDisiapkan: string; catatan: string }> = {};
-      for (const it of d.item || []) {
-        const lama = (d.laporan || []).find((l) => l.orderItemId === it.id);
-        awalLapor[it.id] = {
-          stokTersedia:
-            lama?.stokTersedia === null || lama?.stokTersedia === undefined
-              ? ''
-              : String(lama.stokTersedia),
-          bisaDisiapkan:
-            lama?.bisaDisiapkan === null || lama?.bisaDisiapkan === undefined
-              ? ''
-              : String(lama.bisaDisiapkan),
-          catatan: lama?.catatan || '',
-        };
-      }
-      setLaporanBaris(awalLapor);
-
-      // Keputusan admin: bawaan SETUJUI_QTY, karena itulah keputusan paling
-      // umum dan admin hanya perlu mengubah baris yang memang bermasalah.
-      const awalReview: Record<number, { aksi: string; qtyBaru: string; alasan: string }> = {};
-      for (const it of d.item || []) {
-        const lama = (d.laporan || []).find((l) => l.orderItemId === it.id);
-        awalReview[it.id] = {
-          aksi: lama?.keputusan || 'SETUJUI_QTY',
-          qtyBaru:
-            lama?.qtyBaru === null || lama?.qtyBaru === undefined ? '' : String(lama.qtyBaru),
-          alasan: lama?.alasanKeputusan || '',
-        };
-      }
-      setReviewBaris(awalReview);
-    }
-    setMemuat(false);
-  }, [orderId]);
-
+  // Isi keempat isian SEKALI per kunci revisi. Aturan bawaan tiap isian tinggal
+  // di `lib/pengiriman-detail.ts` supaya bisa diuji tanpa peramban; efek ini
+  // hanya memutuskan KAPAN aturan itu dijalankan.
   useEffect(() => {
-    void muat();
-  }, [muat]);
+    if (!data) return;
+    if (!perluIsiUlang(kunciTerisiRef.current, kunciRevisiSekarang)) return;
 
-  const jalankan = async (kunci: string, fn: () => Promise<{ status: string; message?: string }>) => {
-    setSedangProses(kunci);
-    const r = await fn();
-    setSedangProses('');
-    if (r.status !== 'ok') {
-      toastError(String(r.message || 'Tindakan gagal.'));
-      return false;
+    const truk = isiFormTruk(data);
+    // `null` berarti order/dokumen ini belum punya baris pengiriman. Form tetap
+    // dikosongkan - kalau dibiarkan, data truk order sebelumnya tertinggal dan
+    // admin bisa menerbitkan dokumen dengan plat serta supir yang salah.
+    if (bolehIsiFormTruk(formTrukDisentuhRef.current, kunciRevisiSekarang)) {
+      setFormTruk(truk || FORM_TRUK_KOSONG);
     }
-    await muat();
-    return true;
+    setCekBaris(isiCekBaris(data));
+    setLaporanBaris(isiLaporanBaris(data));
+    setReviewBaris(isiReviewBaris(data));
+
+    kunciTerisiRef.current = kunciRevisiSekarang;
+  }, [data, kunciRevisiSekarang]);
+
+  // `efek` disimpan di `useMemo` dengan dependensi kosong supaya identitasnya
+  // stabil. `jalankanAksi` tidak memakainya sebagai dependensi, tetapi objek
+  // baru setiap render membuat pembacaan kode berikutnya membingungkan.
+  const efek = useMemo<EfekAksi>(
+    () => ({
+      proses: (kunci, aktif) =>
+        setSedangProses((lama) => {
+          const baru = new Set(lama);
+          if (aktif) baru.add(kunci);
+          else baru.delete(kunci);
+          return baru;
+        }),
+      galat: (pesan) => toastError(pesan),
+      sukses: (pesan) => toastSuccess(pesan),
+    }),
+    [],
+  );
+
+  // Menambal status order di dalam data detail. Dibuat lokal karena bentuknya
+  // bersarang (`data.order.status`), berbeda dari daftar datar yang dilayani
+  // `tambalStatus`.
+  //
+  // `lama` yang kosong mengembalikan `undefined` supaya `tambal` tidak menulis
+  // apa pun: menambal di atas data yang belum pernah ada akan membuat halaman
+  // menampilkan kerangka palsu tanpa item, laporan, atau garis waktu.
+  const tambalStatusOrder = useCallback(
+    (status: string) =>
+      ubah((lama) => (lama ? { ...lama, order: { ...lama.order, status } } : undefined)),
+    [ubah],
+  );
+
+  // Tombol "Muat ulang isian": satu-satunya jalan sah membuang isian yang belum
+  // disimpan, dan hanya lewat persetujuan eksplisit pengguna. Penyegaran biasa
+  // di kepala halaman TIDAK menyentuh isian.
+  const muatUlangIsian = async () => {
+    const ya = await confirm({
+      title: 'Muat ulang isian',
+      message:
+        'Isian yang belum disimpan akan diganti dengan data terakhir dari server. Lanjutkan?',
+      okText: 'Muat ulang isian',
+      icon: 'refresh',
+    });
+    if (!ya) return;
+    kunciTerisiRef.current = '';
+    formTrukDisentuhRef.current = '';
+    await segarkan(true);
   };
 
+  // Tombol "Terbitkan Dokumen" dirender pada DUA status: PREPARED dan
+  // REVISI_DOKUMEN (lihat JSX: `(status === 'PREPARED' || status ===
+  // 'REVISI_DOKUMEN') && bolehTerbitkan`). Status "sebelum" karena itu tidak
+  // tunggal, sehingga status TIDAK ditambal: gulung balik yang salah akan
+  // mengembalikan order ke tahap yang tidak pernah ia tinggali. Selain itu
+  // nomor surat jalan dan QR hanya diketahui server, jadi tambalan optimistis
+  // tetap tidak lengkap. Penyegaran paksa sesudah sukses mengisi keduanya
+  // sekaligus tanpa mengosongkan layar.
   const aksiTerbitkan = async () => {
     const koli = Number(formTruk.jumlahKoli);
     if (!formTruk.truk.trim() || !formTruk.plat.trim() || !formTruk.supir.trim() || !(koli >= 1)) {
       toastError('Lengkapi nama truk, plat, supir, dan jumlah koli sebelum menerbitkan.');
       return;
     }
-    const ok = await jalankan('terbit', () =>
-      apiPengiriman.terbitkan(orderId, {
-        truk: formTruk.truk.trim(),
-        plat: formTruk.plat.trim(),
-        supir: formTruk.supir.trim(),
-        jumlahKoli: koli,
-      }),
+    const r = await jalankanAksi(
+      'terbit',
+      () =>
+        apiPengiriman.terbitkan(orderId, {
+          truk: formTruk.truk.trim(),
+          plat: formTruk.plat.trim(),
+          supir: formTruk.supir.trim(),
+          jumlahKoli: koli,
+        }),
+      { sukses: 'Dokumen terbit. Cetak lalu periksa fisik barang terhadap kertas itu.' },
+      efek,
     );
-    if (ok) {
-      setBukaTerbit(false);
-      toastSuccess('Dokumen terbit. Cetak lalu periksa fisik barang terhadap kertas itu.');
-    }
+    if (!r) return;
+    // Bentuk respons: `C:\Users\kassa\Documents\gudanghub-api\src\routes\pengiriman.js`
+    // baris 1754 `c.json({ data: hasil.data, dokumen: hasil.dataSesudah || null })`.
+    // `dokumen` berisi nomorSj/nomorFaktur/revisiKe/qr (baris 1723-1749), dan
+    // Worker meneruskan seluruh payload. Nomor itu TIDAK ADA di `data` karena
+    // `data` adalah baris tabel `orders`. Halaman ini menampilkan nomor lewat
+    // `data.revisi` dan QR lewat `data.qr`, jadi keduanya baru terisi oleh
+    // penyegaran - bukan ditebak dari respons.
+    await segarkan(true);
+    setBukaTerbit(false);
   };
+
   const aksiBatalDokumen = async () => {
     const teks = await prompt({
       title: 'Batalkan dokumen',
@@ -401,13 +458,38 @@ export default function PengirimanDetail() {
       toastError('Alasan pembatalan minimal 10 karakter.');
       return;
     }
-    const ok = await jalankan('batal', () => apiPengiriman.batalDokumen(orderId, isi));
-    if (ok) toastSuccess('Dokumen dibatalkan.');
+    const ok = await jalankanAksi(
+      'batal',
+      () => apiPengiriman.batalDokumen(orderId, isi),
+      {
+        // Tombol "Batalkan Dokumen" hanya dirender saat ISSUED (JSX:
+        // `data.order.status === 'ISSUED' && bolehTerbitkan`). Rantai status di
+        // server juga hanya mengizinkan ISSUED -> PREPARED untuk pembatalan
+        // (`status.js` baris 74), jadi ISSUED satu-satunya status "sebelum".
+        tambal: () => tambalStatusOrder('PREPARED'),
+        gulungBalik: () => tambalStatusOrder('ISSUED'),
+        sukses: 'Dokumen dibatalkan.',
+      },
+      efek,
+    );
+    if (!ok) return;
+    // Revisi AKTIF ditandai BATAL di server, sehingga nomor surat jalan yang
+    // tampil di "Riwayat Dokumen" harus ikut berubah. Respons rute ini hanya
+    // `{ data: hasil.data }` (baris order, tanpa nomor - lihat pengiriman.js
+    // baris 1822-1823), jadi klien tidak punya cara lain mengetahuinya.
+    // `qr` juga ikut mati: server memakai token yang sama untuk revisi baru,
+    // dan `data.qr` hanya diperbarui oleh penyegaran.
+    await segarkan(true);
   };
 
   // Unggah foto bukti untuk SATU baris pemeriksaan. Berkas dikecilkan dulu di
   // perangkat: foto kamera ponsel 3-5 MB, sedangkan Worker menolak di atas
   // 400 KB. Tanpa kompresi, unggahan selalu gagal dan pesannya membingungkan.
+  //
+  // Rute ini SENGAJA tidak menulis ke database: yang mencatat foto adalah
+  // `cekChecker` saat hasilnya disimpan (pengiriman.js baris 1987-1988). Karena
+  // itu tidak ada yang perlu ditambal ke cache - `fotoKey` disimpan di isian
+  // `cekBaris`, yang memang tempatnya.
   const unggahFotoBaris = async (orderItemId: number, berkas: File) => {
     try {
       const mentah = await bacaSebagaiDataUrl(berkas);
@@ -440,6 +522,12 @@ export default function PengirimanDetail() {
   // Unggah satu foto bukti truk. `jenis` harus salah satu JENIS_FOTO yang
   // diakui server; mengunggah ulang jenis yang sama MENGGANTI foto lama,
   // karena gembok SHIPPED menghitung jenis unik.
+  //
+  // Penyegaran di latar, bukan `muat()`: mengosongkan layar akan menghapus
+  // isian pemeriksaan yang sedang diketik hanya karena satu foto selesai naik.
+  // Respons server hanya `{ data: { jenis, r2Key } }` (pengiriman.js baris
+  // 1904/1913) tanpa `id` baris `pengiriman_foto`, jadi tidak ada bentuk yang
+  // bisa ditambal tanpa menebak id - cukup `segarkan()`.
   const unggahFotoTruk = async (jenis: string, berkas: File) => {
     try {
       const mentah = await bacaSebagaiDataUrl(berkas);
@@ -450,7 +538,7 @@ export default function PengirimanDetail() {
         return;
       }
       toastSuccess('Foto ' + jenis + ' tersimpan.');
-      void muat();
+      await segarkan(true);
     } catch (e) {
       toastError(String(e instanceof Error ? e.message : e));
     }
@@ -466,15 +554,34 @@ export default function PengirimanDetail() {
       toastError('Jumlah koli harus bilangan bulat minimal 1.');
       return;
     }
-    const ok = await jalankan('berangkat', () =>
-      apiPengiriman.berangkat(orderId, {
-        truk: formTruk.truk.trim(),
-        plat: formTruk.plat.trim(),
-        supir: formTruk.supir.trim(),
-        jumlahKoli: koli,
-      }),
+    // Status TIDAK ditambal, meskipun hasilnya tunggal (SHIPPED).
+    //
+    // Tombol "Catat Keberangkatan" hidup di dalam satu blok yang dirender untuk
+    // EMPAT status: PREPARED, ISSUED, REVISI_DOKUMEN, dan CHECKED (lihat JSX
+    // `(status === 'PREPARED' || status === 'ISSUED' || status ===
+    // 'REVISI_DOKUMEN' || status === 'CHECKED')`). Dari keempatnya hanya CHECKED
+    // yang boleh ke SHIPPED (`status.js` baris 76), jadi gulung balik ke CHECKED
+    // akan mengembalikan order yang tadinya PREPARED ke tahap yang tidak pernah
+    // ia tinggali - dan admin melihat barang "sudah diperiksa" padahal belum.
+    // Penyegaran di latar mengisi status sebenarnya tanpa mengosongkan layar.
+    const r = await jalankanAksi(
+      'berangkat',
+      () =>
+        apiPengiriman.berangkat(orderId, {
+          truk: formTruk.truk.trim(),
+          plat: formTruk.plat.trim(),
+          supir: formTruk.supir.trim(),
+          jumlahKoli: koli,
+        }),
+      { sukses: 'Truk dicatat berangkat. Barang sedang di jalan.' },
+      efek,
     );
-    if (ok) toastSuccess('Truk dicatat berangkat. Barang sedang di jalan.');
+    if (!r) return;
+    // Respons berangkat membawa `qr` tingkat atas (pengiriman.js baris 2063)
+    // dan `berangkatAt` baru ditulis di server. Halaman mencetak QR dari
+    // `data.qr` dan menampilkan data truk dari `data.pengiriman`, jadi ambil
+    // ulang diam-diam - tidak ada yang perlu ditebak.
+    await segarkan(true);
   };
 
   const aksiCek = async () => {
@@ -504,35 +611,65 @@ export default function PengirimanDetail() {
       }
     }
 
-    const ok = await jalankan('cek', () => apiPengiriman.cekChecker(orderId, baris));
-    if (ok) {
-      const adaTemuan = baris.some((b) => b.hasil !== 'SESUAI');
-      toastSuccess(
-        adaTemuan
-          ? 'Temuan tercatat. Admin akan menerbitkan revisi dokumen sebelum barang berangkat.'
-          : 'Semua baris sesuai. Barang boleh berangkat.',
-      );
-    }
+    // Status TIDAK ditambal. Tujuannya ditentukan server dari temuan:
+    // semua SESUAI -> CHECKED, ada temuan -> REVISI_DOKUMEN
+    // (`status.js` baris 69-74, rute cek-checker pengiriman.js baris 1443).
+    // Menebak `CHECKED` berarti menampilkan "lolos" padahal ada temuan, dan
+    // barang bisa berangkat dengan dokumen yang salah. Pesan suksesnya juga
+    // bergantung pada temuan, jadi tidak lewat `opsi.sukses`.
+    const r = await jalankanAksi('cek', () => apiPengiriman.cekChecker(orderId, baris), {}, efek);
+    if (!r) return;
+    await segarkan(true);
+    const adaTemuan = baris.some((b) => b.hasil !== 'SESUAI');
+    toastSuccess(
+      adaTemuan
+        ? 'Temuan tercatat. Admin akan menerbitkan revisi dokumen sebelum barang berangkat.'
+        : 'Semua baris sesuai. Barang boleh berangkat.',
+    );
   };
 
   const aksiSiapkan = async () => {
-    const ok = await jalankan('siapkan', () => apiPengiriman.siapkan(orderId));
-    if (ok) toastSuccess('Barang ditandai siap di gudang.');
+    const ok = await jalankanAksi(
+      'siapkan',
+      () => apiPengiriman.siapkan(orderId),
+      {
+        // Tombol "Tandai Barang Siap" hanya dirender saat APPROVED (JSX:
+        // `data.order.status === 'APPROVED' && (peran === 'picker' ||
+        // bolehTerbitkan)`), dan `status.js` baris 67 hanya mengizinkan
+        // APPROVED -> PREPARED.
+        tambal: () => tambalStatusOrder('PREPARED'),
+        gulungBalik: () => tambalStatusOrder('APPROVED'),
+        sukses: 'Barang ditandai siap di gudang.',
+      },
+      efek,
+    );
+    // `data.gembok` dan `data.timeline` dihitung server dari status. Tambalan di
+    // atas hanya memperbarui `order.status`, jadi tanpa penyegaran panel "buka
+    // gembok" masih menampilkan syarat status lama - dan admin bisa membuka
+    // gembok berdasarkan syarat yang sudah tidak berlaku.
+    if (ok) await segarkan(true);
   };
 
   // Memulihkan QR untuk order yang sudah berjalan. Dipakai ketika kertas surat
   // jalan hilang atau QR-nya kedaluwarsa (72 jam): tanpa ini cabang tidak punya
   // apa pun untuk dipindai dan order menggantung di SHIPPED.
   const aksiPulihkanQr = async () => {
-    setSedangProses('pulihkan-qr');
-    const r = await apiPengiriman.pulihkanQr(orderId);
-    setSedangProses('');
-    if (r.status !== 'ok') {
-      toastError(String(r.message || 'QR gagal dipulihkan.'));
-      return;
-    }
+    // Status TIDAK ditambal: rute ini memang tidak mengubah status order
+    // (pengiriman.js baris 2080-2082), dan tombolnya muncul di tiga status
+    // sekaligus (ISSUED, CHECKED, SHIPPED).
+    const r = await jalankanAksi(
+      'pulihkan-qr',
+      () => apiPengiriman.pulihkanQr(orderId),
+      {},
+      efek,
+    );
+    if (!r) return;
+    // Token QR hidup dibaca halaman dari `data.qr`, dan itu hanya diperbarui
+    // oleh penyegaran. Respons rute ini berisi token tetapi bentuknya
+    // `data: { token, expiresAt, cabangTujuan, baru, nomorSj }`
+    // (pengiriman.js baris 2153-2163) - bukan `data.qr`.
+    await segarkan(true);
     const d = (r.data || {}) as { baru?: boolean };
-    await muat();
     toastSuccess(
       d.baru
         ? 'QR penerimaan diterbitkan ulang. Cetak ulang surat jalan sebelum truk tiba.'
@@ -541,8 +678,22 @@ export default function PengirimanDetail() {
   };
 
   const aksiMulaiStok = async () => {
-    const ok = await jalankan('mulai-stok', () => apiPengiriman.mulaiStok(orderId));
-    if (ok) toastSuccess('Pemeriksaan stok dimulai. Isi laporan tiap baris.');
+    const ok = await jalankanAksi(
+      'mulai-stok',
+      () => apiPengiriman.mulaiStok(orderId),
+      {
+        // Tombol "Mulai Periksa Stok" hanya dirender saat PENDING (JSX:
+        // `data.order.status === 'PENDING' && bolehLapor`), dan `status.js`
+        // baris 63 hanya mengizinkan PENDING -> STOCK_CHECK.
+        tambal: () => tambalStatusOrder('STOCK_CHECK'),
+        gulungBalik: () => tambalStatusOrder('PENDING'),
+        sukses: 'Pemeriksaan stok dimulai. Isi laporan tiap baris.',
+      },
+      efek,
+    );
+    // `gembok.syaratKurang`, `gembok.berikutnya`, dan `timeline` dihitung
+    // server untuk status baru; tambalan hanya memperbarui `order.status`.
+    if (ok) await segarkan(true);
   };
 
   // Buka gembok DARURAT. Ini hanya melewati syarat gembok, BUKAN urutan rantai:
@@ -560,14 +711,23 @@ export default function PengirimanDetail() {
       toastError('Alasan buka gembok minimal 20 karakter - jelaskan mengapa syarat dilewati.');
       return;
     }
-    const ok = await jalankan('buka-gembok', () =>
-      apiPengiriman.bukaGembok(orderId, ke, formGembok.alasan.trim()),
+    // Status TIDAK ditambal: tujuan gembok dipilih admin dan bisa berupa status
+    // apa pun yang sah dari status sekarang (`data.gembok.berikutnya`), jadi
+    // tidak ada satu status hasil yang bisa ditebak.
+    const ok = await jalankanAksi(
+      'buka-gembok',
+      () => apiPengiriman.bukaGembok(orderId, ke, formGembok.alasan.trim()),
+      {},
+      efek,
     );
-    if (ok) {
-      setBukaGembok(false);
-      setFormGembok({ ke: '', alasan: '' });
-      toastSuccess('Gembok dibuka. Alasannya tercatat permanen di garis waktu.');
-    }
+    if (!ok) return;
+    setBukaGembok(false);
+    setFormGembok({ ke: '', alasan: '' });
+    toastSuccess('Gembok dibuka. Alasannya tercatat permanen di garis waktu.');
+    // `gembok.syaratKurang` dan `gembok.berikutnya` dihitung server untuk
+    // status yang BARU. Tanpa penyegaran, panel masih menampilkan syarat status
+    // lama dan admin mengira gembok masih tertutup.
+    await segarkan(true);
   };
 
   const aksiSimpanLaporan = async () => {
@@ -596,8 +756,17 @@ export default function PengirimanDetail() {
       }
     }
 
-    const ok = await jalankan('lapor', () => apiPengiriman.simpanLaporan(orderId, baris));
-    if (ok) toastSuccess('Laporan stok tersimpan. Admin akan meninjau.');
+    // Status TIDAK ditambal: rute laporan-picker menulis laporan tanpa
+    // mengubah status order (pengiriman.js baris 1229-1258, hanya
+    // `simpanLaporanPicker`). Yang berubah adalah `data.laporan`, dan bentuk
+    // turunannya (`kurang`) dihitung server.
+    const ok = await jalankanAksi(
+      'lapor',
+      () => apiPengiriman.simpanLaporan(orderId, baris),
+      { sukses: 'Laporan stok tersimpan. Admin akan meninjau.' },
+      efek,
+    );
+    if (ok) await segarkan(true);
   };
 
   const aksiReview = async () => {
@@ -624,22 +793,50 @@ export default function PengirimanDetail() {
       }
     }
 
-    const ok = await jalankan('review', () => apiPengiriman.review(orderId, keputusan));
-    if (ok) toastSuccess('Keputusan tersimpan. Order menunggu persetujuan cabang.');
+    const ok = await jalankanAksi(
+      'review',
+      () => apiPengiriman.review(orderId, keputusan),
+      {
+        // Tombol "Simpan Keputusan" hanya dirender saat STOCK_CHECK (JSX:
+        // `data.order.status === 'STOCK_CHECK' && bolehReview`), dan `status.js`
+        // baris 65 hanya mengizinkan STOCK_CHECK -> REVIEW.
+        tambal: () => tambalStatusOrder('REVIEW'),
+        gulungBalik: () => tambalStatusOrder('STOCK_CHECK'),
+        sukses: 'Keputusan tersimpan. Order menunggu persetujuan cabang.',
+      },
+      efek,
+    );
+    // Keputusan mengubah qty order, menghapus baris, dan menulis laporan.
+    // Hanya server yang tahu bentuk akhirnya, jadi isi cache diambil ulang.
+    if (ok) await segarkan(true);
   };
 
   const aksiSetujui = async () => {
-    const ok = await jalankan('setujui', () => apiPengiriman.setujuiRevisi(orderId));
-    if (ok) toastSuccess('Revisi disetujui.');
+    const ok = await jalankanAksi(
+      'setujui',
+      () => apiPengiriman.setujuiRevisi(orderId),
+      {
+        // Tombol "Setujui Revisi" hanya dirender saat REVIEW dan peran cabang
+        // (JSX: `data.order.status === 'REVIEW' && peran === 'cabang'`), dan
+        // `status.js` baris 66 hanya mengizinkan REVIEW -> APPROVED.
+        tambal: () => tambalStatusOrder('APPROVED'),
+        gulungBalik: () => tambalStatusOrder('REVIEW'),
+        sukses: 'Revisi disetujui.',
+      },
+      efek,
+    );
+    // `gembok` dan `timeline` dihitung server dari status; tambalan di atas
+    // hanya memperbarui `order.status`.
+    if (ok) await segarkan(true);
   };
 
   // ── fase 5: keputusan selisih, koreksi stok, selesaikan, buka kembali ──
   //
-  // Tiga alasan handler ini terpisah dari `jalankan` biasa: (1) sebagian
-  // memakai `prompt` untuk alasan yang wajib panjang, (2) sebagian mengubah
-  // stok sehingga butuh konfirmasi eksplisit, dan (3) pesan penolakan server
-  // untuk kasus ini (gembok COMPLETED, stok negatif) sudah menjelaskan sebabnya
-  // dan harus diteruskan apa adanya - bukan diganti "Tindakan gagal".
+  // Tiga alasan handler ini terpisah dari handler di atas: (1) sebagian memakai
+  // `prompt` untuk alasan yang wajib panjang, (2) sebagian mengubah stok
+  // sehingga butuh konfirmasi eksplisit, dan (3) pesan penolakan server untuk
+  // kasus ini (gembok COMPLETED, stok negatif) sudah menjelaskan sebabnya dan
+  // harus diteruskan apa adanya - bukan diganti "Tindakan gagal".
 
   const aksiPutuskanSelisih = async (cekId: number) => {
     const isi = selisihBaris[cekId] || { keputusan: 'TAGIH', alasan: '' };
@@ -651,10 +848,17 @@ export default function PengirimanDetail() {
       toastError('Alasan keputusan minimal 10 karakter - dibaca orang lain di kemudian hari.');
       return;
     }
-    const ok = await jalankan('selisih-' + cekId, () =>
-      apiPengiriman.putuskanSelisih(orderId, cekId, isi.keputusan, isi.alasan.trim()),
+    // Status TIDAK ditambal: rute ini hanya menulis keputusan pada baris
+    // pemeriksaan, tidak mengubah status order (pengiriman.js baris
+    // 2589-2695). Yang berubah adalah `data.cekPenerima[].keputusan`, dan
+    // tombolnya dirender dari `selisihTerbuka` yang dihitung dari data itu.
+    const ok = await jalankanAksi(
+      'selisih-' + cekId,
+      () => apiPengiriman.putuskanSelisih(orderId, cekId, isi.keputusan, isi.alasan.trim()),
+      { sukses: 'Keputusan selisih tersimpan.' },
+      efek,
     );
-    if (ok) toastSuccess('Keputusan selisih tersimpan.');
+    if (ok) await segarkan(true);
   };
 
   const aksiAjukanKoreksi = async () => {
@@ -689,11 +893,17 @@ export default function PengirimanDetail() {
       }
     }
 
-    const ok = await jalankan('koreksi', () => apiPengiriman.koreksiStok(orderId, baris));
-    if (ok) {
-      setKoreksiBaris({});
-      toastSuccess('Koreksi stok diajukan. Stok BELUM berubah sampai admin menyetujui.');
-    }
+    // Status TIDAK ditambal: pengajuan koreksi tidak mengubah status order,
+    // hanya menambah baris MENUNGGU di `data.koreksiStok`.
+    const ok = await jalankanAksi(
+      'koreksi',
+      () => apiPengiriman.koreksiStok(orderId, baris),
+      { sukses: 'Koreksi stok diajukan. Stok BELUM berubah sampai admin menyetujui.' },
+      efek,
+    );
+    if (!ok) return;
+    setKoreksiBaris({});
+    await segarkan(true);
   };
 
   const aksiPutuskanKoreksi = async (koreksiId: number, setuju: boolean) => {
@@ -715,10 +925,20 @@ export default function PengirimanDetail() {
       toastError('Penolakan wajib disertai catatan minimal 5 karakter.');
       return;
     }
-    const ok = await jalankan('koreksi-' + koreksiId, () =>
-      apiPengiriman.putuskanKoreksiStok(orderId, koreksiId, setuju, isi),
+    // Status TIDAK ditambal: satu tombol ini punya dua akibat berbeda
+    // (disetujui mengubah stok, ditolak tidak), dan status order tidak berubah
+    // sama sekali. Yang berubah adalah `data.koreksiStok[].status`.
+    const ok = await jalankanAksi(
+      'koreksi-' + koreksiId,
+      () => apiPengiriman.putuskanKoreksiStok(orderId, koreksiId, setuju, isi),
+      {
+        sukses: setuju
+          ? 'Koreksi stok disetujui dan stok diperbarui.'
+          : 'Koreksi stok ditolak.',
+      },
+      efek,
     );
-    if (ok) toastSuccess(setuju ? 'Koreksi stok disetujui dan stok diperbarui.' : 'Koreksi stok ditolak.');
+    if (ok) await segarkan(true);
   };
 
   const aksiSelesaikan = async () => {
@@ -731,8 +951,18 @@ export default function PengirimanDetail() {
       icon: 'check-double',
     });
     if (!ya) return;
-    const ok = await jalankan('selesaikan', () => apiPengiriman.selesaikan(orderId));
-    if (ok) toastSuccess('Pengiriman selesai.');
+    // Status TIDAK ditambal meskipun hasilnya tunggal (COMPLETED): tombolnya
+    // dirender untuk DUA status "sebelum", RECEIVED dan RECEIVED_ISSUE
+    // (`bisaSelesaikan`). Gulung balik ke salah satunya akan mengembalikan
+    // order ke tahap yang tidak pernah ia tinggali, dan penerimaan berselisih
+    // akan tampak sebagai penerimaan bersih.
+    const ok = await jalankanAksi(
+      'selesaikan',
+      () => apiPengiriman.selesaikan(orderId),
+      { sukses: 'Pengiriman selesai.' },
+      efek,
+    );
+    if (ok) await segarkan(true);
   };
 
   const aksiAjukanBukaKembali = async () => {
@@ -752,8 +982,16 @@ export default function PengirimanDetail() {
       toastError('Alasan buka kembali minimal 20 karakter.');
       return;
     }
-    const ok = await jalankan('buka-kembali', () => apiPengiriman.bukaKembali(orderId, isi));
-    if (ok) toastSuccess('Pengajuan buka kembali terkirim. Menunggu keputusan admin.');
+    // Status TIDAK ditambal: pengajuan tidak mengubah status order, hanya
+    // menambah baris MENUNGGU di `data.bukaKembali` (pengiriman.js baris
+    // 2994-3033).
+    const ok = await jalankanAksi(
+      'buka-kembali',
+      () => apiPengiriman.bukaKembali(orderId, isi),
+      { sukses: 'Pengajuan buka kembali terkirim. Menunggu keputusan admin.' },
+      efek,
+    );
+    if (ok) await segarkan(true);
   };
 
   const aksiPutuskanBukaKembali = async (pengajuanId: number, setuju: boolean) => {
@@ -775,10 +1013,16 @@ export default function PengirimanDetail() {
       toastError('Penolakan wajib disertai catatan minimal 5 karakter.');
       return;
     }
-    const ok = await jalankan('buka-kembali-' + pengajuanId, () =>
-      apiPengiriman.putuskanBukaKembali(orderId, pengajuanId, setuju, isi),
+    // Status TIDAK ditambal: satu tombol ini punya dua akibat berbeda.
+    // Menyetujui memindahkan COMPLETED -> PROBLEM, menolak tidak mengubah
+    // status order sama sekali (pengiriman.js baris 3075-3103 vs 3109-3139).
+    const ok = await jalankanAksi(
+      'buka-kembali-' + pengajuanId,
+      () => apiPengiriman.putuskanBukaKembali(orderId, pengajuanId, setuju, isi),
+      { sukses: setuju ? 'Order dibuka kembali.' : 'Pengajuan buka kembali ditolak.' },
+      efek,
     );
-    if (ok) toastSuccess(setuju ? 'Order dibuka kembali.' : 'Pengajuan buka kembali ditolak.');
+    if (ok) await segarkan(true);
   };
 
   const namaCabang = useMemo(
@@ -877,28 +1121,40 @@ export default function PengirimanDetail() {
     'PROBLEM',
   ].includes(data?.order.status || '');
 
-  if (memuat) {
+  // Skeleton HANYA saat data belum pernah ada. Setelah data pertama tiba,
+  // halaman tidak pernah di-unmount lagi: penyegaran berjalan di latar dan
+  // isian pengguna tetap di tempatnya.
+  if (!data) {
+    if (galat) {
+      // Galat tanpa data: layar tidak boleh kosong tanpa penjelasan. Tombol
+      // "Coba lagi" memaksa penyegaran, bukan memuat ulang halaman - isian
+      // tidak ada yang bisa hilang di titik ini karena halaman belum pernah
+      // tampil.
+      return (
+        <div className="mx-auto w-full max-w-6xl p-4">
+          <Card className="border-danger/40 bg-danger/5">
+            <CardContent className="flex flex-col items-center gap-3 p-10 text-center">
+              <Icon name="triangle-warning" size={28} className="text-danger" />
+              <p className="text-sm text-danger">{galat}</p>
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" onClick={() => void segarkan(true)}>
+                  <Icon name="refresh" size={14} className="mr-1.5" />
+                  Coba lagi
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => navigate('/pengiriman')}>
+                  Kembali ke daftar
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      );
+    }
     return (
-      <div className="mx-auto w-full max-w-6xl space-y-3 p-4">
+      <div className="mx-auto w-full max-w-6xl space-y-4 p-4">
         <Skeleton className="h-8 w-64" />
         <Skeleton className="h-40 w-full" />
         <Skeleton className="h-64 w-full" />
-      </div>
-    );
-  }
-
-  if (galat || !data) {
-    return (
-      <div className="mx-auto w-full max-w-6xl p-4">
-        <Card className="border-danger/40 bg-danger/5">
-          <CardContent className="flex flex-col items-center gap-3 p-10 text-center">
-            <Icon name="triangle-warning" size={28} className="text-danger" />
-            <p className="text-sm text-danger">{galat || 'Order tidak ditemukan.'}</p>
-            <Button variant="outline" size="sm" onClick={() => navigate('/pengiriman')}>
-              Kembali ke daftar
-            </Button>
-          </CardContent>
-        </Card>
       </div>
     );
   }
@@ -922,8 +1178,15 @@ export default function PengirimanDetail() {
             {data.order.catatan ? ' - ' + data.order.catatan : ''}
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void muat()}>
-          <Icon name="refresh" size={14} className="mr-1.5" />
+        {/* Penyegaran latar: data dan isian tetap di layar. Isian yang belum
+            disimpan TIDAK dibuang di sini - satu-satunya jalan membuangnya
+            adalah tombol "Muat ulang isian" di panel pemeriksaan. */}
+        <Button variant="outline" size="sm" onClick={() => void segarkan()} disabled={menyegarkan}>
+          <Icon
+            name="refresh"
+            size={14}
+            className={cn('mr-1.5', menyegarkan && 'animate-spin')}
+          />
           Muat ulang
         </Button>
       </div>
@@ -947,15 +1210,34 @@ export default function PengirimanDetail() {
 
       {/* ── Tindakan ───────────────────────────────────────────────── */}
       <Card>
-        <CardHeader className="pb-3">
+        <CardHeader className="flex flex-row items-start justify-between gap-2 pb-3">
           <CardTitle className="text-base">Tindakan</CardTitle>
+          {/* Kepala panel pemeriksaan. Keempat isian (laporan picker, keputusan
+              admin, pemeriksaan checker, data truk) hidup di dalam kartu ini,
+              jadi satu tombol di sini menjangkau semuanya - termasuk saat
+              pengguna berperan picker atau admin, bukan hanya checker.
+              Ini SATU-SATUNYA jalan sah membuang isian yang belum disimpan,
+              dan hanya setelah pengguna menyetujuinya. */}
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={menyegarkan}
+            onClick={() => void muatUlangIsian()}
+          >
+            <Icon
+              name="refresh"
+              size={13}
+              className={cn('mr-1.5', menyegarkan && 'animate-spin')}
+            />
+            Muat ulang isian
+          </Button>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="flex flex-wrap gap-2">
             {data.order.status === 'PENDING' && bolehLapor && (
               <Button
                 size="sm"
-                disabled={sedangProses === 'mulai-stok'}
+                disabled={sedangProses.has('mulai-stok')}
                 onClick={() => void aksiMulaiStok()}
               >
                 <Icon name="hourglass" size={14} className="mr-1.5" />
@@ -964,14 +1246,14 @@ export default function PengirimanDetail() {
             )}
 
             {data.order.status === 'APPROVED' && (peran === 'picker' || bolehTerbitkan) && (
-              <Button size="sm" disabled={sedangProses === 'siapkan'} onClick={() => void aksiSiapkan()}>
+              <Button size="sm" disabled={sedangProses.has('siapkan')} onClick={() => void aksiSiapkan()}>
                 <Icon name="box" size={14} className="mr-1.5" />
                 Tandai Barang Siap
               </Button>
             )}
 
             {data.order.status === 'REVIEW' && peran === 'cabang' && (
-              <Button size="sm" disabled={sedangProses === 'setujui'} onClick={() => void aksiSetujui()}>
+              <Button size="sm" disabled={sedangProses.has('setujui')} onClick={() => void aksiSetujui()}>
                 <Icon name="check-circle" size={14} className="mr-1.5" />
                 Setujui Revisi
               </Button>
@@ -991,7 +1273,7 @@ export default function PengirimanDetail() {
               <Button
                 variant="outline"
                 size="sm"
-                disabled={sedangProses === 'batal'}
+                disabled={sedangProses.has('batal')}
                 onClick={() => void aksiBatalDokumen()}
               >
                 <Icon name="circle-xmark" size={14} className="mr-1.5" />
@@ -1008,7 +1290,7 @@ export default function PengirimanDetail() {
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={sedangProses === 'pulihkan-qr'}
+                  disabled={sedangProses.has('pulihkan-qr')}
                   onClick={() => void aksiPulihkanQr()}
                 >
                   <Icon name="refresh" size={14} className="mr-1.5" />
@@ -1019,7 +1301,7 @@ export default function PengirimanDetail() {
             {bisaSelesaikan && bolehTerbitkan && (
               <Button
                 size="sm"
-                disabled={sedangProses === 'selesaikan'}
+                disabled={sedangProses.has('selesaikan')}
                 onClick={() => void aksiSelesaikan()}
               >
                 <Icon name="check-double" size={14} className="mr-1.5" />
@@ -1031,7 +1313,7 @@ export default function PengirimanDetail() {
               <Button
                 variant="outline"
                 size="sm"
-                disabled={sedangProses === 'buka-kembali'}
+                disabled={sedangProses.has('buka-kembali')}
                 onClick={() => void aksiAjukanBukaKembali()}
               >
                 <Icon name="refresh" size={14} className="mr-1.5" />
@@ -1045,31 +1327,47 @@ export default function PengirimanDetail() {
               <div className="grid gap-2 rounded-lg border border-border bg-muted/40 p-3 sm:grid-cols-4">
                 <Input
                   value={formTruk.truk}
-                  onChange={(e) => setFormTruk((f) => ({ ...f, truk: e.target.value }))}
+                  onChange={(e) => {
+                    // Ditandai disentuh SEBELUM setFormTruk: penyegaran latar
+                    // yang datang di tengah pengetikan tidak boleh menimpa nama
+                    // truk yang sedang diketik. Yang disimpan adalah KUNCI
+                    // dokumen ini, bukan boolean - lihat `bolehIsiFormTruk`.
+                    formTrukDisentuhRef.current = kunciRevisiSekarang;
+                    setFormTruk((f) => ({ ...f, truk: e.target.value }));
+                  }}
                   placeholder="Nama truk"
                   className="h-9"
                 />
                 <Input
                   value={formTruk.plat}
-                  onChange={(e) => setFormTruk((f) => ({ ...f, plat: e.target.value }))}
+                  onChange={(e) => {
+                    formTrukDisentuhRef.current = kunciRevisiSekarang;
+                    setFormTruk((f) => ({ ...f, plat: e.target.value }));
+                  }}
                   placeholder="Nomor plat"
                   className="h-9"
                 />
                 <Input
                   value={formTruk.supir}
-                  onChange={(e) => setFormTruk((f) => ({ ...f, supir: e.target.value }))}
+                  onChange={(e) => {
+                    formTrukDisentuhRef.current = kunciRevisiSekarang;
+                    setFormTruk((f) => ({ ...f, supir: e.target.value }));
+                  }}
                   placeholder="Nama supir"
                   className="h-9"
                 />
                 <div className="flex gap-2">
                   <Input
                     value={formTruk.jumlahKoli}
-                    onChange={(e) => setFormTruk((f) => ({ ...f, jumlahKoli: e.target.value }))}
+                    onChange={(e) => {
+                      formTrukDisentuhRef.current = kunciRevisiSekarang;
+                      setFormTruk((f) => ({ ...f, jumlahKoli: e.target.value }));
+                    }}
                     placeholder="Jumlah koli"
                     inputMode="numeric"
                     className="h-9"
                   />
-                  <Button size="sm" disabled={sedangProses === 'terbit'} onClick={() => void aksiTerbitkan()}>
+                  <Button size="sm" disabled={sedangProses.has('terbit')} onClick={() => void aksiTerbitkan()}>
                     Terbitkan
                   </Button>
                 </div>
@@ -1146,7 +1444,7 @@ export default function PengirimanDetail() {
                 })}
               </div>
 
-              <Button size="sm" disabled={sedangProses === 'lapor'} onClick={() => void aksiSimpanLaporan()}>
+              <Button size="sm" disabled={sedangProses.has('lapor')} onClick={() => void aksiSimpanLaporan()}>
                 <Icon name="clipboard-check" size={14} className="mr-1.5" />
                 Simpan Laporan Stok
               </Button>
@@ -1219,7 +1517,7 @@ export default function PengirimanDetail() {
                 })}
               </div>
 
-              <Button size="sm" disabled={sedangProses === 'review'} onClick={() => void aksiReview()}>
+              <Button size="sm" disabled={sedangProses.has('review')} onClick={() => void aksiReview()}>
                 <Icon name="list-check" size={14} className="mr-1.5" />
                 Simpan Keputusan
               </Button>
@@ -1332,7 +1630,7 @@ export default function PengirimanDetail() {
                 })}
               </div>
 
-              <Button size="sm" disabled={sedangProses === 'cek'} onClick={() => void aksiCek()}>
+              <Button size="sm" disabled={sedangProses.has('cek')} onClick={() => void aksiCek()}>
                 <Icon name="clipboard-check" size={14} className="mr-1.5" />
                 Simpan Hasil Pemeriksaan
               </Button>
@@ -1397,7 +1695,7 @@ export default function PengirimanDetail() {
               {bolehBerangkat && (
                 <Button
                   size="sm"
-                  disabled={sedangProses === 'berangkat'}
+                  disabled={sedangProses.has('berangkat')}
                   onClick={() => void aksiBerangkat()}
                 >
                   <Icon name="ship" size={14} className="mr-1.5" />
@@ -1468,7 +1766,7 @@ export default function PengirimanDetail() {
                             />
                             <Button
                               size="sm"
-                              disabled={sedangProses === 'selisih-' + c.id}
+                              disabled={sedangProses.has('selisih-' + c.id)}
                               onClick={() => void aksiPutuskanSelisih(c.id)}
                             >
                               <Icon name="check-circle" size={14} className="mr-1.5" />
@@ -1543,7 +1841,7 @@ export default function PengirimanDetail() {
                           <div className="flex gap-1">
                             <Button
                               size="sm"
-                              disabled={sedangProses === 'koreksi-' + k.id}
+                              disabled={sedangProses.has('koreksi-' + k.id)}
                               onClick={() => void aksiPutuskanKoreksi(k.id, true)}
                             >
                               Setujui
@@ -1551,7 +1849,7 @@ export default function PengirimanDetail() {
                             <Button
                               size="sm"
                               variant="outline"
-                              disabled={sedangProses === 'koreksi-' + k.id}
+                              disabled={sedangProses.has('koreksi-' + k.id)}
                               onClick={() => void aksiPutuskanKoreksi(k.id, false)}
                             >
                               Tolak
@@ -1603,7 +1901,7 @@ export default function PengirimanDetail() {
                   })}
                   <Button
                     size="sm"
-                    disabled={sedangProses === 'koreksi'}
+                    disabled={sedangProses.has('koreksi')}
                     onClick={() => void aksiAjukanKoreksi()}
                   >
                     <Icon name="pencil" size={14} className="mr-1.5" />
@@ -1666,7 +1964,7 @@ export default function PengirimanDetail() {
                       <div className="flex gap-1">
                         <Button
                           size="sm"
-                          disabled={sedangProses === 'buka-kembali-' + b.id}
+                          disabled={sedangProses.has('buka-kembali-' + b.id)}
                           onClick={() => void aksiPutuskanBukaKembali(b.id, true)}
                         >
                           Setujui
@@ -1674,7 +1972,7 @@ export default function PengirimanDetail() {
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={sedangProses === 'buka-kembali-' + b.id}
+                          disabled={sedangProses.has('buka-kembali-' + b.id)}
                           onClick={() => void aksiPutuskanBukaKembali(b.id, false)}
                         >
                           Tolak
@@ -1786,7 +2084,7 @@ export default function PengirimanDetail() {
                   <Button
                     size="sm"
                     variant="destructive"
-                    disabled={sedangProses === 'buka-gembok'}
+                    disabled={sedangProses.has('buka-gembok')}
                     onClick={() => void aksiBukaGembok()}
                   >
                     <Icon name="triangle-warning" size={14} className="mr-1.5" />
