@@ -214,3 +214,42 @@ export function perluTindakan(status: string): boolean {
   const tab = TAHAP_TAB.find((t) => t.kunci === 'perlu-tindakan');
   return Boolean(tab && tab.status.includes(status as StatusPengiriman));
 }
+
+/**
+ * Salin daftar order dengan status satu baris diganti.
+ *
+ * Dipakai untuk "tambal tampilan" sebelum server menjawab: pengguna melihat
+ * barisnya berpindah tab seketika, bukan setelah menunggu jaringan. Karena hasil
+ * server belum ada, daftar ASLI tidak boleh disentuh - daftar itu yang dipakai
+ * untuk gulung balik bila server menolak.
+ *
+ * Hanya boleh dipakai untuk aksi yang punya SATU kemungkinan status hasil. Aksi
+ * yang hasilnya bergantung pada temuan pemeriksaan (mis. `cekChecker`, yang bisa
+ * berakhir `CHECKED` atau `REVISI_DOKUMEN`) TIDAK boleh menambal status: menebak
+ * di sana berarti menampilkan hasil yang mungkin salah, dan pengguna melihat
+ * barang "lolos" padahal ada temuan.
+ *
+ * Baris yang tidak berubah dipertahankan sebagai objek yang SAMA, bukan dibuat
+ * ulang. Dengan begitu React hanya merender ulang satu baris; kalau seluruh
+ * daftar dibuat baru, setiap baris dianggap berubah dan animasi baris berkedip
+ * padahal hanya satu status yang bergeser.
+ *
+ * Status kosong atau hanya spasi diabaikan dan daftar dikembalikan setara:
+ * status kosong tidak dikenal `TAHAP_TAB`, sehingga barisnya akan hilang dari
+ * semua tab tanpa pesan apa pun.
+ */
+export function tambalStatus<T extends { id: string; status: string }>(
+  daftar: T[],
+  id: string,
+  status: string,
+): T[] {
+  const asli: T[] = Array.isArray(daftar) ? daftar : [];
+  // Status dari API/konstanta bisa membawa spasi tak sengaja. Tanpa pemangkasan,
+  // `'ISSUED '` lolos pemeriksaan kosong tapi tidak dikenal `TAHAP_TAB`, jadi
+  // barisnya hilang dari layar.
+  const statusBaru = typeof status === 'string' ? status.trim() : '';
+
+  if (!statusBaru) return asli.slice();
+
+  return asli.map((baris) => (baris.id === id ? { ...baris, status: statusBaru } : baris));
+}

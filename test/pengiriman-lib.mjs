@@ -189,6 +189,43 @@ tes('status berjalan bukan perlu tindakan', () => {
   assert.equal(p.perluTindakan('COMPLETED'), false);
 });
 
+console.log('\ntambalStatus');
+tes('mengubah status baris yang cocok saja', () => {
+  const d = [{ id: 'a', status: 'PREPARED' }, { id: 'b', status: 'PREPARED' }];
+  const h = p.tambalStatus(d, 'a', 'ISSUED');
+  assert.equal(h[0].status, 'ISSUED');
+  assert.equal(h[1].status, 'PREPARED');
+});
+tes('tidak mengubah daftar asli', () => {
+  const d = [{ id: 'a', status: 'PREPARED' }];
+  p.tambalStatus(d, 'a', 'ISSUED');
+  assert.equal(d[0].status, 'PREPARED', 'daftar asli harus tetap utuh untuk gulung balik');
+});
+tes('id yang tidak ada mengembalikan daftar setara', () => {
+  const d = [{ id: 'a', status: 'PREPARED' }];
+  assert.deepEqual(p.tambalStatus(d, 'zz', 'ISSUED'), d);
+});
+tes('status kosong tidak diterapkan', () => {
+  const d = [{ id: 'a', status: 'PREPARED' }];
+  assert.equal(p.tambalStatus(d, 'a', '')[0].status, 'PREPARED');
+});
+tes('status hanya spasi tidak diterapkan', () => {
+  const d = [{ id: 'a', status: 'PREPARED' }];
+  assert.equal(p.tambalStatus(d, 'a', '   ')[0].status, 'PREPARED');
+});
+tes('daftar kosong aman', () => {
+  assert.deepEqual(p.tambalStatus([], 'a', 'ISSUED'), []);
+});
+tes('baris lain mempertahankan identitas objeknya', () => {
+  // Baris yang tidak berubah harus tetap objek yang sama. Kalau semua baris
+  // dibuat ulang, React merender ulang seluruh daftar dan animasi baris
+  // berkedip padahal hanya satu baris yang berubah.
+  const d = [{ id: 'a', status: 'X' }, { id: 'b', status: 'Y' }];
+  const h = p.tambalStatus(d, 'a', 'Z');
+  assert.equal(h[1], d[1]);
+  assert.notEqual(h[0], d[0]);
+});
+
 console.log('');
 if (process.exitCode) console.error('ADA TES GAGAL');
 else console.log('SEMUA ' + lulus + ' TES LULUS');
