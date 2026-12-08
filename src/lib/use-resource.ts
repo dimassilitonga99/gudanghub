@@ -60,7 +60,16 @@ export interface Resource<T> {
   /** Benar saat permintaan berjalan di atas data yang sudah tampil. */
   menyegarkan: boolean;
   galat: string;
-  segarkan: () => Promise<void>;
+  /**
+   * Ambil ulang data dari server.
+   *
+   * `paksa` (opsional) menandai penyegaran yang HARUS memakai respons terbaru,
+   * bukan hasil permintaan yang mungkin sudah berjalan lebih dulu. Dipakai
+   * sesudah aksi mengubah data, mis. `segarkan(true)` setelah status order
+   * ditambal optimistis: respons penyegaran otomatis yang dimulai SEBELUM aksi
+   * bisa tiba SESUDAHNYA dan mengembalikan layar ke status lama.
+   */
+  segarkan: (paksa?: boolean) => Promise<void>;
   /** Ubah data di cache secara sinkron (dipakai untuk tambal tampilan). */
   ubah: (fn: (lama: T | undefined) => T | undefined) => void;
 }
@@ -131,24 +140,25 @@ export function useResource<T>(
   }, [opsi]);
 
   /**
-   * Permintaan yang sedang berjalan, beserta kuncinya.
+   * Nomor generasi penyegaran.
    *
-   * React menjalankan efek dua kali saat pengembangan (StrictMode), dan satu
-   * kunci bisa dipakai beberapa komponen sekaligus. Tanpa penjaga, satu kunci
-   * mendapat dua permintaan identik yang berjalan bersamaan; endpoint
-   * pengiriman memakai `dedupe: false`, jadi keduanya benar-benar dikirim.
+   * Setiap panggilan `segarkan()` menaikkan nomor ini dan mencatat nomor
+   * miliknya sendiri. Setelah `await ambil()` selesai, hasil hanya ditulis bila
+   * generasinya MASIH yang terbaru. Inilah yang mencegah respons lama menimpa
+   * data yang lebih baru.
    *
-   * Yang dibagikan adalah PROMISE-nya, bukan sekadar ditolak: pemanggil yang
-   * menunggu `segarkan()` tetap menunggu permintaan yang sungguh selesai,
-   * bukan menerima janji kosong yang langsung selesai.
+   * Kenapa ini perlu: penyegaran otomatis (saat tab kembali terlihat) bisa
+   * berjalan bersamaan dengan aksi pengguna. Respons penyegaran itu diproses
+   * server SEBELUM aksi terakhir, lalu tiba di klien SESUDAHNYA. Tanpa penjaga
+   * generasi, `tulis` akan menimpa tambalan optimistis dengan data basi, dan
+   * pengguna melihat order kembali ke status lama seolah aksinya gagal.
    *
-   * Penjaganya per instance hook dan menyimpan kunci, sehingga saat `kunci`
-   * berganti (halaman detail pindah order) permintaan untuk kunci BARU tetap
-   * dijalankan. Penanda `menyegarkan` di cache sengaja TIDAK dipakai sebagai
-   * penjaga: permintaan yang tidak pernah selesai akan menahannya menyala dan
-   * membuat kunci itu tidak pernah dimuat lagi oleh siapa pun.
+   * Penjaga ini juga alasan tidak ada promise yang dibagikan antar-panggilan
+   * (lihat catatan di `segarkan`): setiap panggilan selalu memulai permintaan
+   * baru, sehingga satu permintaan yang tidak pernah selesai tidak bisa menahan
+   * semua penyegaran berikutnya.
    */
-  const terbangRef = useRef<{ kunci: string; janji: Promise<void> } | null>(null);
+  const generasiRef = useRef(0);
 
   /**
    * Penyegaran: nyalakan penanda, ambil, tulis hasil, tutup penanda.
@@ -159,7 +169,25 @@ export function useResource<T>(
    *
    * `tulis` sendiri tidak mematikan penanda `menyegarkan` (lihat data-cache.ts),
    * jadi penutupnya wajib ada di `finally`. Tanpa itu indikator penyegaran
-   * berputar selamanya setelah satu permintaan yang gagal.
+   * berputar selamanya setelah satu permintaan yang gagal. Penanda dinyalakan
+   * DI DALAM `try` supaya `finally` benar-benar menjamin penutupannya, termasuk
+   * bila penandaan itu sendiri melempar.
+   *
+   * TIDAK ADA promise yang dibagikan antar-panggilan. Versi sebelumnya menyimpan
+   * promise yang sedang berjalan dan mengembalikannya untuk panggilan berikutnya;
+   * itu punya dua cacat yang keduanya berbahaya:
+   *   (a) penyegaran pasca-aksi bisa menerima promise LAMA yang responsnya sudah
+   *       diproses server sebelum aksi terakhir, lalu menimpa tambalan optimistis;
+   *   (b) selama `ambil()` tidak pernah selesai, semua penyegaran berikutnya
+   *       hanya mengembalikan promise yang sama dan kunci itu tertahan selamanya.
+   * Sekarang setiap panggilan selalu memulai permintaan baru, dan penjaga
+   * generasi memastikan hanya respons TERBARU yang boleh menulis.
+   *
+   * `paksa` diterima untuk menyatakan maksud di titik panggil (terutama
+   * penyegaran pasca-aksi di Task 6). Karena tidak ada promise yang dibagikan,
+   * setiap panggilan SUDAH berperilaku seperti penyegaran paksa, jadi nilai ini
+   * tidak mengubah apa pun - ia dipertahankan sebagai penanda niat yang eksplisit
+   * dan sebagai tempat yang jelas bila kelak deduplikasi dikembalikan.
    *
    * TENTANG UNMOUNT: hook ini tidak punya `setState` sama sekali. Satu-satunya
    * "state" adalah cache di `data-cache.ts`, dan React membacanya lewat
@@ -171,13 +199,17 @@ export function useResource<T>(
    * diulang. Penanda `menyegarkan` juga tetap ditutup di `finally`, sehingga
    * kunci yang ditinggal tidak tertinggal dalam keadaan "selamanya menyegarkan".
    */
-  const segarkan = useCallback((): Promise<void> => {
-    const terbang = terbangRef.current;
-    if (terbang && terbang.kunci === kunci) return terbang.janji;
+  const segarkan = useCallback((paksa = false): Promise<void> => {
+    // Penanda niat; lihat penjelasan di atas. Dibaca agar tidak dianggap parameter
+    // yang terlupa dipakai.
+    void paksa;
+
+    const generasiMilikku = ++generasiRef.current;
 
     const jalan = async (): Promise<void> => {
-      tandaiSegar(kunci, true);
       try {
+        tandaiSegar(kunci, true);
+
         let hasil: HasilAmbil;
         try {
           hasil = await ambilRef.current();
@@ -185,9 +217,16 @@ export function useResource<T>(
           // Jaringan putus membuat `fetch` melempar, bukan mengembalikan status
           // error. Keduanya harus berakhir sebagai pesan galat di layar, bukan
           // promise yang ditolak tanpa penanganan.
-          catatGalat(kunci, pesanDariLemparan(galat));
+          if (generasiRef.current === generasiMilikku) {
+            catatGalat(kunci, pesanDariLemparan(galat));
+          }
           return;
         }
+
+        // Respons basi: penyegaran yang lebih baru sudah dimulai (mis. pasca-aksi
+        // setelah tambalan optimistis). Menulis di sini akan mengembalikan layar
+        // ke keadaan sebelum aksi. Buang hasilnya, jangan tulis apa pun.
+        if (generasiRef.current !== generasiMilikku) return;
 
         if (hasil && hasil.status === 'ok') {
           // Hasil sukses tanpa `data` bukan alasan mengosongkan layar; data lama
@@ -202,30 +241,38 @@ export function useResource<T>(
           return;
         }
 
+        // Pesan dari hasil API dipangkas seperti pesan dari lemparan: server bisa
+        // mengirim spasi saja, dan spasi saja akan tampil sebagai galat kosong.
         const pesan =
           typeof hasil?.message === 'string' && hasil.message.trim()
-            ? hasil.message
+            ? hasil.message.trim()
             : PESAN_GALAT_BAWAAN;
         catatGalat(kunci, pesan);
       } finally {
-        // Selalu ditutup, termasuk bila `tulis`/`catatGalat` melempar.
-        tandaiSegar(kunci, false);
+        // Hanya tutup penanda bila generasi ini yang terbaru. Bila bukan, ada
+        // penyegaran yang lebih baru dan ia yang berhak menutupnya - menutup di
+        // sini akan mematikan indikator milik permintaan yang masih berjalan.
+        if (generasiRef.current === generasiMilikku) tandaiSegar(kunci, false);
       }
     };
 
-    const janji = jalan();
-    terbangRef.current = { kunci, janji };
-    // `then` dengan dua penangan, bukan `finally`: `finally` meneruskan penolakan
-    // ke promise turunan yang tidak ditunggu siapa pun, dan itu memunculkan
-    // "unhandled rejection" di konsol peramban.
-    const selesai = () => {
-      // Hanya bersihkan bila entri ini yang masih tercatat; permintaan untuk
-      // kunci lain yang sudah menggantikannya tidak boleh ikut dihapus.
-      if (terbangRef.current?.janji === janji) terbangRef.current = null;
-    };
-    void janji.then(selesai, selesai);
-    return janji;
+    return jalan();
   }, [kunci]);
+
+  /**
+   * Kunci yang PERNAH dicoba dimuat oleh instance hook ini.
+   *
+   * Menahan permintaan ganda dari React StrictMode, yang menjalankan efek dua
+   * kali saat pengembangan. Penjaganya per instance dan berbasis kunci, bukan
+   * promise bersama: permintaan yang sudah berjalan tidak dipakai ulang (itu
+   * sumber cacat promise basi), hanya permulaan yang sama yang tidak diulang.
+   *
+   * Sengaja TIDAK direset saat cleanup, karena StrictMode melepas lalu memasang
+   * lagi efek pada instance yang sama; mereset di cleanup akan memunculkan
+   * kembali permintaan kedua. Saat `kunci` berganti, nilainya berbeda sehingga
+   * kunci baru tetap dimuat.
+   */
+  const pernahMuatRef = useRef<string | null>(null);
 
   /**
    * Muat pertama: hanya bila data benar-benar belum ada, ATAU bila muatan
@@ -240,15 +287,19 @@ export function useResource<T>(
    * Mencoba ulang saat mount aman - ia hanya terjadi sekali per kunjungan,
    * bukan berulang selama komponen hidup.
    *
-   * `awal` ditulis LEBIH DULU supaya render pertama sudah berisi, dan hanya
-   * ketika memang belum ada data: menulisnya di atas data yang sudah tampil
-   * akan menimpa hasil server dengan nilai contoh. Penulisan ini sinkron di
-   * dalam efek, jadi tidak mungkin terjadi setelah komponen dilepas.
+   * `awal` ditulis LEBIH DULU daripada memulai permintaan, dan hanya ketika
+   * memang belum ada data: menulisnya di atas data yang sudah tampil akan
+   * menimpa hasil server dengan nilai contoh. Penulisan ini terjadi di dalam
+   * `useEffect`, yaitu SETELAH render pertama - jadi render pertama masih
+   * melihat `memuat` benar dan `data` kosong. Yang dicegah `awal` adalah layar
+   * kosong yang berlarut-larut selama permintaan berjalan, bukan render pertama.
    */
   useEffect(() => {
     const kini = baca<T>(kunci);
     const perlu = kini.data === undefined || kini.galat !== '';
     if (!perlu) return;
+    if (pernahMuatRef.current === kunci) return;
+    pernahMuatRef.current = kunci;
 
     if (kini.data === undefined) {
       const awal = opsiRef.current?.awal;
@@ -261,15 +312,23 @@ export function useResource<T>(
    * Segarkan saat tab kembali terlihat. Tanpa ini, pengguna yang membuka aplikasi
    * pagi hari melihat data kemarin sampai ia menekan tombol segarkan sendiri.
    *
-   * Pendengar dilepas saat unmount supaya kunci yang sudah tidak ditonton tidak
+   * `autoSegar` diperiksa DI DALAM handler, bukan saat efek dipasang. Kalau
+   * diperiksa saat pemasangan, pemanggil yang mengubah `autoSegar` tanpa mengubah
+   * `kunci` tidak akan pernah melihat perubahannya: efek ini hanya bergantung
+   * pada `segarkan`, dan `segarkan` hanya berubah saat `kunci` berubah. Membaca
+   * ref saat event terjadi membuat nilai terbaru selalu dipakai.
+   *
+   * Pendengar karena itu SELALU dipasang (murah, satu fungsi per komponen) dan
+   * selalu dilepas di cleanup, supaya kunci yang sudah tidak ditonton tidak
    * terus memicu permintaan.
    */
   useEffect(() => {
-    if (opsiRef.current?.autoSegar === false) return;
     if (typeof document === 'undefined') return;
 
     const saatTerlihat = () => {
-      if (document.visibilityState === 'visible') void segarkan();
+      if (document.visibilityState !== 'visible') return;
+      if (opsiRef.current?.autoSegar === false) return;
+      void segarkan();
     };
     document.addEventListener('visibilitychange', saatTerlihat);
     return () => {

@@ -237,12 +237,24 @@ export function perluTindakan(status: string): boolean {
  * Status kosong atau hanya spasi diabaikan dan daftar dikembalikan setara:
  * status kosong tidak dikenal `TAHAP_TAB`, sehingga barisnya akan hilang dari
  * semua tab tanpa pesan apa pun.
+ *
+ * Larik hasil SELALU larik baru, termasuk saat tidak ada yang berubah. Pemanggil
+ * boleh membandingkan identitas larik untuk memutuskan apakah pelanggan perlu
+ * diberi tahu; mengembalikan larik asli pada cabang "tidak ada perubahan" membuat
+ * perbandingan itu menyamarkan perubahan yang sebenarnya terjadi.
+ *
+ * Status TIDAK dinormalisasi huruf besar. Normalisasi diam-diam akan menyamarkan
+ * nilai yang salah ketik menjadi status yang sah, sehingga bug di pemanggil tidak
+ * pernah terlihat sampai server menolak transisinya.
  */
 export function tambalStatus<T extends { id: string; status: string }>(
   daftar: T[],
   id: string,
   status: string,
 ): T[] {
+  // Nilai dari API bisa berupa null/objek saat terjadi galat bentuk. Melempar di
+  // sini akan menjatuhkan seluruh halaman, jadi masukan bukan larik diperlakukan
+  // sebagai daftar kosong.
   const asli: T[] = Array.isArray(daftar) ? daftar : [];
   // Status dari API/konstanta bisa membawa spasi tak sengaja. Tanpa pemangkasan,
   // `'ISSUED '` lolos pemeriksaan kosong tapi tidak dikenal `TAHAP_TAB`, jadi
@@ -251,5 +263,10 @@ export function tambalStatus<T extends { id: string; status: string }>(
 
   if (!statusBaru) return asli.slice();
 
-  return asli.map((baris) => (baris.id === id ? { ...baris, status: statusBaru } : baris));
+  return asli.map((baris) => {
+    // API bisa mengembalikan elemen kosong. Satu elemen null tidak boleh
+    // menjatuhkan seluruh daftar, dan elemen itu dipertahankan apa adanya.
+    if (!baris || typeof baris !== 'object') return baris;
+    return baris.id === id ? { ...baris, status: statusBaru } : baris;
+  });
 }

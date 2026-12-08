@@ -225,6 +225,42 @@ tes('baris lain mempertahankan identitas objeknya', () => {
   assert.equal(h[1], d[1]);
   assert.notEqual(h[0], d[0]);
 });
+tes('status dipangkas sebelum diterapkan', () => {
+  // Spasi di ujung status berasal dari masukan pengguna atau API. Kalau tidak
+  // dipangkas, status 'ISSUED ' tidak akan pernah cocok dengan daftar transisi
+  // sah di server dan tombol berikutnya akan tampak tidak berfungsi.
+  const d = [{ id: 'a', status: 'PREPARED' }];
+  assert.equal(p.tambalStatus(d, 'a', 'ISSUED ')[0].status, 'ISSUED');
+});
+tes('status tidak dinormalisasi huruf besar', () => {
+  // Normalisasi diam-diam akan menyamarkan nilai yang salah ketik menjadi
+  // status yang sah, sehingga bug di pemanggil tidak pernah terlihat.
+  const d = [{ id: 'a', status: 'PREPARED' }];
+  assert.equal(p.tambalStatus(d, 'a', 'issued')[0].status, 'issued');
+});
+tes('selalu mengembalikan larik baru walau tidak ada yang berubah', () => {
+  // Pemanggil boleh membandingkan identitas larik untuk memutuskan apakah
+  // perlu memberi tahu pelanggan. Larik yang sama menyamarkan perubahan.
+  const d = [{ id: 'a', status: 'PREPARED' }];
+  assert.notEqual(p.tambalStatus(d, 'zz', 'ISSUED'), d);
+  assert.notEqual(p.tambalStatus(d, 'a', ''), d);
+  assert.notEqual(p.tambalStatus(d, 'a', '   '), d);
+});
+tes('masukan bukan larik aman', () => {
+  // Nilai dari API bisa berupa null/objek saat terjadi galat bentuk. Melempar
+  // di sini akan menjatuhkan seluruh halaman.
+  assert.deepEqual(p.tambalStatus(null, 'a', 'ISSUED'), []);
+  assert.deepEqual(p.tambalStatus(undefined, 'a', 'ISSUED'), []);
+  assert.deepEqual(p.tambalStatus({}, 'a', 'ISSUED'), []);
+});
+tes('elemen null dalam daftar tidak melempar', () => {
+  // API bisa mengembalikan elemen kosong. Satu elemen null tidak boleh
+  // menjatuhkan seluruh daftar.
+  const d = [null, { id: 'a', status: 'PREPARED' }, undefined];
+  const h = p.tambalStatus(d, 'a', 'ISSUED');
+  assert.equal(h[1].status, 'ISSUED');
+  assert.equal(h[0], null);
+});
 
 console.log('');
 if (process.exitCode) console.error('ADA TES GAGAL');
