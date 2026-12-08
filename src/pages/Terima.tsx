@@ -9,10 +9,37 @@
 //
 // Halaman ini juga SENGAJA tidak bisa dibuka admin (server menolak 403).
 // Penerimaan harus dicatat oleh cabang yang benar-benar menerima barang.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+//
+// CATATAN JUJUR SOAL RIWAYAT BERKAS INI: versi sebelumnya TIDAK memuat ulang
+// data setelah aksi - `muat()` hanya dipanggil sekali saat mount. Jadi tidak
+// pernah ada cacat "isian hilang setelah klik". Yang salah di versi itu adalah
+// POLANYA: satu boolean pemuatan memegang seluruh layar, sehingga spinner
+// menggantikan halaman setiap kali data diambil, dan data tidak pernah
+// di-cache sehingga membuka ulang QR yang sama selalu memuat dari nol.
+// Perubahan di sini menyeragamkan pola dengan halaman lain dan memberi cache
+// per token - bukan memperbaiki bug yang tidak ada.
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { pengiriman as apiPengiriman } from '@/lib/api';
 import { bacaSebagaiDataUrl, kompresGambar } from '@/lib/kompres-foto';
+import { KUNCI } from '@/lib/data-cache';
+import { useResource } from '@/lib/use-resource';
+import { jalankanAksi, type EfekAksi } from '@/lib/aksi';
+import {
+  isiCekAwal,
+  isiTtdAwal,
+  kodeGalatTampil,
+  kunciIsiTerima,
+  pilihLayar,
+  statusAkhirTerima,
+  tambalTtd,
+  PERAN_TTD_TERIMA,
+  type DataTerima,
+  type HasilTerima,
+  type IsianCekTerima,
+  type StatusAkhirTerima,
+  type TtdLokalTerima,
+} from '@/lib/terima';
 import { cn, formatWita } from '@/lib/utils';
 import { toastError, toastSuccess } from '@/lib/toast';
 import { Icon } from '@/components/ui/icon';
@@ -20,73 +47,26 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 
-type Hasil = 'SESUAI' | 'KURANG_LEBIH' | 'SALAH_BARANG';
-
-interface BarisSurat {
-  orderItemId: number;
-  kodeBarang: string;
-  nama: string;
-  qty: number;
-  satuan: string;
-  harga: number;
-}
-
-interface BarisCek {
-  orderItemId: number;
-  hasil: Hasil;
-  qtyNyata: string;
-  catatan: string;
-  fotoKey: string;
-}
-
-interface DataTerima {
-  order: {
-    id: string;
-    nomor: string;
-    cabangId: string;
-    tanggal: string;
-    catatan: string;
-    status: string;
-  };
-  pengiriman: {
-    id: number;
-    truk: string;
-    plat: string;
-    supir: string;
-    jumlahKoli: number | null;
-    berangkatAt: string | null;
-  };
-  dokumen: { revisiKe: number; nomorSj: string; nomorFaktur: string } | null;
-  baris: BarisSurat[];
-  ttd: { peran: string; nama: string; ttdKey: string; ditandatanganiAt: string }[];
-  cek: {
-    orderItemId: number;
-    hasil: string;
-    qtySurat: number;
-    qtyNyata: number | null;
-    selisih: number;
-    catatan: string;
-    fotoKey: string;
-  }[];
-  token: { expiresAt: string };
-}
-
-const LABEL_HASIL: Record<Hasil, string> = {
+const LABEL_HASIL: Record<HasilTerima, string> = {
   SESUAI: 'Sesuai',
   KURANG_LEBIH: 'Kurang / Lebih',
   SALAH_BARANG: 'Salah Barang',
 };
 
-const IKON_HASIL: Record<Hasil, string> = {
+const IKON_HASIL: Record<HasilTerima, string> = {
   SESUAI: 'check-circle',
   KURANG_LEBIH: 'triangle-warning',
   SALAH_BARANG: 'circle-xmark',
 };
 
-const PERAN_TTD = [
+const PERAN_TTD: {
+  peran: (typeof PERAN_TTD_TERIMA)[number];
+  label: string;
+  petunjuk: string;
+}[] = [
   { peran: 'SUPIR', label: 'Supir', petunjuk: 'Minta supir menandatangani di layar ini.' },
   { peran: 'PENERIMA', label: 'Penerima', petunjuk: 'Nama PIC cabang yang menerima barang.' },
-] as const;
+];
 
 /**
  * Kanvas tanda tangan.
@@ -221,71 +201,118 @@ function KanvasTtd({
 
 export default function Terima() {
   const { token = '' } = useParams();
-  const [data, setData] = useState<DataTerima | null>(null);
-  const [memuat, setMemuat] = useState(true);
-  const [galat, setGalat] = useState('');
-  const [kodeGalat, setKodeGalat] = useState('');
-  const [cek, setCek] = useState<Record<number, BarisCek>>({});
-  const [ttd, setTtd] = useState<Record<string, { nama: string; dataUrl: string | null; terkirim: boolean }>>({
-    SUPIR: { nama: '', dataUrl: null, terkirim: false },
-    PENERIMA: { nama: '', dataUrl: null, terkirim: false },
-  });
-  const [mengirim, setMengirim] = useState(false);
-  const [selesai, setSelesai] = useState<'RECEIVED' | 'RECEIVED_ISSUE' | null>(null);
 
-  const muat = useCallback(async () => {
-    setMemuat(true);
-    setGalat('');
-    const r = await apiPengiriman.terimaDetail(token);
-    if (r.status !== 'ok') {
-      setGalat(String(r.message || 'Kode penerimaan tidak bisa dibuka.'));
-      setKodeGalat(String(r.code || ''));
-      setMemuat(false);
-      return;
-    }
-    const d = r.data as unknown as DataTerima;
-    setData(d);
+  // Kode galat disimpan di ref, bukan di state, karena ia BUKAN bagian dari
+  // data: `useResource` sengaja hanya menyimpan data dan pesan galat. Kode ini
+  // hanya dipakai untuk memilih layar (kedaluwarsa / tidak dikenal / umum),
+  // jadi menyalinnya ke state akan menambah satu render tanpa menambah
+  // informasi.
+  //
+  // Yang disimpan adalah pasangan token+kode+PESAN, bukan kode saja. Alasannya
+  // nyata: `ambil` di bawah menulis ref ini pada SETIAP respons, sementara
+  // `useResource` hanya memakai respons TERBARU (penjaga generasi di
+  // `use-resource.ts`), dan komponen ini dipakai ulang saat rute berpindah ke
+  // token lain. Tanpa pencocokan, kode dari respons lama atau dari token
+  // sebelumnya bisa menempel pada pesan yang sedang tampil - mis. token yang
+  // ternyata masih sah tampil sebagai "kode sudah tidak berlaku".
+  // `kodeGalatTampil` hanya memakai kode bila token dan pesannya sama persis.
+  const kodeGalatRef = useRef<{ token: string; kode: string; pesan: string } | undefined>(
+    undefined,
+  );
 
-    // Isi awal dari pemeriksaan yang sudah tersimpan. Cabang bisa saja
-    // menutup halaman lalu membukanya lagi; memulai dari kosong berarti
-    // pekerjaannya hilang tanpa penjelasan.
-    const awal: Record<number, BarisCek> = {};
-    for (const b of d.baris) {
-      const lama = d.cek.find((c) => c.orderItemId === b.orderItemId);
-      awal[b.orderItemId] = {
-        orderItemId: b.orderItemId,
-        hasil: (lama?.hasil as Hasil) || 'SESUAI',
-        qtyNyata: lama?.qtyNyata === null || lama?.qtyNyata === undefined ? '' : String(lama.qtyNyata),
-        catatan: lama?.catatan || '',
-        fotoKey: lama?.fotoKey || '',
-      };
-    }
-    setCek(awal);
+  const { data, menyegarkan, galat, segarkan, ubah: ubahData } = useResource<DataTerima>(
+    // Kunci per TOKEN, bukan per order: halaman ini tidak tahu orderId, dan dua
+    // token berbeda untuk order yang sama tidak boleh berbagi entri cache.
+    KUNCI.terima(token),
+    async () => {
+      const r = await apiPengiriman.terimaDetail(token);
+      kodeGalatRef.current =
+        r.status === 'ok'
+          ? undefined
+          : { token, kode: String(r.code || ''), pesan: String(r.message || '') };
+      return r;
+    },
+  );
 
-    const t: Record<string, { nama: string; dataUrl: string | null; terkirim: boolean }> = {
-      SUPIR: { nama: '', dataUrl: null, terkirim: false },
-      PENERIMA: { nama: '', dataUrl: null, terkirim: false },
-    };
-    for (const s of d.ttd) {
-      if (t[s.peran]) t[s.peran] = { nama: s.nama, dataUrl: null, terkirim: true };
-    }
-    setTtd(t);
-    setMemuat(false);
-  }, [token]);
+  const [cek, setCek] = useState<Record<number, IsianCekTerima>>({});
+  const [ttd, setTtd] = useState<Record<string, TtdLokalTerima>>(() => isiTtdAwal());
+  // Penanda aksi yang sedang berjalan, sebagai HIMPUNAN bukan satu nilai.
+  // Halaman ini baru punya satu aksi (mencatat penerimaan), tetapi bentuknya
+  // disamakan dengan halaman lain supaya penambahan aksi berikutnya tidak
+  // mengulang cacat "satu slot": aksi pertama yang selesai akan menyalakan
+  // kembali tombol aksi kedua yang permintaannya MASIH berjalan.
+  const [sedangProses, setSedangProses] = useState<ReadonlySet<string>>(() => new Set());
+  // Status akhir yang sudah dicatat SESI INI, disertai tokennya. Layar
+  // "selesai" sengaja tidak diganti penyegaran: penerimaan final untuk cabang,
+  // dan tokennya sudah habis sehingga tidak ada lagi yang bisa dikerjakan di
+  // halaman ini.
+  //
+  // Tokennya ikut disimpan karena komponen ini dipakai ulang saat rute
+  // berpindah ke token lain: tanpa itu, menerima pengiriman A lalu membuka
+  // pengiriman B pada instance yang sama akan menampilkan "sudah diterima"
+  // untuk B yang belum diterima siapa pun.
+  const [selesai, setSelesai] = useState<{ token: string; status: StatusAkhirTerima } | null>(
+    null,
+  );
 
+  const efek = useMemo<EfekAksi>(
+    () => ({
+      proses: (kunci, aktif) =>
+        setSedangProses((lama) => {
+          const baru = new Set(lama);
+          if (aktif) baru.add(kunci);
+          else baru.delete(kunci);
+          return baru;
+        }),
+      galat: (pesan) => toastError(pesan),
+      sukses: (pesan) => toastSuccess(pesan),
+    }),
+    [],
+  );
+
+  // Kunci pengisian isian: `token` + jumlah baris surat. Aturannya ada di
+  // `src/lib/terima.ts` beserta alasan kenapa field lain di `DataTerima` tidak
+  // dipakai. Ringkasnya: penyegaran biasa tidak mengubah kunci ini, sehingga
+  // ketikan yang belum dikirim tidak pernah tertimpa; kunci hanya berubah bila
+  // yang dibuka benar-benar pengiriman lain.
+  const kunciIsi = kunciIsiTerima(token, data?.baris);
+  const kunciTerisiRef = useRef('');
+
+  // Isi isian SEKALI per kunci, bukan setiap `data` berubah. `data` berganti
+  // identitas pada setiap penyegaran (termasuk saat tab kembali terlihat),
+  // jadi memakai `data` sebagai pemicu akan menghapus ketikan cabang di tengah
+  // pemeriksaan - persis seperti menekan F5.
   useEffect(() => {
-    void muat();
-  }, [muat]);
+    if (!data) return;
+    if (kunciTerisiRef.current === kunciIsi) return;
+    setCek(isiCekAwal(data));
+    setTtd(isiTtdAwal(data.ttd));
+    kunciTerisiRef.current = kunciIsi;
+  }, [data, kunciIsi]);
 
-  const ubah = (orderItemId: number, ubahan: Partial<BarisCek>) => {
+  const ubah = (orderItemId: number, ubahan: Partial<IsianCekTerima>) => {
     setCek((lama) => ({
       ...lama,
-      [orderItemId]: { ...(lama[orderItemId] || { orderItemId, hasil: 'SESUAI', qtyNyata: '', catatan: '', fotoKey: '' }), ...ubahan },
+      [orderItemId]: {
+        ...(lama[orderItemId] || {
+          orderItemId,
+          hasil: 'SESUAI',
+          qtyNyata: '',
+          catatan: '',
+          fotoKey: '',
+        }),
+        ...ubahan,
+      },
     }));
   };
 
   // Unggah foto barang salah. Berkas dikecilkan dulu di perangkat: Worker
   // menolak apa pun di atas 400 KB, dan foto kamera ponsel jauh di atas itu.
+  //
+  // TIDAK memanggil penyegaran: rute ini hanya menyimpan gambar dan
+  // mengembalikan kuncinya, tanpa menulis baris pemeriksaan ke database
+  // (`pengiriman.js` baris 2435-2442). Kuncinya ditambal ke isian lokal, tempat
+  // ia memang dipakai saat penerimaan dikirim.
   const unggahFoto = async (orderItemId: number, berkas: File) => {
     try {
       const mentah = await bacaSebagaiDataUrl(berkas);
@@ -295,7 +322,8 @@ export default function Terima() {
         toastError(String(r.message || 'Foto gagal diunggah.'));
         return;
       }
-      const key = String((r.data as { fotoKey?: string })?.fotoKey || r.fotoKey || '');      if (!key) {
+      const key = String((r.data as { fotoKey?: string })?.fotoKey || r.fotoKey || '');
+      if (!key) {
         toastError('Server tidak mengembalikan kunci foto. Coba lagi.');
         return;
       }
@@ -317,12 +345,22 @@ export default function Terima() {
       toastError('Tanda tangan belum digores.');
       return;
     }
-    const r = await apiPengiriman.unggahTtd(token, peran, t.nama.trim(), t.dataUrl);
+    const nama = t.nama.trim();
+    const r = await apiPengiriman.unggahTtd(token, peran, nama, t.dataUrl);
     if (r.status !== 'ok') {
       toastError(String(r.message || 'Tanda tangan gagal disimpan.'));
       return;
     }
-    setTtd((lama) => ({ ...lama, [peran]: { ...lama[peran], terkirim: true } }));
+    // Tanda tangan SUDAH tersimpan di server (`pengiriman.js` baris 2352-2368),
+    // jadi cache juga harus tahu. Tanpa tambalan ini, membuka ulang halaman
+    // dari cache menampilkan kanvas kosong untuk peran yang sudah menandatangani,
+    // dan cabang harus menggores ulang tanda tangan yang sebenarnya sudah sah.
+    // Kunci tanda tangan hanya diambil dari respons, tidak pernah ditebak.
+    const ttdKey = String((r.data as { ttdKey?: string })?.ttdKey || r.ttdKey || '');
+    ubahData((lama) =>
+      lama ? { ...lama, ttd: tambalTtd(lama.ttd, peran, nama, ttdKey) } : undefined,
+    );
+    setTtd((lama) => ({ ...lama, [peran]: { ...lama[peran], nama, terkirim: true } }));
     toastSuccess('Tanda tangan ' + (peran === 'SUPIR' ? 'supir' : 'penerima') + ' tersimpan.');
   };
 
@@ -357,7 +395,6 @@ export default function Terima() {
       toastError('Masih ada yang harus dilengkapi: ' + kurang[0]);
       return;
     }
-    setMengirim(true);
     const baris = data.baris.map((b) => {
       const c = cek[b.orderItemId];
       return {
@@ -368,19 +405,39 @@ export default function Terima() {
         fotoKey: c.fotoKey || undefined,
       };
     });
-    const r = await apiPengiriman.terima(token, baris);
-    setMengirim(false);
-    if (r.status !== 'ok') {
-      toastError(String(r.message || 'Penerimaan gagal dicatat.'));
-      return;
-    }
-    const status = String((r.data as { status?: string })?.status || '');
-    setSelesai(status === 'RECEIVED_ISSUE' ? 'RECEIVED_ISSUE' : 'RECEIVED');
+    // Lewat `jalankanAksi` supaya klik ganda tertahan di satu tempat yang sama
+    // dengan halaman lain. `tambal` dan `gulungBalik` sengaja tidak dipakai:
+    // status akhir ditentukan server dari hasil pemeriksaan
+    // (`pengiriman.js` baris 2485 `tentukanTujuanPenerimaan`), dan menebaknya
+    // di layar berarti menampilkan "diterima lengkap" untuk kiriman berselisih.
+    // Penyegaran sesudah sukses juga tidak dijalankan: tokennya sudah diklaim,
+    // jadi permintaan berikutnya hanya akan dijawab 410.
+    const r = await jalankanAksi('terima', () => apiPengiriman.terima(token, baris), {}, efek);
+    if (!r) return;
+    const statusMentah = String((r.data as { status?: string } | null | undefined)?.status || '');
+    const akhir = statusAkhirTerima(statusMentah) ?? 'RECEIVED';
+    setSelesai({ token, status: akhir });
+    // Cache ikut ditambal dengan status dari server supaya membuka ulang token
+    // ini di sesi yang sama menampilkan layar "selesai", bukan formulir yang
+    // tidak mungkin dikirim lagi.
+    ubahData((lama) =>
+      lama ? { ...lama, order: { ...lama.order, status: akhir } } : undefined,
+    );
   };
 
   // ── tampilan ─────────────────────────────────────────────────────────
+  //
+  // Urutan layar diputuskan `pilihLayar` di `src/lib/terima.ts`, bukan oleh
+  // satu boolean pemuatan. Spinner hanya muncul saat data belum ada DAN belum
+  // ada galat; begitu data pertama tiba, halaman tidak pernah di-unmount lagi
+  // oleh penyegaran.
+  const kodeGalat = kodeGalatTampil(kodeGalatRef.current, galat, token);
+  // Status akhir hanya dipakai bila tercatat untuk TOKEN yang sedang tampil.
+  const selesaiSekarang = selesai && selesai.token === token ? selesai.status : null;
+  const statusAkhir = selesaiSekarang ?? statusAkhirTerima(data?.order.status);
+  const layar = pilihLayar({ adaData: Boolean(data), galat, statusAkhir, kodeGalat });
 
-  if (memuat) {
+  if (layar.jenis === 'memuat') {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-background px-6">
         <div className="flex items-center gap-3 text-muted-foreground">
@@ -391,7 +448,7 @@ export default function Terima() {
     );
   }
 
-  if (galat) {
+  if (layar.jenis === 'galat') {
     const habis = kodeGalat === 'GONE';
     const tidakAda = kodeGalat === 'NOT_FOUND';
     return (
@@ -416,13 +473,32 @@ export default function Terima() {
               Minta admin menerbitkan kode penerimaan baru dari halaman pengiriman.
             </p>
           )}
+          {/* Kode yang sudah habis atau tidak dikenal tidak akan berubah karena
+              dicoba lagi; hanya galat lain (jaringan, server) yang ditawari
+              tombol coba lagi. */}
+          {!habis && !tidakAda && (
+            <Button
+              type="button"
+              variant="outline"
+              className="h-11"
+              disabled={menyegarkan}
+              onClick={() => void segarkan(true)}
+            >
+              <Icon
+                name="refresh"
+                size={16}
+                className={cn('mr-2', menyegarkan && 'animate-spin')}
+              />
+              Coba lagi
+            </Button>
+          )}
         </div>
       </div>
     );
   }
 
-  if (selesai) {
-    const adaTemuan = selesai === 'RECEIVED_ISSUE';
+  if (layar.jenis === 'selesai') {
+    const adaTemuan = layar.status === 'RECEIVED_ISSUE';
     return (
       <div className="flex min-h-dvh items-center justify-center bg-background px-6">
         <div className="w-full max-w-md space-y-4 text-center">
@@ -445,9 +521,12 @@ export default function Terima() {
     );
   }
 
+  // Jaring pengaman terakhir. `pilihLayar` hanya mengembalikan "siap" bila data
+  // ada, jadi cabang ini seharusnya tidak pernah tercapai.
   if (!data) return null;
 
   const adaSelisih = data.baris.some((b) => cek[b.orderItemId]?.hasil !== 'SESUAI');
+  const sedangKirim = sedangProses.has('terima');
 
   return (
     <div className="min-h-dvh bg-background pb-32">
@@ -471,6 +550,31 @@ export default function Terima() {
       </header>
 
       <main className="mx-auto max-w-lg space-y-4 px-4 py-4">
+        {/* Galat saat data SUDAH tampil. Isian dan posisi gulir sengaja tetap
+            di layar: satu permintaan gagal bukan alasan membuang pemeriksaan
+            yang belum dikirim. Tanpa bilah ini, penyegaran yang gagal hanya
+            terlihat sebagai ikon yang berhenti berputar. */}
+        {galat && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-danger/40 bg-danger/5 px-3 py-2 text-sm text-danger">
+            <Icon name="triangle-warning" size={16} className="shrink-0" />
+            <span className="min-w-0 flex-1">{galat}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={menyegarkan}
+              onClick={() => void segarkan(true)}
+            >
+              <Icon
+                name="refresh"
+                size={14}
+                className={cn('mr-1.5', menyegarkan && 'animate-spin')}
+              />
+              Coba lagi
+            </Button>
+          </div>
+        )}
+
         {/* Data truk: yang dicocokkan cabang saat truk tiba. */}
         <section className="rounded-xl border p-3">
           <h2 className="mb-2 text-sm font-semibold">Kendaraan</h2>
@@ -509,7 +613,7 @@ export default function Terima() {
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
-                  {(Object.keys(LABEL_HASIL) as Hasil[]).map((h) => (
+                  {(Object.keys(LABEL_HASIL) as HasilTerima[]).map((h) => (
                     <button
                       key={h}
                       type="button"
@@ -649,10 +753,10 @@ export default function Terima() {
           <Button
             type="button"
             className="h-12 w-full text-base"
-            disabled={mengirim || kurang.length > 0}
+            disabled={sedangKirim || kurang.length > 0}
             onClick={() => void kirim()}
           >
-            {mengirim ? (
+            {sedangKirim ? (
               <>
                 <Icon name="spinner" size={18} className="mr-2 animate-spin" />
                 Mencatat penerimaan...

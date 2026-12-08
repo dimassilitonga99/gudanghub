@@ -22,7 +22,6 @@ const DAFTAR_KECUALIAN = [
   'Laporan.tsx',
   'Picker.tsx',
   'Rekap.tsx',
-  'Terima.tsx',
   'UserManagement.tsx',
 ];
 

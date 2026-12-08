@@ -172,6 +172,31 @@ tes('tidak ada kunci kembar', () => {
 tes('kunci detail tidak bertabrakan dengan kunci daftar', () => {
   assert.notEqual(c.KUNCI.pengirimanDetail('x'), c.KUNCI.pengirimanDaftar);
 });
+tes('kunci terima berbeda per token', () => {
+  // Halaman /terima/:token tidak tahu orderId, dan token bisa kedaluwarsa lalu
+  // dipulihkan: dua token berbeda untuk order yang sama tidak boleh berbagi
+  // entri cache, karena yang satu sudah habis dipakai dan yang lain masih sah.
+  assert.notEqual(c.KUNCI.terima('a'), c.KUNCI.terima('b'));
+  assert.ok(c.KUNCI.terima('a').includes('a'));
+  assert.notEqual(c.KUNCI.terima('x'), c.KUNCI.pengirimanDetail('x'));
+});
+tes('kunci terima tidak bertabrakan dengan kunci tetap mana pun', () => {
+  const tetap = [
+    c.KUNCI.pengirimanDaftar,
+    c.KUNCI.dashboard,
+    c.KUNCI.laporan,
+    c.KUNCI.rekap,
+    c.KUNCI.label,
+    c.KUNCI.picker,
+  ];
+  for (const k of tetap) {
+    assert.notEqual(c.KUNCI.terima(k), k);
+    assert.notEqual(c.KUNCI.terima(k), c.KUNCI.terima(''));
+  }
+  // Token kosong tetap menghasilkan kunci yang sah dan stabil; halaman
+  // menanganinya sebagai permintaan tanpa token, bukan sebagai cache global.
+  assert.equal(c.KUNCI.terima(''), 'terima:');
+});
 
 console.log('\nIDENTITAS SNAPSHOT');
 tes('baca mengembalikan objek yang SAMA bila tidak ada perubahan', () => {

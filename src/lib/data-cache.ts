@@ -198,6 +198,7 @@ export function bersihkanSemua(): void {
 export const KUNCI: {
   pengirimanDaftar: string;
   pengirimanDetail(orderId: string): string;
+  terima(token: string): string;
   dashboard: string;
   laporan: string;
   rekap: string;
@@ -207,6 +208,17 @@ export const KUNCI: {
   pengirimanDaftar: 'pengiriman:daftar',
   pengirimanDetail(orderId: string): string {
     return 'pengiriman:detail:' + orderId;
+  },
+  /**
+   * Data halaman penerimaan cabang, per TOKEN QR.
+   *
+   * Sengaja TIDAK memakai `pengirimanDetail(orderId)`: halaman `/terima/:token`
+   * tidak tahu `orderId`, dan dua token berbeda untuk order yang sama (token
+   * lama kedaluwarsa lalu diterbitkan ulang) tidak boleh berbagi entri cache -
+   * yang satu sudah habis dipakai, yang lain masih sah.
+   */
+  terima(token: string): string {
+    return 'terima:' + token;
   },
   dashboard: 'dashboard',
   laporan: 'laporan',
