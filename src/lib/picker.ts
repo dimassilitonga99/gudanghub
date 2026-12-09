@@ -419,6 +419,178 @@ export function tampilkanSkeleton(memuat: boolean, jumlahData: number): boolean 
   return memuat && jumlahData === 0;
 }
 
+/**
+ * Keadaan tampilan daftar, diputuskan di satu tempat.
+ *
+ * Sebelumnya keputusan ini tersebar sebagai tiga cabang JSX bertingkat
+ * (`kosongDanMemuat ? skeleton : galat && kosong ? galat : kosong ? pesan :
+ * daftar`). Cabang bertingkat seperti itu tidak bisa diuji tanpa peramban, dan
+ * urutannya mudah tertukar tanpa satu pun galat muncul. Di Task 8, tujuh belas
+ * mutan pada halaman lolos karena keputusan ini tidak punya penjaga perilaku.
+ *
+ * Urutan yang mengikat:
+ *
+ * 1. `memuat` tanpa data: skeleton. Ini keadaan pertama, sebelum apa pun tiba.
+ * 2. `galat` tanpa data: kartu galat. Daftar kosong TIDAK boleh tampil sebagai
+ *    "tidak ada order" - itu akan memberi tahu picker bahwa tidak ada pekerjaan
+ *    padahal server tidak pernah menjawab. Ini kelas cacat "angka 0 saat data
+ *    belum siap".
+ * 3. Daftar kosong: pesan kosong yang menjelaskan filternya.
+ * 4. Selain itu: daftar.
+ *
+ * `galat` saat data SUDAH ada sengaja tidak menggantikan daftar; pesannya
+ * tampil sebagai bilah di atasnya, dan isian picker tetap di tempatnya.
+ */
+export type KeadaanDaftarPicker = 'memuat' | 'galat' | 'kosong' | 'daftar';
+
+export function keadaanDaftarPicker(keadaan: {
+  memuat: boolean;
+  galat: string;
+  jumlahTampil: number;
+  jumlahSemua: number;
+}): KeadaanDaftarPicker {
+  const memuat = Boolean(keadaan?.memuat);
+  const galat = typeof keadaan?.galat === 'string' ? keadaan.galat : '';
+  const tampil = angkaInt(keadaan?.jumlahTampil);
+  const semua = angkaInt(keadaan?.jumlahSemua);
+  if (tampilkanSkeleton(memuat, semua)) return 'memuat';
+  if (galat && semua === 0) return 'galat';
+  if (tampil === 0) return 'kosong';
+  return 'daftar';
+}
+
+/**
+ * Apakah angka statistik boleh ditampilkan.
+ *
+ * Angka 0 hanya boleh tampil bila server benar-benar sudah menjawab. Selama
+ * muat pertama atau sesudah galat tanpa data, kartu statistik menampilkan "-":
+ * nol yang tampil sebelum data tiba membuat picker mengira tidak ada order.
+ */
+export function angkaStatistikSiap(keadaan: {
+  memuat: boolean;
+  galat: string;
+  jumlahSemua: number;
+}): boolean {
+  return !tampilkanSkeleton(Boolean(keadaan?.memuat), angkaInt(keadaan?.jumlahSemua));
+}
+
+/**
+ * Apakah tombol lapor satu order harus terkunci.
+ *
+ * Terkunci bila aksi untuk order ITU sedang berjalan. Kuncinya per order, bukan
+ * satu penanda global: setiap kartu punya tombol sendiri, dan dua laporan boleh
+ * berjalan bersamaan.
+ */
+export function tombolLaporTerkunci(
+  sedangProses: ReadonlySet<string> | null | undefined,
+  orderId: string,
+): boolean {
+  if (!sedangProses || typeof sedangProses.has !== 'function') return false;
+  return sedangProses.has(kunciAksiLapor(orderId));
+}
+
+/**
+ * Apakah picker boleh menyunting baris ini.
+ *
+ * Dua syarat, keduanya wajib: status order mengizinkan, DAN baris itu tidak
+ * sedang dikirim. Tanpa syarat kedua, picker bisa mengubah nilai di tengah
+ * pengiriman laporan, dan yang terkirim adalah campuran dua keadaan.
+ */
+export function bolehUbahBaris(
+  status: string,
+  sedangProses: ReadonlySet<string> | null | undefined,
+  orderId: string,
+): boolean {
+  if (tombolLaporTerkunci(sedangProses, orderId)) return false;
+  return bolehEditStok(status);
+}
+
+/**
+ * Salinan isian yang harus ditulis ke penyimpanan lokal dari hasil hitung baris.
+ *
+ * Mengembalikan HANYA baris yang `sinkron`-nya terisi, dan menggabungkannya ke
+ * isian yang sudah ada - bukan menggantinya. Mengganti seluruh peta akan
+ * menghapus setiap ketikan yang belum dikirim begitu satu baris disalin dari
+ * server.
+ */
+export function gabungSinkronPicker(
+  lama: Record<string, PickerItemData> | null | undefined,
+  hasil: Record<string, Array<{ sinkron: { value: string; history: RiwayatPicker[] } | null }>> | null | undefined,
+): Record<string, PickerItemData> {
+  const dasar = lama && typeof lama === 'object' && !Array.isArray(lama) ? lama : {};
+  const peta = hasil && typeof hasil === 'object' && !Array.isArray(hasil) ? hasil : {};
+  const tambahan: Record<string, PickerItemData> = {};
+  for (const orderId of Object.keys(peta)) {
+    const baris = Array.isArray(peta[orderId]) ? peta[orderId] : [];
+    baris.forEach((row, idx) => {
+      if (!row || !row.sinkron) return;
+      tambahan[kunciItemPicker(orderId, idx)] = {
+        value: row.sinkron.value,
+        locked: true,
+        history: row.sinkron.history,
+      };
+    });
+  }
+  if (Object.keys(tambahan).length === 0) return dasar;
+  return { ...dasar, ...tambahan };
+}
+
+/**
+ * Hasil `ambil` untuk daftar picker: saring cabang, dan JANGAN telan galat.
+ *
+ * Penyaringan cabang adalah BATAS KEAMANAN, bukan kosmetik: daftar izin kosong
+ * harus menghasilkan daftar kosong, bukan seluruh order. Sebelumnya keputusan
+ * ini hidup di dalam `ambil` di halaman, dan mutan yang melewatinya lolos
+ * seluruh tes karena tesnya hanya mencari teks `saringCabang(...)`.
+ *
+ * Galat TIDAK boleh diubah menjadi `status: 'ok'` dengan data kosong: itu
+ * membuat halaman menampilkan "tidak ada order" padahal server tidak pernah
+ * menjawab - kelas cacat "angka 0 saat data belum siap".
+ */
+export function petakanHasilPicker(
+  hasil: { status: string; data?: unknown },
+  assignedCabang: readonly string[] | null | undefined,
+): { status: string; data: Order[] } {
+  if (!hasil || hasil.status !== 'ok') return { status: 'error', data: [] };
+  const semua = Array.isArray(hasil.data) ? (hasil.data as Order[]) : [];
+  return { status: 'ok', data: saringCabang(semua, assignedCabang) };
+}
+
+/**
+ * Apakah daftar order perlu diambil ulang karena daftar cabang berubah.
+ *
+ * `useResource` menyimpan `ambil` di ref, jadi perubahan daftar cabang TIDAK
+ * memicu muat ulang dengan sendirinya. Tanpa pemeriksaan ini, cabang yang baru
+ * muncul setelah `getCabang` menjawab tidak pernah masuk daftar.
+ *
+ * Penjagaan "hanya bila berubah" penting: tanpa itu efek akan menyegarkan pada
+ * setiap render dan berputar tanpa henti.
+ */
+export function perluSegarkanCabang(kunciLama: string, kunciBaru: string): boolean {
+  return kunciLama !== kunciBaru;
+}
+
+/** Rencana penulisan isian hasil salinan server. */
+export interface RencanaSinkron {
+  perluTulis: boolean;
+  data: Record<string, PickerItemData>;
+}
+
+/**
+ * Putuskan apakah hasil salinan server perlu ditulis ke penyimpanan lokal.
+ *
+ * `perluTulis` memakai IDENTITAS objek, bukan perbandingan dalam: halaman
+ * memakainya untuk menghindari penulisan `localStorage` setiap render.
+ */
+export function rencanaSinkron(
+  lama: Record<string, PickerItemData> | null | undefined,
+  hasil: Record<string, Array<{ sinkron: { value: string; history: RiwayatPicker[] } | null }>> | null | undefined,
+): RencanaSinkron {
+  const baru = gabungSinkronPicker(lama, hasil);
+  const dasar = lama && typeof lama === 'object' && !Array.isArray(lama) ? lama : {};
+  return { perluTulis: baru !== dasar, data: baru };
+}
+
 /** Satu baris laporan yang dikirim ke `pickerVerify`. */
 export interface BarisLaporanPicker {
   index: number;
@@ -452,6 +624,61 @@ export function susunBarisLaporan(
       lastEdit: data.history.length > 0 ? data.history[data.history.length - 1].time : '',
     };
   });
+}
+
+/** Permintaan `pickerVerify` yang siap dikirim. */
+export interface PermintaanLaporanPicker {
+  orderId: string;
+  pickerUsername: string;
+  pickerNama: string;
+  stokData: BarisLaporanPicker[];
+  pickerNote: string;
+}
+
+/**
+ * Susun isi permintaan laporan dari keadaan halaman.
+ *
+ * Dipisah supaya bentuk permintaan bisa diuji tanpa peramban. Kalau halaman
+ * merakitnya sendiri, mutan yang mengirim `stokData: []` atau menukar nama
+ * pengguna tidak terdeteksi tes mana pun - dan laporan kosong tetap diterima
+ * server sebagai laporan sah.
+ */
+export function susunPermintaanLaporan(
+  orderId: string,
+  details: DetailItem[] | null | undefined,
+  isian: Record<string, PickerItemData> | null | undefined,
+  pengguna: { username?: string; nama?: string } | null | undefined,
+  catatan: string,
+): PermintaanLaporanPicker {
+  const namaPengguna = String(pengguna?.username || '');
+  return {
+    orderId,
+    pickerUsername: namaPengguna,
+    pickerNama: String(pengguna?.nama || namaPengguna),
+    stokData: susunBarisLaporan(orderId, details, isian),
+    pickerNote: String(catatan || ''),
+  };
+}
+
+/**
+ * Apakah laporan boleh dikirim, dan bila tidak, apa pesannya.
+ *
+ * Membungkus `periksaSiapLapor` menjadi satu gerbang yang dipakai halaman.
+ * Sebelumnya halaman memanggil `if (!siap.boleh) { ...; return; }` sendiri, dan
+ * mutan yang menghapus penjaga itu lolos seluruh tes.
+ */
+export function gerbangLapor(
+  orderId: string,
+  details: DetailItem[] | null | undefined,
+  isian: Record<string, PickerItemData> | null | undefined,
+): { bolehKirim: boolean; pesan: string; filledCount: number; total: number } {
+  const siap = periksaSiapLapor(orderId, details, isian);
+  return {
+    bolehKirim: siap.boleh,
+    pesan: siap.alasan,
+    filledCount: siap.filledCount,
+    total: siap.total,
+  };
 }
 
 /** Hasil pemeriksaan kelengkapan sebelum laporan dikirim. */

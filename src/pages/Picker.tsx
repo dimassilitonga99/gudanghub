@@ -31,25 +31,29 @@ import { useResource } from '@/lib/use-resource';
 import { jalankanAksi, type EfekAksi } from '@/lib/aksi';
 import { type Order } from '@/lib/config';
 import {
-  bolehEditStok,
+  angkaStatistikSiap,
+  bolehUbahBaris,
   catatanPicker,
   detailOrder,
+  gerbangLapor,
   hitungBarisPicker,
   hitungPerToko,
   hitungStatistik,
+  keadaanDaftarPicker,
   kunciAksiLapor,
   kunciItemPicker,
   laporanSudahAda,
+  perluSegarkanCabang,
   persenTerisi,
   pesanKosong,
-  periksaSiapLapor,
+  petakanHasilPicker,
+  rencanaSinkron,
   rentangCepat,
-  saringCabang,
   saringDaftar,
   statusOrder,
-  susunBarisLaporan,
+  susunPermintaanLaporan,
   tampilanStatus,
-  tampilkanSkeleton,
+  tombolLaporTerkunci,
   urutkanTerbaru,
   warnaProgres,
   type PickerItemData,
@@ -139,20 +143,15 @@ export default function Picker() {
   // Daftar order picker. Kunci cache-nya TERPISAH dari daftar pengiriman -
   // bentuk data kedua aksi Worker itu berbeda (lihat kepala berkas).
   //
-  // Penyaringan cabang dilakukan di dalam `ambil`, bukan saat render: hasilnya
-  // ikut tersimpan di cache, sehingga halaman lain yang memakai kunci sama
-  // tidak perlu mengulang pekerjaan yang sama.
-  //
-  // `awal: []` dipakai supaya `memuat` tidak pernah benar setelah efek pertama,
-  // sehingga skeleton tidak berkedip setiap kali tab kembali terlihat. Daftar
-  // kosong sekejap lebih baik daripada empat skeleton besar yang muncul-hilang.
+  // Penyaringan cabang dan penanganan galat diputuskan `petakanHasilPicker`
+  // (fungsi murni, teruji). Penyaringan itu BATAS KEAMANAN: daftar izin kosong
+  // harus menghasilkan daftar kosong, bukan seluruh order - dan mutan yang
+  // melewatinya dulu lolos semua tes karena tesnya hanya mencari teks.
   const { data: semuaOrder, memuat, menyegarkan, galat, segarkan } = useResource<Order[]>(
     KUNCI.pickerDaftar,
     async () => {
       const r = await ordersApi.getAll({ cache: false });
-      if (r.status !== 'ok') return r;
-      const semua = (r.data as Order[] | undefined) || [];
-      return { ...r, data: saringCabang(semua, assignedCabang) };
+      return petakanHasilPicker(r, assignedCabang);
     },
     { awal: [] },
   );
@@ -168,7 +167,7 @@ export default function Picker() {
   const kunciCabang = assignedCabang.join(',');
   const kunciCabangRef = useRef(kunciCabang);
   useEffect(() => {
-    if (kunciCabangRef.current === kunciCabang) return;
+    if (!perluSegarkanCabang(kunciCabangRef.current, kunciCabang)) return;
     kunciCabangRef.current = kunciCabang;
     void segarkan(true);
   }, [kunciCabang, segarkan]);
@@ -220,22 +219,19 @@ export default function Picker() {
   // tengah render; sekarang di efek supaya render tetap murni. Penjagaan
   // "hanya bila belum disentuh dan lokalnya masih kosong" ada di
   // `hitungBarisPicker`, jadi efek ini tidak pernah menimpa ketikan.
+  //
+  // Penggabungannya lewat `rencanaSinkron` (fungsi murni, teruji), yang di
+  // dalamnya memanggil `gabungSinkronPicker`: isian yang SUDAH ADA digabung,
+  // bukan diganti. Mengganti seluruh peta akan menghapus setiap ketikan yang
+  // belum dikirim begitu satu baris disalin.
   useEffect(() => {
-    const tambahan: Record<string, PickerItemData> = {};
+    const hasil: Record<string, ReturnType<typeof hitungBarisPicker>[]> = {};
     for (const order of filtered) {
-      const orderId = String(order.ORDER_ID);
-      const baris = barisTampil[orderId] || [];
-      baris.forEach((row, idx) => {
-        if (!row.sinkron) return;
-        tambahan[kunciItemPicker(orderId, idx)] = {
-          value: row.sinkron.value,
-          locked: true,
-          history: row.sinkron.history,
-        };
-      });
+      hasil[String(order.ORDER_ID)] = barisTampil[String(order.ORDER_ID)] || [];
     }
-    if (Object.keys(tambahan).length === 0) return;
-    savePickerData({ ...pickerDataRef.current, ...tambahan });
+    const rencana = rencanaSinkron(pickerDataRef.current, hasil);
+    if (!rencana.perluTulis) return;
+    savePickerData(rencana.data);
   }, [filtered, barisTampil, savePickerData]);
 
   const setItemValue = useCallback(
@@ -291,22 +287,32 @@ export default function Picker() {
   const submitPicked = async (order: Order) => {
     const orderId = String(order.ORDER_ID);
     const details = detailOrder(order);
-    const stokData = susunBarisLaporan(orderId, details, pickerDataRef.current);
-    const siap = periksaSiapLapor(orderId, details, pickerDataRef.current);
+    // Gerbang tunggal: `gerbangLapor` membungkus `periksaSiapLapor`, sehingga
+    // laporan parsial tidak bisa lolos lewat jalur lain di halaman ini.
+    const gerbang = gerbangLapor(orderId, details, pickerDataRef.current);
 
-    if (!siap.boleh) {
-      toast.warning(siap.alasan, { duration: 5000 });
+    if (!gerbang.bolehKirim) {
+      toast.warning(gerbang.pesan, { duration: 5000 });
       return;
     }
 
     const status = statusOrder(order);
     const isResubmit = laporanSudahAda(status);
     const pickerNoteText = pickerNote[orderId] ?? getPickerNote(order);
+    // Bentuk permintaan dirakit fungsi murni supaya mutan yang mengirim
+    // `stokData` kosong atau menukar nama pengguna tertangkap tes.
+    const permintaan = susunPermintaanLaporan(
+      orderId,
+      details,
+      pickerDataRef.current,
+      session,
+      pickerNoteText,
+    );
 
     const ok = await confirm({
       icon: isResubmit ? 'refresh' : 'clipboard-list',
       title: isResubmit ? 'Perbarui Laporan Stok?' : 'Kirim Laporan Stok?',
-      message: `Order ${orderId}\n\n${siap.filledCount} dari ${siap.total} item sudah diisi.\n\n${
+      message: `Order ${orderId}\n\n${gerbang.filledCount} dari ${gerbang.total} item sudah diisi.\n\n${
         isResubmit
           ? 'Laporan akan diperbarui dan tetap menunggu review Admin.'
           : 'Status akan berubah menjadi STOCK_CHECK dan Admin akan meninjau.'
@@ -327,15 +333,13 @@ export default function Picker() {
     const r = await jalankanAksi(
       kunciAksiLapor(orderId),
       async () => {
+        // Objek permintaan dikirim UTUH, bukan disalin field per field. Salinan
+        // per field adalah kelas cacat yang sudah pernah terjadi: satu field
+        // yang tertukar atau dikosongkan tidak menimbulkan galat apa pun, dan
+        // server tetap menerimanya sebagai laporan sah.
         const hasil = await callApi(
           'pickerVerify',
-          {
-            orderId,
-            pickerUsername: session?.username || '',
-            pickerNama: session?.nama || session?.username || '',
-            stokData,
-            pickerNote: pickerNoteText,
-          },
+          { ...permintaan },
           { dedupe: false, timeout: 30000 },
         );
         return { ...hasil, status: hasil.status === 'ok' ? ('ok' as const) : ('error' as const) };
@@ -358,7 +362,18 @@ export default function Picker() {
     });
   }, [filter, filterToko, filterDateFrom, filterDateTo, cabangMap]);
 
-  const kosongDanMemuat = tampilkanSkeleton(memuat, allOrders.length);
+  // Seluruh keputusan "apa yang tampil" diambil dari satu fungsi murni di
+  // `src/lib/picker.ts`. Cabang bertingkat di JSX tidak bisa diuji tanpa
+  // peramban, dan urutannya mudah tertukar tanpa satu pun galat muncul.
+  const keadaanDaftar = keadaanDaftarPicker({
+    memuat,
+    galat,
+    jumlahTampil: filtered.length,
+    jumlahSemua: allOrders.length,
+  });
+  const angkaSiap = angkaStatistikSiap({ memuat, galat, jumlahSemua: allOrders.length });
+
+  const kosongDanMemuat = !angkaSiap;
 
   return (
     <div className="space-y-5">
@@ -516,14 +531,14 @@ export default function Picker() {
         ))}
       </div>
 
-      {/* ORDER LIST */}
-      {kosongDanMemuat ? (
+      {/* ORDER LIST. Cabangnya diputuskan `keadaanDaftarPicker`, bukan di sini. */}
+      {keadaanDaftar === 'memuat' ? (
         <div className="space-y-2">
           {[...Array(4)].map((_, i) => (
             <Skeleton key={i} className="h-32 w-full" />
           ))}
         </div>
-      ) : galat && allOrders.length === 0 ? (
+      ) : keadaanDaftar === 'galat' ? (
         <Card>
           <CardContent className="py-10 text-center">
             <Icon name="triangle-warning" size={40} className="mx-auto mb-2 text-danger" />
@@ -539,7 +554,7 @@ export default function Picker() {
             </Button>
           </CardContent>
         </Card>
-      ) : filtered.length === 0 ? (
+      ) : keadaanDaftar === 'kosong' ? (
         <Card>
           <CardContent className="py-10 text-center">
             <Icon name="package" size={40} className="mx-auto mb-2 text-muted" />
@@ -560,14 +575,15 @@ export default function Picker() {
             const details = detailOrder(order);
             const baris = barisTampil[orderId] || [];
             // Picker boleh mengisi/memperbaiki laporan selama order belum
-            // ditinjau admin. PICKED adalah status lama: masih bisa diperbaiki
-            // supaya order yang terdampar tidak terkunci tanpa jalan keluar.
-            const canEdit = bolehEditStok(status);
+            // ditinjau admin DAN laporan order itu tidak sedang dikirim.
+            // PICKED adalah status lama: masih bisa diperbaiki supaya order
+            // yang terdampar tidak terkunci tanpa jalan keluar.
+            const canEdit = bolehUbahBaris(status, sedangProses, orderId);
 
             const filledItems = baris.filter((row) => row.isFilled).length;
             const progressPct = persenTerisi(filledItems, details.length);
             const progressColor = warnaProgres(progressPct);
-            const sedangLapor = sedangProses.has(kunciAksiLapor(orderId));
+            const sedangLapor = tombolLaporTerkunci(sedangProses, orderId);
 
             return (
               <Card key={orderId}>

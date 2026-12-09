@@ -883,14 +883,52 @@ tes('laporan dikirim lewat jalankanAksi dengan penanda HIMPUNAN', () => {
 });
 
 tes('penyaringan, pengurutan, dan kelengkapan memakai aturan bersama', () => {
-  assert.ok(halaman.includes('saringCabang(semua, assignedCabang)'), 'saring cabang wajib dipakai');
+  // Asersi di bawah mencocokkan PERNYATAAN UTUH, bukan potongan nama fungsi.
+  // Itu bukan kerapian: mutan `void petakanHasilPicker(...); return {...}`
+  // tetap memuat teks `petakanHasilPicker(r, assignedCabang)`, jadi asersi
+  // berbasis nama fungsi meloloskannya - persis yang terjadi di review Task 8
+  // (17 dari 26 mutan perilaku lolos). Dengan `return ...;` ikut dicocokkan,
+  // mutan yang membuang hasil fungsi tidak punya tempat bersembunyi.
+  assert.ok(
+    halaman.includes('return petakanHasilPicker(r, assignedCabang);'),
+    'penyaringan cabang wajib DIPAKAI hasilnya, bukan sekadar dipanggil',
+  );
   assert.ok(halaman.includes('urutkanTerbaru(semuaOrder'), 'pengurutan wajib lewat aturan bersama');
   assert.ok(halaman.includes('saringDaftar(allOrders'), 'filter wajib lewat aturan bersama');
-  assert.ok(halaman.includes('periksaSiapLapor(orderId, details'), 'kelengkapan wajib lewat aturan bersama');
-  assert.ok(halaman.includes('susunBarisLaporan(orderId, details'), 'isi laporan wajib lewat aturan bersama');
+  assert.ok(
+    halaman.includes('const gerbang = gerbangLapor(orderId, details, pickerDataRef.current);'),
+    'kelengkapan wajib lewat aturan bersama',
+  );
+  assert.ok(
+    halaman.includes('const permintaan = susunPermintaanLaporan('),
+    'isi laporan wajib dirakit aturan bersama',
+  );
   assert.ok(halaman.includes('tampilanStatus(status)'), 'tampilan status wajib lewat aturan bersama');
   assert.ok(halaman.includes('statusOrder(order)'), 'status wajib dibaca lewat aturan bersama');
-  assert.ok(halaman.includes('tampilkanSkeleton(memuat, allOrders.length)'), 'skeleton wajib lewat aturan bersama');
+  assert.ok(
+    halaman.includes('const keadaanDaftar = keadaanDaftarPicker({'),
+    'pemilihan tampilan daftar wajib lewat aturan bersama, bukan cabang JSX bertingkat',
+  );
+  assert.ok(
+    halaman.includes('const angkaSiap = angkaStatistikSiap({'),
+    'kesiapan angka statistik wajib lewat aturan bersama',
+  );
+  assert.ok(
+    halaman.includes('const sedangLapor = tombolLaporTerkunci(sedangProses, orderId);'),
+    'kunci tombol lapor wajib lewat aturan bersama',
+  );
+  assert.ok(
+    halaman.includes('const canEdit = bolehUbahBaris(status, sedangProses, orderId);'),
+    'izin sunting baris wajib lewat aturan bersama',
+  );
+  assert.ok(
+    halaman.includes('const rencana = rencanaSinkron(pickerDataRef.current, hasil);'),
+    'penyalinan nilai server wajib DIPAKAI hasilnya, bukan sekadar dipanggil',
+  );
+  assert.ok(
+    halaman.includes('if (!perluSegarkanCabang(kunciCabangRef.current, kunciCabang)) return;'),
+    'penyegaran saat daftar cabang berubah wajib lewat aturan bersama',
+  );
   assert.ok(
     halaman.includes('dari: filterDateFrom,\n        sampai: filterDateTo,'),
     'rentang tanggal filter wajib diteruskan ke aturan bersama',
@@ -905,6 +943,46 @@ tes('penyaringan, pengurutan, dan kelengkapan memakai aturan bersama', () => {
   );
 });
 
+tes('gerbang lapor menahan pengiriman dan penanda proses dilepas', () => {
+  // Dua penjaga yang, kalau hilang, TIDAK menimbulkan galat: laporan parsial
+  // tetap terkirim, dan tombol order yang gagal tetap terkunci selamanya.
+  assert.ok(
+    halaman.includes('if (!gerbang.bolehKirim) {'),
+    'gerbang lapor wajib menahan pengiriman',
+  );
+  assert.ok(
+    halaman.includes('else baru.delete(kunci);'),
+    'penanda proses wajib dilepas saat aksi selesai',
+  );
+});
+
+tes('permintaan laporan dikirim UTUH, bukan disalin per field', () => {
+  // Salinan per field adalah kelas cacat yang sudah terjadi: satu field yang
+  // tertukar atau dikosongkan tidak menimbulkan galat, dan server tetap
+  // menerimanya. Objek utuh membuat field tidak bisa hilang satu per satu.
+  assert.ok(
+    halaman.includes("callApi(\n          'pickerVerify',\n          { ...permintaan },"),
+    'permintaan laporan wajib dikirim sebagai objek utuh',
+  );
+  assert.ok(
+    !/stokData:\s*\[\]/.test(halaman),
+    'stokData tidak boleh dikirim kosong',
+  );
+  // Objek utuh saja belum cukup: `{ ...permintaan, stokData: [] }` juga
+  // "objek utuh". Yang menutup celah itu adalah larangan menyebut nama field
+  // di payload - field hanya boleh datang dari `susunPermintaanLaporan`.
+  const blokKirim = halaman.slice(
+    halaman.indexOf("callApi(\n          'pickerVerify'"),
+    halaman.indexOf('{ dedupe: false, timeout: 30000 }'),
+  );
+  for (const field of ['stokData:', 'pickerNote:', 'pickerNama:', 'pickerUsername:', 'orderId:']) {
+    assert.ok(
+      !blokKirim.includes(field),
+      `payload laporan tidak boleh menimpa field ${field} sendiri`,
+    );
+  }
+});
+
 tes('nilai baris dan isi laporan dihitung DENGAN isian lokal', () => {
   // Baris ini menjaga WIRING, bukan logikanya: logikanya diuji sebagai fungsi
   // murni di atas. Kalau halaman memanggil aturan bersama tanpa isian lokal,
@@ -915,11 +993,11 @@ tes('nilai baris dan isi laporan dihitung DENGAN isian lokal', () => {
     'nilai baris wajib dihitung dari isian lokal',
   );
   assert.ok(
-    halaman.includes('susunBarisLaporan(orderId, details, pickerDataRef.current)'),
+    halaman.includes('susunPermintaanLaporan(\n      orderId,\n      details,\n      pickerDataRef.current,'),
     'isi laporan wajib disusun dari isian lokal',
   );
   assert.ok(
-    halaman.includes('periksaSiapLapor(orderId, details, pickerDataRef.current)'),
+    halaman.includes('gerbangLapor(orderId, details, pickerDataRef.current)'),
     'kelengkapan wajib diperiksa dari isian lokal',
   );
 });
@@ -941,6 +1019,265 @@ tes('penyegaran dijalankan sesudah laporan berhasil', () => {
 
 tes('tidak ada `as any`', () => {
   assert.ok(!halaman.includes('as any'), 'cast `as any` dilarang');
+});
+
+console.log('\nKEADAAN TAMPILAN DAFTAR');
+
+tes('muat pertama tanpa data menampilkan skeleton', () => {
+  assert.equal(
+    p.keadaanDaftarPicker({ memuat: true, galat: '', jumlahTampil: 0, jumlahSemua: 0 }),
+    'memuat',
+  );
+});
+
+tes('galat tanpa data menampilkan galat, BUKAN pesan kosong', () => {
+  // Ini kelas cacat "angka 0 saat data belum siap": kalau galat kalah oleh
+  // cabang kosong, picker diberi tahu "tidak ada order" padahal server tidak
+  // pernah menjawab, dan ia mengira tidak ada pekerjaan.
+  assert.equal(
+    p.keadaanDaftarPicker({ memuat: false, galat: 'putus', jumlahTampil: 0, jumlahSemua: 0 }),
+    'galat',
+  );
+});
+
+tes('galat saat data sudah ada tetap menampilkan daftar', () => {
+  // Satu permintaan gagal bukan alasan membuang daftar dan isian yang ada.
+  assert.equal(
+    p.keadaanDaftarPicker({ memuat: false, galat: 'putus', jumlahTampil: 3, jumlahSemua: 3 }),
+    'daftar',
+  );
+});
+
+tes('tanpa galat dan tanpa hasil filter menampilkan pesan kosong', () => {
+  // Server menjawab, tetapi filter tidak menyisakan satu order pun: pesan yang
+  // menjelaskan filternya, bukan skeleton dan bukan galat.
+  assert.equal(
+    p.keadaanDaftarPicker({ memuat: false, galat: '', jumlahTampil: 0, jumlahSemua: 5 }),
+    'kosong',
+  );
+});
+
+tes('skeleton hanya bila belum ada data sama sekali', () => {
+  // `memuat` saja tidak cukup: penyegaran berikutnya tidak boleh mengganti
+  // daftar dengan skeleton.
+  assert.equal(
+    p.keadaanDaftarPicker({ memuat: true, galat: '', jumlahTampil: 0, jumlahSemua: 4 }),
+    'kosong',
+  );
+});
+
+tes('angka statistik tidak tampil sebelum data pertama tiba', () => {
+  assert.equal(p.angkaStatistikSiap({ memuat: true, galat: '', jumlahSemua: 0 }), false);
+});
+
+tes('angka statistik tampil sesudah data pertama tiba', () => {
+  assert.equal(p.angkaStatistikSiap({ memuat: false, galat: '', jumlahSemua: 0 }), true);
+  assert.equal(p.angkaStatistikSiap({ memuat: true, galat: '', jumlahSemua: 3 }), true);
+});
+
+console.log('\nKUNCI TOMBOL DAN IZIN SUNTING');
+
+tes('tombol lapor terkunci hanya untuk order yang sedang dikirim', () => {
+  // Kuncinya PER ORDER. Satu penanda global akan mematikan tombol order lain
+  // yang tidak sedang dikirim, dan menyalakan kembali tombol yang masih jalan
+  // begitu aksi pertama selesai.
+  const proses = new Set(['lapor-A']);
+  assert.equal(p.tombolLaporTerkunci(proses, 'A'), true);
+  assert.equal(p.tombolLaporTerkunci(proses, 'B'), false);
+});
+
+tes('tombol lapor tidak terkunci tanpa aksi berjalan', () => {
+  assert.equal(p.tombolLaporTerkunci(new Set(), 'A'), false);
+  assert.equal(p.tombolLaporTerkunci(null, 'A'), false);
+  assert.equal(p.tombolLaporTerkunci(undefined, 'A'), false);
+});
+
+tes('baris tidak boleh disunting saat laporannya sedang dikirim', () => {
+  // Tanpa syarat ini, picker bisa mengubah nilai di tengah pengiriman dan yang
+  // terkirim adalah campuran dua keadaan.
+  assert.equal(p.bolehUbahBaris('PENDING', new Set(['lapor-A']), 'A'), false);
+});
+
+tes('baris boleh disunting pada status yang mengizinkan', () => {
+  for (const status of ['PENDING', 'STOCK_CHECK', 'PICKED']) {
+    assert.equal(p.bolehUbahBaris(status, new Set(), 'A'), true, status);
+  }
+});
+
+tes('baris tidak boleh disunting pada status di luar rantai picker', () => {
+  // Status asing TIDAK boleh dianggap boleh diedit: itu arah salah yang
+  // menguntungkan.
+  for (const status of ['REVIEW', 'APPROVED', 'SHIPPED', 'COMPLETED', '', 'ENTAH']) {
+    assert.equal(p.bolehUbahBaris(status, new Set(), 'A'), false, status);
+  }
+});
+
+console.log('\nPENGGABUNGAN NILAI SERVER');
+
+tes('nilai server digabung, bukan mengganti isian yang sudah ada', () => {
+  // Mengganti seluruh peta menghapus setiap ketikan yang belum dikirim begitu
+  // satu baris disalin dari server - persis cacat yang halaman ini perbaiki.
+  //
+  // Baris yang punya `sinkron` memang baris yang BELUM disentuh (dijaga
+  // `hitungBarisPicker`), jadi kuncinya tidak pernah bertabrakan dengan ketikan.
+  // Yang diuji di sini: baris LAIN yang sudah berisi ketikan tidak ikut hilang.
+  const lama = { A_0: { value: 'ketikan', locked: true, history: [] } };
+  const hasil = {
+    A: [{ sinkron: null }, { sinkron: { value: '9', history: [] } }],
+  };
+  const baru = p.gabungSinkronPicker(lama, hasil);
+  assert.equal(baru.A_0.value, 'ketikan', 'ketikan lama tidak boleh hilang');
+  assert.equal(baru.A_1.value, '9', 'baris yang disalin wajib masuk');
+});
+
+tes('baris tanpa sinkron tidak menulis apa pun', () => {
+  const lama = { 'A_0': { value: 'x', locked: false, history: [] } };
+  const baru = p.gabungSinkronPicker(lama, { A: [{ sinkron: null }] });
+  assert.equal(baru, lama, 'tanpa sinkron, peta lama dikembalikan apa adanya');
+});
+
+tes('tanpa hasil sinkron, objek lama dikembalikan agar tidak memicu tulis', () => {
+  // Identitas objek dipakai halaman untuk memutuskan apakah perlu menyimpan.
+  // Mengembalikan salinan baru akan menulis localStorage setiap render.
+  const lama = { 'A_0': { value: 'x', locked: false, history: [] } };
+  assert.equal(p.gabungSinkronPicker(lama, {}), lama);
+  assert.equal(p.gabungSinkronPicker(lama, null), lama);
+});
+
+tes('sumber tidak terduga tidak melempar', () => {
+  assert.deepEqual(p.gabungSinkronPicker(null, null), {});
+  assert.deepEqual(p.gabungSinkronPicker(undefined, { A: 'bukan array' }), {});
+});
+
+console.log('\nHASIL AMBIL DAFTAR (BATAS KEAMANAN)');
+
+tes('hasil sukses disaring ke cabang yang diizinkan', () => {
+  const hasil = p.petakanHasilPicker(
+    { status: 'ok', data: [{ ORDER_ID: 'A', ID_CABANG: 'CB1' }, { ORDER_ID: 'B', ID_CABANG: 'CB2' }] },
+    ['CB1'],
+  );
+  assert.equal(hasil.status, 'ok');
+  assert.deepEqual(hasil.data.map((o) => o.ORDER_ID), ['A']);
+});
+
+tes('daftar izin KOSONG menghasilkan daftar kosong, bukan semua order', () => {
+  // Ini batas keamanan. Mutan yang melewati penyaringan akan menampilkan order
+  // semua cabang, dan tidak ada galat apa pun yang muncul.
+  const hasil = p.petakanHasilPicker(
+    { status: 'ok', data: [{ ORDER_ID: 'A', ID_CABANG: 'CB1' }] },
+    [],
+  );
+  assert.deepEqual(hasil.data, []);
+});
+
+tes('galat server TIDAK ditelan menjadi data kosong', () => {
+  // Kalau galat diubah menjadi status ok + data kosong, halaman menampilkan
+  // "tidak ada order" padahal server tidak pernah menjawab.
+  const hasil = p.petakanHasilPicker({ status: 'error', message: 'putus' }, ['CB1']);
+  assert.equal(hasil.status, 'error');
+  assert.deepEqual(hasil.data, []);
+});
+
+tes('status selain ok diperlakukan sebagai gagal', () => {
+  for (const status of ['', 'gagal', 'ERROR', 'ok ']) {
+    assert.equal(p.petakanHasilPicker({ status, data: [] }, ['CB1']).status, 'error', status);
+  }
+});
+
+tes('data yang bukan array menjadi daftar kosong, bukan melempar', () => {
+  assert.deepEqual(p.petakanHasilPicker({ status: 'ok', data: null }, ['CB1']).data, []);
+  assert.deepEqual(p.petakanHasilPicker({ status: 'ok', data: 'x' }, ['CB1']).data, []);
+});
+
+console.log('\nPENYEGARAN SAAT DAFTAR CABANG BERUBAH');
+
+tes('daftar cabang berubah memicu penyegaran', () => {
+  assert.equal(p.perluSegarkanCabang('CB1,CB2', 'CB1,CB2,CB3'), true);
+});
+
+tes('daftar cabang sama TIDAK memicu penyegaran', () => {
+  // Tanpa ini, efek menyegarkan pada setiap render dan berputar tanpa henti.
+  assert.equal(p.perluSegarkanCabang('CB1,CB2', 'CB1,CB2'), false);
+  assert.equal(p.perluSegarkanCabang('', ''), false);
+});
+
+console.log('\nRENCANA PENULISAN ISIAN');
+
+tes('rencana menulis hanya bila ada baris yang disalin', () => {
+  const lama = { A_0: { value: 'x', locked: true, history: [] } };
+  const tanpa = p.rencanaSinkron(lama, { A: [{ sinkron: null }] });
+  assert.equal(tanpa.perluTulis, false);
+  assert.equal(tanpa.data, lama, 'objek lama dikembalikan agar tidak memicu tulis');
+  const dengan = p.rencanaSinkron(lama, { A: [{ sinkron: null }, { sinkron: { value: '9', history: [] } }] });
+  assert.equal(dengan.perluTulis, true);
+  assert.equal(dengan.data.A_0.value, 'x', 'ketikan lama tetap ada');
+  assert.equal(dengan.data.A_1.value, '9');
+});
+
+console.log('\nPERMINTAAN LAPORAN');
+
+tes('permintaan laporan memakai isian lokal, bukan daftar kosong', () => {
+  // Mutan yang mengirim `stokData: []` tetap diterima server sebagai laporan
+  // sah, jadi hanya tes bentuk permintaan yang bisa menangkapnya.
+  const isian = { A_0: { value: '7', locked: true, history: [] } };
+  const minta = p.susunPermintaanLaporan(
+    'A',
+    [{ KODE_BARANG: 'k1', QTY: 5 }],
+    isian,
+    { username: 'rius', nama: 'Rius' },
+    'catatan',
+  );
+  assert.equal(minta.orderId, 'A');
+  assert.equal(minta.stokData.length, 1);
+  assert.equal(minta.stokData[0].stokPicker, '7');
+  assert.equal(minta.pickerNote, 'catatan');
+});
+
+tes('nama pengguna jatuh ke username bila nama kosong', () => {
+  const minta = p.susunPermintaanLaporan('A', [], {}, { username: 'rius' }, '');
+  assert.equal(minta.pickerUsername, 'rius');
+  assert.equal(minta.pickerNama, 'rius');
+});
+
+tes('permintaan tanpa pengguna tidak menghasilkan undefined', () => {
+  const minta = p.susunPermintaanLaporan('A', [], {}, null, undefined);
+  assert.equal(minta.pickerUsername, '');
+  assert.equal(minta.pickerNama, '');
+  assert.equal(minta.pickerNote, '');
+});
+
+console.log('\nGERBANG LAPOR');
+
+tes('gerbang menolak laporan tanpa satu pun isian', () => {
+  const g = p.gerbangLapor('A', [{ KODE_BARANG: 'k1', QTY: 5 }], {});
+  assert.equal(g.bolehKirim, false);
+  assert.ok(g.pesan.length > 0, 'penolakan wajib punya pesan');
+});
+
+tes('gerbang menolak laporan parsial', () => {
+  const isian = { A_0: { value: '7', locked: true, history: [] } };
+  const g = p.gerbangLapor(
+    'A',
+    [{ KODE_BARANG: 'k1', QTY: 5 }, { KODE_BARANG: 'k2', QTY: 1 }],
+    isian,
+  );
+  assert.equal(g.bolehKirim, false);
+  assert.equal(g.total, 2);
+  assert.equal(g.filledCount, 1);
+});
+
+tes('gerbang mengizinkan laporan lengkap dan terkunci', () => {
+  const isian = {
+    A_0: { value: '7', locked: true, history: [] },
+    A_1: { value: '1', locked: true, history: [] },
+  };
+  const g = p.gerbangLapor(
+    'A',
+    [{ KODE_BARANG: 'k1', QTY: 5 }, { KODE_BARANG: 'k2', QTY: 1 }],
+    isian,
+  );
+  assert.equal(g.bolehKirim, true);
+  assert.equal(g.pesan, '');
 });
 
 console.log(gagal === 0 ? '\nSEMUA ' + lulus + ' TES LULUS' : '\nSELESAI: ' + lulus + ' lulus, ' + gagal + ' GAGAL');
