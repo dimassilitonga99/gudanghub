@@ -26,11 +26,13 @@ import { KUNCI } from '@/lib/data-cache';
 import { useResource } from '@/lib/use-resource';
 import { jalankanAksi, type EfekAksi } from '@/lib/aksi';
 import {
+  apakahPerluIsiUlang,
   isiCekAwal,
   isiTtdAwal,
   kodeGalatTampil,
   kunciIsiTerima,
   pilihLayar,
+  ringkasKurang,
   statusAkhirTerima,
   tambalTtd,
   PERAN_TTD_TERIMA,
@@ -284,7 +286,7 @@ export default function Terima() {
   // pemeriksaan - persis seperti menekan F5.
   useEffect(() => {
     if (!data) return;
-    if (kunciTerisiRef.current === kunciIsi) return;
+    if (!apakahPerluIsiUlang(kunciTerisiRef.current, kunciIsi)) return;
     setCek(isiCekAwal(data));
     setTtd(isiTtdAwal(data.ttd));
     kunciTerisiRef.current = kunciIsi;
@@ -296,7 +298,11 @@ export default function Terima() {
       [orderItemId]: {
         ...(lama[orderItemId] || {
           orderItemId,
-          hasil: 'SESUAI',
+          // Bukan `SESUAI`: entri yang belum ada berarti baris itu memang belum
+          // diputuskan. `isiCekAwal` selalu membuatkan entri untuk setiap baris,
+          // jadi cabang ini hanya jaring pengaman - dan jaring pengaman yang
+          // menebak "Sesuai" justru menyembunyikan baris yang belum diperiksa.
+          hasil: null,
           qtyNyata: '',
           catatan: '',
           fotoKey: '',
@@ -366,33 +372,25 @@ export default function Terima() {
 
   // Ringkasan kelengkapan. Ditampilkan terus supaya cabang tahu apa yang
   // kurang SEBELUM menekan tombol terima - bukan sesudah ditolak server.
-  const kurang = useMemo(() => {
-    if (!data) return [] as string[];
-    const daftar: string[] = [];
-    for (const b of data.baris) {
-      const c = cek[b.orderItemId];
-      if (!c) {
-        daftar.push(b.nama + ' belum diperiksa');
-        continue;
-      }
-      if (c.hasil === 'KURANG_LEBIH' && !String(c.qtyNyata).trim()) {
-        daftar.push(b.nama + ' belum diisi qty nyata');
-      }
-      if (c.hasil === 'SALAH_BARANG') {
-        if (!c.catatan.trim()) daftar.push(b.nama + ' belum diberi catatan barang');
-        if (!c.fotoKey) daftar.push(b.nama + ' belum difoto');
-      }
-    }
-    for (const p of PERAN_TTD) {
-      if (!ttd[p.peran]?.terkirim) daftar.push('Tanda tangan ' + p.label.toLowerCase() + ' belum ada');
-    }
-    return daftar;
-  }, [data, cek, ttd]);
+  const kurang = useMemo(
+    () => ringkasKurang(data, cek, ttd, PERAN_TTD),
+    [data, cek, ttd],
+  );
 
   const kirim = async () => {
     if (!data) return;
     if (kurang.length) {
       toastError('Masih ada yang harus dilengkapi: ' + kurang[0]);
+      return;
+    }
+    // Baris dengan hasil `null` sudah tertahan oleh `kurang`, tetapi diperiksa
+    // ulang di sini supaya kebenaran pengiriman TIDAK bergantung pada satu
+    // pemeriksaan lain di tempat berbeda. Tanpa ini, `null` akan terkirim
+    // sebagai hasil kosong dan server menolaknya dengan pesan yang tidak
+    // menjelaskan baris mana.
+    const belumPutus = data.baris.find((b) => !cek[b.orderItemId]?.hasil);
+    if (belumPutus) {
+      toastError('Hasil pemeriksaan ' + belumPutus.nama + ' belum dipilih.');
       return;
     }
     const baris = data.baris.map((b) => {
@@ -597,7 +595,10 @@ export default function Terima() {
           <h2 className="text-sm font-semibold">Periksa barang</h2>
           {data.baris.map((b) => {
             const c = cek[b.orderItemId];
-            const hasil = c?.hasil || 'SESUAI';
+            // `null` (hasil server yang tidak dikenal) TIDAK boleh jatuh ke
+            // `SESUAI`: itu akan menyorot tombol "Sesuai" untuk baris yang
+            // sebenarnya belum diputuskan, dan cabang mengira sudah aman.
+            const hasil = c ? c.hasil : null;
             return (
               <div key={b.orderItemId} className="rounded-xl border p-3">
                 <div className="mb-2 flex items-start justify-between gap-2">

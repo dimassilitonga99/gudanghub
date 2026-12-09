@@ -77,7 +77,17 @@ export interface DataTerima {
 /** Isian pemeriksaan satu baris, sebagaimana dipakai halaman (state lokal). */
 export interface IsianCekTerima {
   orderItemId: number;
-  hasil: HasilTerima;
+  /**
+   * `null` berarti BELUM ADA KEPUTUSAN yang sah untuk baris ini: server
+   * mengirim nilai `hasil` yang tidak dikenal halaman ini.
+   *
+   * Nilai asing sengaja tidak dilipat menjadi `SESUAI`. Melipatnya berarti
+   * menampilkan baris sebagai "Sesuai" dan mengirim `SESUAI` balik ke server,
+   * yang lalu MENGHAPUS temuan asli pada baris `pengiriman_cek` tahap PENERIMA
+   * (rute terima menulis ulang seluruh baris). Temuan lapangan tidak boleh
+   * hilang karena versi klien tidak mengenal satu nilai baru.
+   */
+  hasil: HasilTerima | null;
   qtyNyata: string;
   catatan: string;
   fotoKey: string;
@@ -154,18 +164,38 @@ function keTeksAngka(nilai: number | null | undefined): string {
 }
 
 /**
- * Hasil pemeriksaan dari server yang tidak dikenal diperlakukan sebagai
- * `SESUAI`.
+ * Hasil pemeriksaan dari server, dipetakan ke nilai yang dikenal halaman.
  *
- * Nilai asing tidak boleh diteruskan apa adanya: tombol hasil dirender dari
- * daftar tetap, jadi nilai di luar daftar membuat TIDAK ADA tombol yang
- * tersorot dan cabang melihat baris yang tampak belum diputuskan padahal
- * tombol "Barang Diterima" menganggapnya sudah.
+ * Dua keadaan yang berbeda dan tidak boleh digabung:
+ *
+ * - `undefined`/`null`/`''`: baris ini belum pernah diperiksa, jadi bawaan
+ *   layar `SESUAI` dipakai - sama seperti perilaku sebelum halaman memakai
+ *   cache.
+ * - nilai LAIN yang tidak dikenal: server punya temuan yang tidak dikenal versi
+ *   klien ini, dan hasilnya `null` - "belum diputuskan".
+ *
+ * Kenapa nilai asing tidak boleh jatuh ke `SESUAI`: rute terima MENGHAPUS lalu
+ * MENULIS ULANG seluruh baris `pengiriman_cek` tahap PENERIMA dari isian yang
+ * dikirim balik. Kalau server (repo terpisah, bisa ter-deploy lebih dulu)
+ * menambah nilai `hasil` keempat, klien lama akan menampilkannya "Sesuai" dan
+ * mengirim `SESUAI` balik - temuan asli hilang dari database, tercatat sebagai
+ * sesuai padahal ada masalah. Arah salah yang "menguntungkan" inilah yang paling
+ * berbahaya karena tidak menimbulkan galat apa pun.
+ *
+ * Dengan `null`, baris itu tampil sebagai belum diputuskan, dihitung kurang oleh
+ * `ringkasKurang`, dan tombol terima tertahan sampai cabang memilih ulang.
  */
-function keHasil(nilai: unknown): HasilTerima {
+function keHasil(nilai: unknown): HasilTerima | null {
+  if (nilai === 'SESUAI') return 'SESUAI';
   if (nilai === 'KURANG_LEBIH') return 'KURANG_LEBIH';
   if (nilai === 'SALAH_BARANG') return 'SALAH_BARANG';
-  return 'SESUAI';
+  // Tidak ada baris pemeriksaan tersimpan: baris ini memang belum pernah
+  // diperiksa, dan bawaan layar adalah "Sesuai" - sama seperti sebelum halaman
+  // ini memakai cache. Membedakan "belum ada" dari "nilai asing" penting:
+  // keduanya `undefined` bila digabung, padahal yang kedua berarti server punya
+  // temuan yang tidak dikenal klien.
+  if (nilai === undefined || nilai === null || nilai === '') return 'SESUAI';
+  return null;
 }
 
 /**
@@ -338,4 +368,63 @@ export function pilihLayar(keadaan: {
     return { jenis: 'galat' };
   }
   return { jenis: 'siap' };
+}
+
+/**
+ * Apakah isian pemeriksaan perlu diisi ulang dari server?
+ *
+ * Hanya bila kuncinya BERUBAH. Kunci kosong berarti belum pernah diisi, jadi
+ * isian pertama selalu terjadi. Kunci yang sama berarti data yang datang hanya
+ * penyegaran biasa - isian pengguna harus dibiarkan apa adanya.
+ *
+ * Dipisahkan dari halaman supaya aturannya bisa diuji tanpa peramban: mutan
+ * `Math.random()` atau "selalu true" pada pemeriksaan ini lolos dari tes yang
+ * hanya mencari substring, padahal akibatnya isian cabang terhapus setiap
+ * render - persis cacat yang halaman ini perbaiki.
+ */
+export function apakahPerluIsiUlang(kunciTerisi: string, kunciSekarang: string): boolean {
+  return kunciTerisi !== kunciSekarang;
+}
+
+/** Satu hal yang masih kurang sebelum penerimaan boleh dikirim. */
+export type KekuranganTerima = string;
+
+/**
+ * Daftar hal yang masih kurang sebelum penerimaan boleh dikirim.
+ *
+ * Dihitung di klien HANYA untuk memberi tahu cabang lebih awal; server tetap
+ * memutuskan sendiri. Yang penting di sini: baris dengan hasil `null` (nilai
+ * server yang tidak dikenal) dihitung KURANG, sehingga tombol terima tertahan
+ * dan cabang dipaksa memilih ulang - bukan diam-diam dianggap sesuai.
+ */
+export function ringkasKurang(
+  sumber: { baris?: BarisSuratTerima[] } | null | undefined,
+  cek: Record<number, IsianCekTerima>,
+  ttd: Record<string, TtdLokalTerima>,
+  labelTtd: ReadonlyArray<{ peran: string; label: string }>,
+): KekuranganTerima[] {
+  if (!sumber || !Array.isArray(sumber.baris)) return [];
+  const daftar: KekuranganTerima[] = [];
+  for (const b of sumber.baris) {
+    const c = cek[b.orderItemId];
+    if (!c) {
+      daftar.push(b.nama + ' belum diperiksa');
+      continue;
+    }
+    if (c.hasil === null) {
+      daftar.push(b.nama + ' hasil pemeriksaannya tidak dikenal, pilih ulang');
+      continue;
+    }
+    if (c.hasil === 'KURANG_LEBIH' && !String(c.qtyNyata).trim()) {
+      daftar.push(b.nama + ' belum diisi qty nyata');
+    }
+    if (c.hasil === 'SALAH_BARANG') {
+      if (!c.catatan.trim()) daftar.push(b.nama + ' belum diberi catatan barang');
+      if (!c.fotoKey) daftar.push(b.nama + ' belum difoto');
+    }
+  }
+  for (const p of labelTtd) {
+    if (!ttd[p.peran]?.terkirim) daftar.push('Tanda tangan ' + p.label.toLowerCase() + ' belum ada');
+  }
+  return daftar;
 }

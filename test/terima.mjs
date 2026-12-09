@@ -169,16 +169,43 @@ tes('qty nyata yang bukan angka berhingga menjadi kosong', () => {
   );
 });
 
-tes('hasil asing dari server jatuh ke SESUAI', () => {
-  // Nilai di luar tiga tombol membuat TIDAK ADA tombol yang tersorot, padahal
-  // tombol terima menganggap baris itu sudah diputuskan.
+tes('hasil asing dari server menjadi null, BUKAN SESUAI', () => {
+  // Rute terima MENGHAPUS lalu MENULIS ULANG seluruh baris `pengiriman_cek`
+  // tahap PENERIMA dari isian yang dikirim balik. Kalau nilai asing dilipat
+  // menjadi SESUAI, klien mengirim SESUAI balik dan temuan asli di database
+  // hilang - tanpa satu pun galat muncul. Arah salah yang menguntungkan inilah
+  // yang paling berbahaya.
   const isi = t.isiCekAwal({ baris: baris(), cek: [cek({ hasil: 'ENTAH' })] });
-  assert.equal(isi[11].hasil, 'SESUAI');
+  assert.equal(isi[11].hasil, null);
+});
+
+tes('baris yang belum pernah diperiksa tetap berbawaan SESUAI', () => {
+  // `undefined`/`null`/'' berarti TIDAK ADA baris cek tersimpan - bukan nilai
+  // asing. Menggabungkannya dengan nilai asing akan membuat setiap barang baru
+  // tampil "belum diputuskan" padahal memang belum pernah diperiksa.
+  for (const kosong of [undefined, null, '']) {
+    const isi = t.isiCekAwal({ baris: baris(), cek: [cek({ hasil: kosong })] });
+    assert.equal(isi[11].hasil, 'SESUAI', 'hasil=' + String(kosong));
+  }
 });
 
 tes('hasil SALAH_BARANG dari server dipertahankan', () => {
   const isi = t.isiCekAwal({ baris: baris(), cek: [cek({ hasil: 'SALAH_BARANG' })] });
   assert.equal(isi[11].hasil, 'SALAH_BARANG');
+});
+
+tes('hasil SESUAI yang tersimpan eksplisit dipertahankan', () => {
+  // Tanpa tes ini, menghapus cabang `nilai === 'SESUAI'` tidak terdeteksi:
+  // nilai itu lalu jatuh ke `null` dan baris yang sudah dinyatakan sesuai
+  // tampil "belum diputuskan", memaksa cabang memeriksa ulang barang yang
+  // sudah beres.
+  const isi = t.isiCekAwal({ baris: baris(), cek: [cek({ hasil: 'SESUAI' })] });
+  assert.equal(isi[11].hasil, 'SESUAI');
+});
+
+tes('hasil KURANG_LEBIH dari server dipertahankan', () => {
+  const isi = t.isiCekAwal({ baris: baris(), cek: [cek({ hasil: 'KURANG_LEBIH' })] });
+  assert.equal(isi[11].hasil, 'KURANG_LEBIH');
 });
 
 tes('sumber kosong tidak melempar', () => {
@@ -442,9 +469,13 @@ tes('isian hanya diisi SEKALI per kunci, bukan setiap data berubah', () => {
   // Ini inti janji halaman. `data` berganti identitas pada setiap penyegaran
   // (termasuk saat tab kembali terlihat), jadi tanpa penjaga kunci, setiap
   // penyegaran akan menghapus ketikan pemeriksaan yang belum dikirim.
+  //
+  // Aturannya dipanggil lewat fungsi murni `apakahPerluIsiUlang` supaya
+  // perilakunya bisa diuji langsung di bawah; tes ini hanya memastikan halaman
+  // benar-benar memakai aturan itu, bukan menyalinnya.
   assert.ok(
-    halaman.includes('if (kunciTerisiRef.current === kunciIsi) return;'),
-    'efek pengisian wajib berhenti bila kunci belum berubah',
+    halaman.includes('apakahPerluIsiUlang(kunciTerisiRef.current, kunciIsi)'),
+    'efek pengisian wajib memakai aturan bersama, bukan perbandingan sendiri',
   );
   assert.ok(
     halaman.includes('kunciTerisiRef.current = kunciIsi;'),
@@ -454,6 +485,97 @@ tes('isian hanya diisi SEKALI per kunci, bukan setiap data berubah', () => {
     halaman.includes('kunciIsiTerima(token, data?.baris)'),
     'kunci isi wajib dihitung lewat aturan bersama',
   );
+});
+
+console.log('\nPENJAGA PENGISIAN ULANG');
+
+tes('kunci belum berubah berarti TIDAK diisi ulang', () => {
+  // Inilah janji intinya: penyegaran biasa tidak boleh menghapus ketikan.
+  assert.equal(t.apakahPerluIsiUlang('tok-1:2', 'tok-1:2'), false);
+});
+
+tes('kunci berubah berarti isi ulang', () => {
+  assert.equal(t.apakahPerluIsiUlang('tok-1:2', 'tok-1:3'), true);
+  assert.equal(t.apakahPerluIsiUlang('tok-1:2', 'tok-2:2'), true);
+});
+
+tes('kunci kosong berarti isian pertama selalu terjadi', () => {
+  // Tanpa ini, formulir tidak pernah terisi saat halaman pertama dibuka.
+  assert.equal(t.apakahPerluIsiUlang('', 'tok-1:2'), true);
+});
+
+tes('dua kunci kosong tidak dianggap sama-sama belum diisi', () => {
+  // `'' === ''` akan membuat formulir kosong selamanya bila data datang dengan
+  // kunci kosong (mis. `token` belum terbaca dari rute).
+  assert.equal(t.apakahPerluIsiUlang('', ''), false);
+});
+
+console.log('\nRINGKASAN KEKURANGAN');
+
+const ttdLengkap = { SUPIR: { nama: 'a', dataUrl: 'x', terkirim: true }, PENERIMA: { nama: 'b', dataUrl: 'y', terkirim: true } };
+const ttdBelum = { SUPIR: { nama: '', dataUrl: null, terkirim: false }, PENERIMA: { nama: '', dataUrl: null, terkirim: false } };
+const peranTtd = [
+  { peran: 'SUPIR', label: 'Supir' },
+  { peran: 'PENERIMA', label: 'Penerima' },
+];
+const cekLengkap = () => ({
+  11: { orderItemId: 11, hasil: 'SESUAI', qtyNyata: '', catatan: '', fotoKey: '' },
+  22: { orderItemId: 22, hasil: 'SESUAI', qtyNyata: '', catatan: '', fotoKey: '' },
+});
+
+tes('semua lengkap berarti tidak ada kekurangan', () => {
+  assert.deepEqual(t.ringkasKurang({ baris: baris() }, cekLengkap(), ttdLengkap, peranTtd), []);
+});
+
+tes('baris tanpa isian dihitung kurang', () => {
+  const kurang = t.ringkasKurang({ baris: baris() }, { 11: cekLengkap()[11] }, ttdLengkap, peranTtd);
+  assert.deepEqual(kurang, ['Meja belum diperiksa']);
+});
+
+tes('hasil null dihitung KURANG, bukan lolos sebagai sesuai', () => {
+  // Ini pertahanan terakhir: kalau `keHasil` meloloskan nilai asing sebagai
+  // SESUAI, baris itu tidak pernah muncul di sini dan cabang mengirim temuan
+  // yang salah tanpa sadar.
+  const cek = cekLengkap();
+  cek[11] = { ...cek[11], hasil: null };
+  const kurang = t.ringkasKurang({ baris: baris() }, cek, ttdLengkap, peranTtd);
+  assert.equal(kurang.length, 1);
+  assert.ok(kurang[0].includes('Kursi'), 'kekurangan wajib menyebut barangnya');
+  assert.ok(kurang[0].includes('tidak dikenal'), 'kekurangan wajib menyebut sebabnya');
+});
+
+tes('KURANG_LEBIH tanpa qty nyata dihitung kurang', () => {
+  const cek = cekLengkap();
+  cek[11] = { ...cek[11], hasil: 'KURANG_LEBIH', qtyNyata: '  ' };
+  assert.deepEqual(t.ringkasKurang({ baris: baris() }, cek, ttdLengkap, peranTtd), [
+    'Kursi belum diisi qty nyata',
+  ]);
+});
+
+tes('KURANG_LEBIH dengan qty nol dianggap lengkap', () => {
+  // Nol adalah hasil hitung yang sah: barang tidak datang sama sekali.
+  const cek = cekLengkap();
+  cek[11] = { ...cek[11], hasil: 'KURANG_LEBIH', qtyNyata: '0' };
+  assert.deepEqual(t.ringkasKurang({ baris: baris() }, cek, ttdLengkap, peranTtd), []);
+});
+
+tes('SALAH_BARANG wajib catatan dan foto', () => {
+  const cek = cekLengkap();
+  cek[11] = { ...cek[11], hasil: 'SALAH_BARANG', catatan: '', fotoKey: '' };
+  assert.deepEqual(t.ringkasKurang({ baris: baris() }, cek, ttdLengkap, peranTtd), [
+    'Kursi belum diberi catatan barang',
+    'Kursi belum difoto',
+  ]);
+});
+
+tes('tanda tangan yang belum ada dihitung kurang', () => {
+  const kurang = t.ringkasKurang({ baris: baris() }, cekLengkap(), ttdBelum, peranTtd);
+  assert.deepEqual(kurang, ['Tanda tangan supir belum ada', 'Tanda tangan penerima belum ada']);
+});
+
+tes('tanpa data tidak melempar dan tidak mengarang kekurangan', () => {
+  assert.deepEqual(t.ringkasKurang(null, {}, ttdBelum, peranTtd), []);
+  assert.deepEqual(t.ringkasKurang({}, {}, ttdBelum, peranTtd), []);
 });
 
 tes('tanda tangan terkirim tidak dikosongkan saat penyegaran', () => {
