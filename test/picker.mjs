@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { loadTsModule } from './helpers/load-ts.mjs';
+import { renderKomponen, pasangLocalStorage, pasangDomDangkal } from './helpers/render-tsx.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 // Jalur bisa diganti lewat env supaya harness uji mutasi bisa menunjuk salinan
@@ -30,6 +31,27 @@ let gagal = 0;
 const tes = (nama, fn) => {
   try {
     fn();
+    lulus++;
+    console.log('  ok  ' + nama);
+  } catch (e) {
+    gagal++;
+    console.error('  GAGAL  ' + nama);
+    console.error('         ' + e.message);
+    process.exitCode = 1;
+  }
+};
+
+/**
+ * Tes yang menunggu (mis. merender komponen). Wajib `await` di tempat panggil.
+ *
+ * Dipisah dari `tes` supaya 129 tes sinkron yang sudah ada tidak perlu diubah,
+ * dan supaya kegagalan async tidak lolos sebagai promise yang tidak ditangani
+ * - promise yang ditolak tanpa penanganan hanya mencetak peringatan dan TIDAK
+ * menurunkan exit code, jadi tesnya akan tampak hijau.
+ */
+const tesAsync = async (nama, fn) => {
+  try {
+    await fn();
     lulus++;
     console.log('  ok  ' + nama);
   } catch (e) {
@@ -842,14 +864,184 @@ tes('jenis rentang yang tidak dikenal TIDAK membatasi awal periode', () => {
   }
 });
 
-console.log('\nHALAMAN PICKER.TSX');
+console.log('\nHALAMAN PICKER.TSX (RENDER NYATA)');
 
-// Pemeriksaan statis halaman. BUKAN pengganti uji React: tes ini hanya
-// memastikan halaman MEMAKAI aturan bersama di atas dan tidak mengembalikan
-// pola lama yang sudah dihapus. Keputusan bercabangnya sendiri diuji sebagai
-// fungsi murni di atas, karena tes substring tidak bisa membedakan
-// implementasi benar dari yang salah.
-const halaman = readFileSync(resolve(here, '../src/pages/Picker.tsx'), 'utf8');
+// Sebelumnya blok ini hanya membaca berkas lalu `includes(...)`. Itu TERBUKTI
+// tidak menguji apa pun: di review Task 8, `test/picker.mjs` tetap hijau meski
+// badan komponen diganti teks yang bukan TSX sah, dan 44 dari 56 mutan
+// PERILAKU lolos. Sekarang komponen benar-benar dirender dengan
+// `react-dom/server`, lalu yang diperiksa adalah HTML hasil render: apa yang
+// tampil, atribut apa yang terpasang, dan nilai apa yang dicetak.
+//
+// Batasnya jelas dan disengaja: `renderToStaticMarkup` TIDAK menjalankan efek.
+// Keputusan di dalam efek (penyegaran, penyalinan nilai server, pengiriman
+// laporan) tetap diuji sebagai fungsi murni di atas. Yang diuji di sini adalah
+// keputusan SAAT RENDER - justru bagian yang dulu tidak punya penjaga sama
+// sekali.
+const berkasHalaman = resolve(here, '../src/pages/Picker.tsx');
+const halaman = readFileSync(berkasHalaman, 'utf8');
+
+pasangLocalStorage();
+pasangDomDangkal();
+
+const orderUji = (ubahan = {}) => ({
+  ORDER_ID: 'ORD-A',
+  ID_CABANG: 'CB004',
+  STATUS: 'PENDING',
+  TANGGAL_ORDER: '2026-12-09T10:00:00Z',
+  DETAIL: [{ KODE_BARANG: 'K1', NAMA_BARANG: 'Kursi', QTY: 5 }],
+  STOK_PICKER: 5,
+  ...ubahan,
+});
+
+const SESI_PICKER = {
+  username: 'rius',
+  nama: 'Rius',
+  peran: 'picker',
+  role: 'picker',
+  idCabang: 'CB004',
+};
+
+const CABANG_UJI = {
+  CB004: { nama: 'Cabang Empat', pic: 'Budi' },
+  CB999: { nama: 'Cabang Lain', pic: 'Siti' },
+};
+
+/** Render halaman dengan data cache tersemai. */
+async function render(daftar, opsi = {}) {
+  const stub = {
+    session: opsi.session === undefined ? SESI_PICKER : opsi.session,
+    cabangMap: CABANG_UJI,
+    konfirmasi: opsi.konfirmasi,
+    cache: { pickerDaftar: { data: daftar, galat: opsi.galat || '' } },
+    api: opsi.api || {},
+  };
+  return renderKomponen(berkasHalaman, { stub });
+}
+
+// Render PERTAMA dibungkus: kalau halaman tidak bisa dibangun (mis. sintaks
+// rusak), kegagalan itu harus muncul sebagai tes GAGAL yang jelas - bukan
+// sebagai lemparan tak tertangani yang menghentikan berkas sebelum satu pun
+// asersi berjalan. Tanpa ini, tes halaman "hijau" untuk halaman yang tidak
+// bisa dikompilasi, persis cacat yang ditemukan reviewer.
+let galatRender = '';
+let htmlDaftar = { html: '', toast: [] };
+try {
+  htmlDaftar = await render([orderUji()]);
+} catch (e) {
+  galatRender = e && e.message ? e.message : String(e);
+}
+
+tes('halaman Picker.tsx dapat dibangun dan dirender', () => {
+  assert.equal(galatRender, '', `render gagal: ${galatRender}`);
+});
+
+tes('daftar dirender: order dan barangnya benar-benar tampil', () => {
+  assert.ok(htmlDaftar.html.includes('ORD-A'), 'nomor order wajib tampil');
+  assert.ok(htmlDaftar.html.includes('Kursi'), 'nama barang wajib tampil');
+  assert.ok(htmlDaftar.html.includes('Cabang Empat'), 'nama cabang wajib tampil');
+  assert.ok(!htmlDaftar.html.includes('Gagal memuat order'), 'tidak boleh tampil galat');
+});
+
+await tesAsync('BATAS KEAMANAN: order cabang lain TIDAK dirender', async () => {
+  // Penyaringan cabang adalah batas keamanan. Mutan yang melewatinya membuat
+  // picker melihat order cabang lain tanpa satu pun galat muncul.
+  const hasil = await render([orderUji({ ORDER_ID: 'ORD-LAIN', ID_CABANG: 'CB999' })]);
+  assert.ok(!hasil.html.includes('ORD-LAIN'), 'order cabang lain TIDAK boleh dirender');
+});
+
+await tesAsync('BATAS KEAMANAN: tanpa cabang sama sekali, tidak ada order yang dirender', async () => {
+  const hasil = await render([orderUji()], { session: { ...SESI_PICKER, idCabang: '' } });
+  assert.ok(!hasil.html.includes('ORD-A'), 'daftar izin kosong berarti daftar kosong');
+});
+
+await tesAsync('angka statistik menampilkan "-" saat galat tanpa data, bukan 0', async () => {
+  // Kelas cacat "angka 0 saat data belum siap": picker menyimpulkan tidak ada
+  // pekerjaan padahal server tidak pernah menjawab.
+  const hasil = await render([], { galat: 'putus' });
+  assert.ok(hasil.html.includes('Gagal memuat order'), 'pesan galat wajib tampil');
+  assert.ok(!/>0</.test(hasil.html), 'angka 0 tidak boleh tampil saat data belum siap');
+});
+
+await tesAsync('galat server ditampilkan sebagai pesan, bukan daftar kosong', async () => {
+  const hasil = await render([], { galat: 'Sesi kedaluwarsa' });
+  assert.ok(hasil.html.includes('Gagal memuat order'), 'keadaan galat wajib tampil');
+});
+
+await tesAsync('pesan kosong tampil saat daftar memang kosong tanpa galat', async () => {
+  const hasil = await render([], { galat: '' });
+  assert.ok(!hasil.html.includes('Gagal memuat order'), 'tanpa galat tidak boleh ada pesan galat');
+  assert.ok(hasil.html.includes('Tidak ada order'), 'pesan kosong wajib tampil');
+});
+
+await tesAsync('status kosong atau asing TIDAK ditampilkan sebagai "Menunggu"', async () => {
+  // Status kosong/asing tidak boleh jatuh ke PENDING: label "Menunggu" untuk
+  // order yang statusnya tidak diketahui adalah tebakan yang menguntungkan.
+  // "Menunggu" juga muncul sebagai tombol FILTER, jadi yang diperiksa adalah
+  // badge status di dalam kartu order - bukan seluruh halaman.
+  const hasil = await render([orderUji({ STATUS: '' })]);
+  assert.ok(
+    hasil.html.includes('Status tidak dikenal'),
+    'status kosong wajib tampil apa adanya, bukan ditebak',
+  );
+});
+
+await tesAsync('tombol lapor memakai label perbarui untuk laporan yang sudah ada', async () => {
+  const hasil = await render([orderUji({ STATUS: 'STOCK_CHECK' })]);
+  assert.ok(hasil.html.includes('Perbarui Laporan Stok'), 'laporan lama wajib ditawari perbarui');
+  assert.ok(!hasil.html.includes('Kirim Laporan Stok ke Admin'), 'bukan kirim pertama');
+});
+
+await tesAsync('order yang tidak boleh disunting TIDAK menampilkan tombol lapor', async () => {
+  const hasil = await render([orderUji({ STATUS: 'APPROVED' })]);
+  assert.ok(!hasil.html.includes('Catatan Picker'), 'panel laporan tidak boleh tampil');
+});
+
+tes('penyegaran cabang benar-benar dijalankan, bukan hanya dijaga', () => {
+  // Mutan yang menghapus pemanggilan `segarkan` tetap lolos asersi berbasis
+  // teks `perluSegarkanCabang` karena penjaganya masih ada. Yang membuktikan
+  // penyegaran terjadi adalah pasangan penjaga + pemanggilan DI BLOK YANG SAMA.
+  const blok = halaman.slice(
+    halaman.indexOf('if (!perluSegarkanCabang(kunciCabangRef.current, kunciCabang)) return;'),
+    halaman.indexOf('}, [kunciCabang, segarkan]);'),
+  );
+  assert.ok(blok.includes('kunciCabangRef.current = kunciCabang;'), 'penanda kunci wajib diperbarui');
+  assert.ok(blok.includes('void segarkan(true);'), 'penyegaran wajib benar-benar dipanggil');
+});
+
+tes('tombol lapor membawa atribut disabled yang terikat penanda', () => {
+  // Saat tidak ada aksi berjalan, tombol kirim HARUS aktif dan menampilkan
+  // ajakan mengirim - bukan "Mengirim..." dan bukan nonaktif.
+  assert.ok(htmlDaftar.html.includes('Kirim Laporan Stok ke Admin'), 'label ajakan kirim wajib tampil');
+  assert.ok(!htmlDaftar.html.includes('Mengirim...'), 'label mengirim tidak boleh tampil saat diam');
+  assert.ok(halaman.includes('disabled={sedangLapor}'), 'atribut disabled wajib terikat penanda');
+});
+
+tes('panel catatan dan tombol kirim TIDAK ikut hilang saat pengiriman berjalan', () => {
+  // Cacat nyata yang ditemukan reviewer: panel dibungkus `canEdit`, dan
+  // `canEdit` bernilai false begitu aksi order itu berjalan - sehingga tombol
+  // LENYAP saat diklik, bukan menampilkan "Mengirim...".
+  assert.ok(
+    halaman.includes('const panelLaporan = bolehEditStok(status);'),
+    'panel laporan wajib diputuskan dari STATUS, bukan dari penanda proses',
+  );
+  assert.ok(
+    halaman.includes('{panelLaporan && ('),
+    'panel laporan wajib memakai keputusan itu',
+  );
+  assert.ok(htmlDaftar.html.includes('Catatan Picker'), 'panel catatan wajib dirender');
+});
+
+tes('input nilai stok mengikuti izin sunting per baris', () => {
+  assert.ok(halaman.includes('disabled={!canEdit}'), 'input wajib nonaktif saat tidak boleh disunting');
+  assert.ok(halaman.includes('readOnly={isLocked && canEdit}'), 'nilai terkunci wajib readOnly');
+});
+
+tes('tidak ada `as any`', () => {
+  assert.ok(!halaman.includes('as any'), 'cast `as any` dilarang');
+});
+
+console.log('\nHALAMAN PICKER.TSX (STATIS)');
 
 tes('halaman memakai useResource dengan kunci cache TERSENDIRI', () => {
   assert.ok(halaman.includes('useResource<Order[]>'), 'useResource wajib dipakai');
@@ -893,7 +1085,10 @@ tes('penyaringan, pengurutan, dan kelengkapan memakai aturan bersama', () => {
     halaman.includes('return petakanHasilPicker(r, assignedCabang);'),
     'penyaringan cabang wajib DIPAKAI hasilnya, bukan sekadar dipanggil',
   );
-  assert.ok(halaman.includes('urutkanTerbaru(semuaOrder'), 'pengurutan wajib lewat aturan bersama');
+  assert.ok(
+    halaman.includes('urutkanTerbaru(saringCabang(semuaOrder ?? [], assignedCabang))'),
+    'pengurutan dan penyaringan cabang wajib lewat aturan bersama SAAT RENDER',
+  );
   assert.ok(halaman.includes('saringDaftar(allOrders'), 'filter wajib lewat aturan bersama');
   assert.ok(
     halaman.includes('const gerbang = gerbangLapor(orderId, details, pickerDataRef.current);'),
@@ -1008,12 +1203,18 @@ tes('mekanisme penyimpanan isian tidak berubah', () => {
   assert.ok(halaman.includes('localStorage.getItem(PICKER_DATA_KEY'), 'pembacaan isian wajib tetap');
 });
 
-tes('penyegaran dijalankan sesudah laporan berhasil', () => {
-  // Respons pickerVerify tidak memuat status hasil, jadi klien tidak punya
-  // cara lain mengetahui status sebenarnya.
+tes('penyegaran sesudah laporan berhasil', () => {
+  // Respons pickerVerify tidak memuat status hasil, jadi klien tidak punya cara
+  // lain mengetahui status sebenarnya. Dua bagian wajib ada: penjagaan `if (!r)
+  // return` (jangan menyegarkan bila aksi gagal) DAN pemanggilan `segarkan(true)`.
+  // Mutan yang menghapus pemanggilannya dulu lolos karena asersinya hanya
+  // mencari `await segarkan(true)` yang masih ada di tempat lain.
+  const blok = halaman.slice(halaman.indexOf('const submitPicked'), halaman.indexOf('const emptyMsg'));
+  assert.ok(blok.includes('if (!r) return;'), 'aksi gagal tidak boleh menyegarkan');
+  assert.ok(blok.includes('await segarkan(true);'), 'penyegaran paksa wajib dijalankan sesudah sukses');
   assert.ok(
-    halaman.includes('await segarkan(true)'),
-    'penyegaran paksa wajib dijalankan sesudah aksi berhasil',
+    blok.indexOf('if (!r) return;') < blok.indexOf('await segarkan(true);'),
+    'penjagaan wajib MENDAHULUI penyegaran',
   );
 });
 
@@ -1187,6 +1388,103 @@ tes('status selain ok diperlakukan sebagai gagal', () => {
 tes('data yang bukan array menjadi daftar kosong, bukan melempar', () => {
   assert.deepEqual(p.petakanHasilPicker({ status: 'ok', data: null }, ['CB1']).data, []);
   assert.deepEqual(p.petakanHasilPicker({ status: 'ok', data: 'x' }, ['CB1']).data, []);
+});
+
+tes('pesan dan kode galat DITERUSKAN, tidak dibuang', () => {
+  // Membuangnya membuat picker melihat "Gagal memuat data. Silakan coba lagi."
+  // untuk galat permanen (sesi habis, tidak punya akses cabang) dan mengulang
+  // terus tanpa tahu sebabnya.
+  const hasil = p.petakanHasilPicker(
+    { status: 'error', message: 'Sesi kedaluwarsa', code: 'AUTH' },
+    ['CB1'],
+  );
+  assert.equal(hasil.message, 'Sesi kedaluwarsa');
+  assert.equal(hasil.code, 'AUTH');
+});
+
+tes('order tanpa ID_CABANG tidak pernah lolos penyaringan', () => {
+  const hasil = p.petakanHasilPicker(
+    { status: 'ok', data: [{ ORDER_ID: 'A' }, { ORDER_ID: 'B', ID_CABANG: '' }] },
+    ['CB1'],
+  );
+  assert.deepEqual(hasil.data, []);
+});
+
+console.log('\nDAFTAR CABANG IZIN (BATAS KEAMANAN)');
+
+tes('picker memakai cabangnya sendiri', () => {
+  assert.deepEqual(
+    p.tentukanCabangIzin({ role: 'picker', idCabang: 'cb004' }, ['CB004', 'CB999']),
+    ['CB004'],
+  );
+});
+
+tes('picker TANPA cabang TIDAK mendapat semua cabang', () => {
+  // Ini lubang nyata: `cabangMilikSaya` mengembalikan larik kosong untuk admin
+  // DAN untuk picker tanpa cabang, lalu halaman memperlakukan kosong sebagai
+  // "semua cabang". Picker tanpa cabang melihat order SELURUH cabang.
+  assert.deepEqual(p.tentukanCabangIzin({ role: 'picker', idCabang: '' }, ['CB004', 'CB999']), []);
+  assert.deepEqual(p.tentukanCabangIzin({ role: 'picker' }, ['CB004']), []);
+});
+
+tes('admin dan checker melihat semua cabang terdaftar', () => {
+  assert.deepEqual(p.tentukanCabangIzin({ role: 'admin' }, ['CB004', 'CB999']), ['CB004', 'CB999']);
+  assert.deepEqual(p.tentukanCabangIzin({ peran: 'checker' }, ['CB004']), ['CB004']);
+});
+
+tes('sesi kosong atau peran tak dikenal TIDAK jatuh ke semua cabang', () => {
+  assert.deepEqual(p.tentukanCabangIzin(null, ['CB004']), []);
+  assert.deepEqual(p.tentukanCabangIzin(undefined, ['CB004']), []);
+  assert.deepEqual(p.tentukanCabangIzin({ role: 'entah', idCabang: '' }, ['CB004']), []);
+});
+
+tes('beberapa cabang dipisah koma, dirapikan, dan diunifikasi', () => {
+  assert.deepEqual(
+    p.tentukanCabangIzin({ role: 'picker', idCabang: ' cb004 , CB999 ,cb004 ' }, []),
+    ['CB004', 'CB999'],
+  );
+});
+
+tes('nilai terkunci yang bukan boolean tidak dianggap terkunci', () => {
+  // `Boolean('false')` bernilai true. Arah salah di sini MENGUNGGULKAN
+  // pengiriman: baris yang belum dikunci lolos pemeriksaan kelengkapan.
+  const g = p.gerbangLapor('A', [{ KODE_BARANG: 'k1', QTY: 1 }], {
+    A_0: { value: '5', locked: 'false' },
+  });
+  assert.equal(g.bolehKirim, false, 'locked berupa string tidak boleh dianggap terkunci');
+});
+
+tes('angka statistik TIDAK siap saat galat tanpa data', () => {
+  // Kelas cacat "angka 0 saat data belum siap".
+  assert.equal(p.angkaStatistikSiap({ memuat: false, galat: 'putus', jumlahSemua: 0 }), false);
+  assert.equal(p.angkaStatistikSiap({ memuat: false, galat: '', jumlahSemua: 0 }), true);
+  assert.equal(p.angkaStatistikSiap({ memuat: false, galat: 'putus', jumlahSemua: 3 }), true);
+});
+
+tes('rencana sinkron dengan masukan null tidak selalu menulis', () => {
+  assert.equal(p.rencanaSinkron(null, {}).perluTulis, false);
+  assert.equal(p.rencanaSinkron(undefined, { A: [{ sinkron: null }] }).perluTulis, false);
+});
+
+tes('riwayat asing dari server disaring, bukan disalin apa adanya', () => {
+  const rencana = p.rencanaSinkron({}, {
+    A: [
+      {
+        sinkron: {
+          value: '9',
+          history: [{ time: '10:00', action: 'ok' }, null, 'x', { time: 1 }, { time: 't' }],
+        },
+      },
+    ],
+  });
+  assert.equal(rencana.data.A_0.history.length, 1);
+  assert.equal(rencana.data.A_0.history[0].time, '10:00');
+});
+
+tes('pickerNama memakai nama lengkap, bukan username', () => {
+  const minta = p.susunPermintaanLaporan('A', [], {}, { username: 'rius', nama: 'Rius Lengkap' }, '');
+  assert.equal(minta.pickerNama, 'Rius Lengkap');
+  assert.equal(minta.pickerUsername, 'rius');
 });
 
 console.log('\nPENYEGARAN SAAT DAFTAR CABANG BERUBAH');

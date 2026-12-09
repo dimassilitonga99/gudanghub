@@ -165,6 +165,48 @@ export function detailOrder(order: Pick<Order, 'DETAIL'> | null | undefined): De
  * Daftar izin KOSONG menghasilkan daftar kosong, bukan seluruh order: sesi yang
  * tidak punya cabang tidak boleh melihat data siapa pun. Ini arah yang aman.
  */
+/**
+ * Daftar cabang yang boleh dilihat pengguna ini.
+ *
+ * Kenapa tidak memakai `cabangMilikSaya` langsung: fungsi itu mengembalikan
+ * larik KOSONG untuk dua keadaan yang sangat berbeda - admin/checker (memang
+ * tanpa batasan) dan picker yang `idCabang`-nya kosong (TIDAK berhak melihat
+ * apa pun). Halaman lalu memperlakukan keduanya sama: "kosong berarti semua
+ * cabang". Akibatnya picker tanpa cabang melihat order SELURUH cabang tanpa
+ * satu pun galat muncul.
+ *
+ * Di sini peran diperiksa lebih dulu, sehingga "tanpa batasan" hanya berlaku
+ * bagi peran yang memang tanpa batasan. Nilai asing (peran tak dikenal, sesi
+ * kosong) TIDAK jatuh ke "semua cabang": ia jatuh ke daftar kosong.
+ */
+export function tentukanCabangIzin(
+  sesi: { idCabang?: string | null; role?: string; peran?: string } | null | undefined,
+  daftarCabang: readonly string[] | null | undefined,
+): string[] {
+  if (!sesi || typeof sesi !== 'object') return [];
+  const peran = String(sesi.role || sesi.peran || '')
+    .trim()
+    .toLowerCase();
+  const normal = (nilai: readonly string[] | null | undefined) =>
+    Array.from(
+      new Set(
+        (Array.isArray(nilai) ? nilai : [])
+          .map((c) => String(c).trim().toUpperCase())
+          .filter(Boolean),
+      ),
+    );
+  if (peran === 'admin' || peran === 'checker') return normal(daftarCabang);
+  return normal(String(sesi.idCabang || '').split(','));
+}
+
+/**
+ * Saring order ke cabang yang diizinkan.
+ *
+ * BATAS KEAMANAN, bukan kosmetik: daftar izin kosong menghasilkan daftar
+ * kosong, bukan seluruh order. `ID_CABANG` yang kosong pada order juga tidak
+ * pernah lolos - tanpa penjagaan itu, order tanpa cabang akan tampil bagi
+ * setiap pengguna.
+ */
 export function saringCabang(
   daftar: Order[] | null | undefined,
   assignedCabang: readonly string[] | null | undefined,
@@ -315,8 +357,12 @@ interface IsianAman {
 function isianAman(isian: PickerItemData | undefined): IsianAman {
   return {
     value: typeof isian?.value === 'string' ? isian.value : '',
-    locked: Boolean(isian?.locked),
-    touched: Boolean(isian?.touched),
+    // `locked` WAJIB boolean sungguhan. Nilai asing dari localStorage yang rusak
+    // (mis. string `'false'`) tidak boleh dianggap terkunci: `Boolean('false')`
+    // bernilai true, dan baris yang belum dikunci akan lolos `periksaSiapLapor`
+    // seolah sudah dikunci. Arah yang salah di sini MENGUNGGULKAN pengiriman.
+    locked: isian?.locked === true,
+    touched: isian?.touched === true,
     history: Array.isArray(isian?.history) ? isian.history : [],
   };
 }
@@ -471,7 +517,15 @@ export function angkaStatistikSiap(keadaan: {
   galat: string;
   jumlahSemua: number;
 }): boolean {
-  return !tampilkanSkeleton(Boolean(keadaan?.memuat), angkaInt(keadaan?.jumlahSemua));
+  const galat = typeof keadaan?.galat === 'string' ? keadaan.galat.trim() : '';
+  const semua = angkaInt(keadaan?.jumlahSemua);
+  // Galat tanpa data berarti server TIDAK PERNAH menjawab. Menampilkan 0 di
+  // empat kartu statistik membuat picker menyimpulkan tidak ada pekerjaan -
+  // kelas cacat "angka 0 saat data belum siap". Karena halaman memakai
+  // `awal: []`, `memuat` sudah false sesudah efek pertama, jadi tanpa cabang
+  // ini "-" hanya sempat tampil satu render.
+  if (galat && semua === 0) return false;
+  return !tampilkanSkeleton(Boolean(keadaan?.memuat), semua);
 }
 
 /**
@@ -524,10 +578,16 @@ export function gabungSinkronPicker(
     const baris = Array.isArray(peta[orderId]) ? peta[orderId] : [];
     baris.forEach((row, idx) => {
       if (!row || !row.sinkron) return;
+      // `history` disalin lewat pemeriksa bentuk, bukan apa adanya: entri asing
+      // dari server akan tersimpan permanen di localStorage dan baru dikoersi
+      // saat dibaca, sehingga kolom riwayat bisa kosong/rusak tanpa galat.
+      const riwayat = Array.isArray(row.sinkron.history) ? row.sinkron.history : [];
       tambahan[kunciItemPicker(orderId, idx)] = {
-        value: row.sinkron.value,
+        value: typeof row.sinkron.value === 'string' ? row.sinkron.value : '',
         locked: true,
-        history: row.sinkron.history,
+        history: riwayat.filter(
+          (h) => h && typeof h === 'object' && typeof h.time === 'string' && typeof h.action === 'string',
+        ),
       };
     });
   }
@@ -548,10 +608,21 @@ export function gabungSinkronPicker(
  * menjawab - kelas cacat "angka 0 saat data belum siap".
  */
 export function petakanHasilPicker(
-  hasil: { status: string; data?: unknown },
+  hasil: { status: string; data?: unknown; message?: string; code?: string },
   assignedCabang: readonly string[] | null | undefined,
-): { status: string; data: Order[] } {
-  if (!hasil || hasil.status !== 'ok') return { status: 'error', data: [] };
+): { status: string; data: Order[]; message?: string; code?: string } {
+  // Pesan dan kode galat DITERUSKAN, tidak dibuang. Membuangnya membuat picker
+  // melihat "Gagal memuat data. Silakan coba lagi." untuk galat permanen
+  // (sesi habis, tidak punya akses cabang) dan mengulang terus tanpa tahu
+  // sebabnya. Versi sebelum refaktor meneruskan `r` apa adanya.
+  if (!hasil || hasil.status !== 'ok') {
+    return {
+      status: 'error',
+      data: [],
+      ...(typeof hasil?.message === 'string' ? { message: hasil.message } : {}),
+      ...(typeof hasil?.code === 'string' ? { code: hasil.code } : {}),
+    };
+  }
   const semua = Array.isArray(hasil.data) ? (hasil.data as Order[]) : [];
   return { status: 'ok', data: saringCabang(semua, assignedCabang) };
 }
@@ -586,8 +657,11 @@ export function rencanaSinkron(
   lama: Record<string, PickerItemData> | null | undefined,
   hasil: Record<string, Array<{ sinkron: { value: string; history: RiwayatPicker[] } | null }>> | null | undefined,
 ): RencanaSinkron {
-  const baru = gabungSinkronPicker(lama, hasil);
   const dasar = lama && typeof lama === 'object' && !Array.isArray(lama) ? lama : {};
+  const baru = gabungSinkronPicker(dasar, hasil);
+  // Perbandingan identitas: `gabungSinkronPicker` mengembalikan `dasar` itu
+  // sendiri bila tidak ada yang disalin. `dasar` dipakai (bukan objek `{}` baru)
+  // supaya masukan `null` pun tidak selalu dianggap berubah.
   return { perluTulis: baru !== dasar, data: baru };
 }
 

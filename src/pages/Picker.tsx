@@ -32,6 +32,7 @@ import { jalankanAksi, type EfekAksi } from '@/lib/aksi';
 import { type Order } from '@/lib/config';
 import {
   angkaStatistikSiap,
+  bolehEditStok,
   bolehUbahBaris,
   catatanPicker,
   detailOrder,
@@ -49,17 +50,19 @@ import {
   petakanHasilPicker,
   rencanaSinkron,
   rentangCepat,
+  saringCabang,
   saringDaftar,
   statusOrder,
   susunPermintaanLaporan,
   tampilanStatus,
+  tentukanCabangIzin,
   tombolLaporTerkunci,
   urutkanTerbaru,
   warnaProgres,
   type PickerItemData,
   type RiwayatPicker,
 } from '@/lib/picker';
-import { cn, formatWita, cabangMilikSaya, displayKode } from '@/lib/utils';
+import { cn, formatWita, displayKode } from '@/lib/utils';
 import { useDialog } from '@/lib/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -109,12 +112,13 @@ export default function Picker() {
   const pickerDataRef = useRef(pickerData);
   pickerDataRef.current = pickerData;
 
-  const assignedCabang = useMemo(() => {
-    const milik = cabangMilikSaya(session);
-    if (milik.length) return milik;
-    // Admin/picker tanpa batasan cabang melihat semua cabang terdaftar.
-    return Object.keys(cabangMap);
-  }, [session, cabangMap]);
+  // Daftar cabang izin diputuskan `tentukanCabangIzin` (fungsi murni, teruji).
+  // Sebelumnya "kosong berarti semua cabang", sehingga picker yang `idCabang`-nya
+  // kosong melihat order SELURUH cabang tanpa satu pun galat muncul.
+  const assignedCabang = useMemo(
+    () => tentukanCabangIzin(session, Object.keys(cabangMap)),
+    [session, cabangMap],
+  );
 
   const savePickerData = useCallback((data: Record<string, PickerItemData>) => {
     setPickerData(data);
@@ -172,7 +176,16 @@ export default function Picker() {
     void segarkan(true);
   }, [kunciCabang, segarkan]);
 
-  const allOrders = useMemo(() => urutkanTerbaru(semuaOrder ?? []), [semuaOrder]);
+  // Penyaringan cabang diterapkan DUA kali dengan sengaja: sekali di `ambil`
+  // (supaya cache berisi data yang sudah tersaring) dan sekali di sini. Yang
+  // kedua bukan kemubaziran - ia membuat batas keamanan ini tidak bergantung
+  // pada efek yang sudah berjalan. Data cache bisa berasal dari kunjungan
+  // sebelumnya, dari halaman lain, atau dari `awal`; tanpa penyaringan saat
+  // render, satu cache berisi order cabang lain akan tampil utuh.
+  const allOrders = useMemo(
+    () => urutkanTerbaru(saringCabang(semuaOrder ?? [], assignedCabang)),
+    [semuaOrder, assignedCabang],
+  );
 
   const applyQuickDate = useCallback((jenis: string) => {
     const { dari, sampai } = rentangCepat(jenis);
@@ -579,6 +592,12 @@ export default function Picker() {
             // PICKED adalah status lama: masih bisa diperbaiki supaya order
             // yang terdampar tidak terkunci tanpa jalan keluar.
             const canEdit = bolehUbahBaris(status, sedangProses, orderId);
+            // Panel catatan + tombol kirim TIDAK ikut `canEdit`: kalau ikut,
+            // panelnya unmount begitu tombol ditekan (karena `sedangProses`
+            // memuat kunci order itu), sehingga tombol tiba-tiba lenyap alih-alih
+            // menampilkan "Mengirim..." dan area catatan berkedip hilang-muncul.
+            // Yang menentukan panel tampil hanyalah STATUS order.
+            const panelLaporan = bolehEditStok(status);
 
             const filledItems = baris.filter((row) => row.isFilled).length;
             const progressPct = persenTerisi(filledItems, details.length);
@@ -775,7 +794,7 @@ export default function Picker() {
                     })}
                   </div>
 
-                  {canEdit && (
+                  {panelLaporan && (
                     <>
                       <div>
                         <div className="mb-1 flex items-center gap-1 text-xs font-medium text-muted-foreground">
@@ -786,6 +805,7 @@ export default function Picker() {
                           onChange={(e) =>
                             setPickerNote((prev) => ({ ...prev, [orderId]: e.target.value }))
                           }
+                          disabled={sedangLapor}
                           rows={2}
                           placeholder="Tulis catatan untuk admin..."
                         />
