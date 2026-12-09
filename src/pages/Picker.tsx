@@ -1,3 +1,23 @@
+// Halaman picker: verifikasi stok barang sebelum pesanan diproses admin.
+//
+// Dua hal yang membuat halaman ini berbeda dari tiga halaman sebelumnya:
+//
+// 1. Sumber datanya aksi Worker `getOrders`, yang memakai bentuk kunci HURUF
+//    BESAR (`ORDER_ID`, `ID_CABANG`, `STATUS`, `TANGGAL_ORDER`, `DETAIL`,
+//    `STOK_PICKER`). Itu BUKAN bentuk `getPengiriman` (`id`, `cabangId`,
+//    `status`) yang dipakai `Pengiriman.tsx`, jadi daftar di sini memakai kunci
+//    cache TERSENDIRI (`KUNCI.pickerDaftar`). Berbagi kunci dengan halaman
+//    pengiriman berarti salah satu halaman membaca bentuk milik halaman lain.
+// 2. Isian laporan stok (`pickerData`, `pickerNote`) sudah disimpan di
+//    `localStorage` lewat `loadPickerData`/`savePickerData` dan bertahan lintas
+//    muat ulang. Mekanisme itu TIDAK diubah di sini: isian picker sudah aman
+//    sebelum halaman ini memakai cache.
+//
+// Yang diperbaiki di sini adalah POLANYA: daftar dibaca lewat `useResource`
+// sehingga penyegaran tidak pernah mengosongkan layar, laporan dikirim lewat
+// `jalankanAksi` sehingga klik ganda tertahan di satu tempat, dan aturan yang
+// mudah salah (penyaringan, pengurutan, kelengkapan laporan, tampilan status)
+// dipindah ke `src/lib/picker.ts` supaya bisa diuji tanpa peramban.
 import { Icon } from '../components/ui/icon';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -6,8 +26,36 @@ import { toastError, toastSuccess } from '@/lib/toast';
 import { orders as ordersApi, callApi } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
-import { type Order, type DetailItem } from '@/lib/config';
-import { cn, formatWita, parseAnyDate, cabangMilikSaya, witaDayRange, displayKode } from '@/lib/utils';
+import { KUNCI } from '@/lib/data-cache';
+import { useResource } from '@/lib/use-resource';
+import { jalankanAksi, type EfekAksi } from '@/lib/aksi';
+import { type Order } from '@/lib/config';
+import {
+  bolehEditStok,
+  catatanPicker,
+  detailOrder,
+  hitungBarisPicker,
+  hitungPerToko,
+  hitungStatistik,
+  kunciAksiLapor,
+  kunciItemPicker,
+  laporanSudahAda,
+  persenTerisi,
+  pesanKosong,
+  periksaSiapLapor,
+  rentangCepat,
+  saringCabang,
+  saringDaftar,
+  statusOrder,
+  susunBarisLaporan,
+  tampilanStatus,
+  tampilkanSkeleton,
+  urutkanTerbaru,
+  warnaProgres,
+  type PickerItemData,
+  type RiwayatPicker,
+} from '@/lib/picker';
+import { cn, formatWita, cabangMilikSaya, displayKode } from '@/lib/utils';
 import { useDialog } from '@/lib/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,15 +65,6 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 
 const PICKER_DATA_KEY = 'gudanghub_picker_data';
-
-interface PickerItemData {
-  value: string;
-  locked: boolean;
-  history: { value: string; time: string; action: string }[];
-  /** true = user pernah mengetik di input ini. Nilai kosong setelahnya berarti "sedang dikosongkan",
-   *  bukan "belum diisi" — jadi jangan disinkron ulang dari server dan jangan dikunci otomatis. */
-  touched?: boolean;
-}
 
 function loadPickerData(): Record<string, PickerItemData> {
   try {
@@ -43,28 +82,11 @@ function padZ(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-// Semua batas tanggal dihitung di WITA (+08:00), bukan zona waktu perangkat.
-// Basis = tengah malam WITA hari ini, disimpan sebagai UTC supaya aritmetika
-// "kurangi N hari" tetap benar walau perangkat memakai zona lain.
-function witaTodayBase(): Date {
-  const w = new Date(Date.now() + 8 * 3600 * 1000);
-  return new Date(Date.UTC(w.getUTCFullYear(), w.getUTCMonth(), w.getUTCDate()));
-}
-function formatDateInput(d: Date): string {
-  return `${d.getUTCFullYear()}-${padZ(d.getUTCMonth() + 1)}-${padZ(d.getUTCDate())}`;
-}
-function shiftDays(base: Date, days: number): Date {
-  return new Date(base.getTime() - days * 24 * 60 * 60 * 1000);
-}
-
 export default function Picker() {
   const { session } = useAuth();
   const { confirm, dialog } = useDialog();
   const cabangMap = useCabangMap();
 
-  const [allOrders, setAllOrders] = useState<Order[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
   const [filter, setFilter] = useState('ALL');
   const [filterToko, setFilterToko] = useState('');
   const [filterDateFrom, setFilterDateFrom] = useState('');
@@ -72,7 +94,14 @@ export default function Picker() {
   const [filterQuick, setFilterQuick] = useState('month');
   const [pickerData, setPickerData] = useState<Record<string, PickerItemData>>(() => loadPickerData());
   const [pickerNote, setPickerNote] = useState<Record<string, string>>({});
-  const [sendingId, setSendingId] = useState<string | null>(null);
+  // Penanda aksi yang sedang berjalan, sebagai HIMPUNAN bukan satu nilai.
+  //
+  // Satu slot dulu dipakai di sini, dan itu salah: setiap kartu punya tombol
+  // lapor sendiri, jadi dua laporan bisa berjalan bersamaan. Dengan satu slot,
+  // laporan pertama yang selesai mengosongkan slot dan menyalakan kembali
+  // tombol laporan kedua yang permintaannya MASIH berjalan - klik berikutnya
+  // lalu ditolak 409 oleh server.
+  const [sedangProses, setSedangProses] = useState<ReadonlySet<string>>(() => new Set());
   const pickerDataRef = useRef(pickerData);
   pickerDataRef.current = pickerData;
 
@@ -92,22 +121,126 @@ export default function Picker() {
     }
   }, []);
 
-  const getItemData = useCallback(
-    (orderId: string, idx: number): PickerItemData => {
-      const key = `${orderId}_${idx}`;
-      const data = pickerDataRef.current[key];
-      if (data) return data;
-      const fresh: PickerItemData = { value: '', locked: false, history: [] };
-      const next = { ...pickerDataRef.current, [key]: fresh };
-      pickerDataRef.current = next;
-      return fresh;
-    },
+  const efek = useMemo<EfekAksi>(
+    () => ({
+      proses: (kunci, aktif) =>
+        setSedangProses((lama) => {
+          const baru = new Set(lama);
+          if (aktif) baru.add(kunci);
+          else baru.delete(kunci);
+          return baru;
+        }),
+      galat: (pesan) => toastError(pesan),
+      sukses: (pesan) => toastSuccess(pesan),
+    }),
     [],
   );
 
+  // Daftar order picker. Kunci cache-nya TERPISAH dari daftar pengiriman -
+  // bentuk data kedua aksi Worker itu berbeda (lihat kepala berkas).
+  //
+  // Penyaringan cabang dilakukan di dalam `ambil`, bukan saat render: hasilnya
+  // ikut tersimpan di cache, sehingga halaman lain yang memakai kunci sama
+  // tidak perlu mengulang pekerjaan yang sama.
+  //
+  // `awal: []` dipakai supaya `memuat` tidak pernah benar setelah efek pertama,
+  // sehingga skeleton tidak berkedip setiap kali tab kembali terlihat. Daftar
+  // kosong sekejap lebih baik daripada empat skeleton besar yang muncul-hilang.
+  const { data: semuaOrder, memuat, menyegarkan, galat, segarkan } = useResource<Order[]>(
+    KUNCI.pickerDaftar,
+    async () => {
+      const r = await ordersApi.getAll({ cache: false });
+      if (r.status !== 'ok') return r;
+      const semua = (r.data as Order[] | undefined) || [];
+      return { ...r, data: saringCabang(semua, assignedCabang) };
+    },
+    { awal: [] },
+  );
+
+  // `assignedCabang` berasal dari sesi (`session`, stabil selama halaman hidup -
+  // ia hanya berubah saat login/logout, dan logout memuat ulang halaman) dan
+  // dari `cabangMap`, yang bisa berubah SEKALI setelah `getCabang` menjawab:
+  // nilai awalnya konstanta `CABANG`, lalu ditimpa hasil API. Karena `ambil`
+  // disimpan di ref oleh `useResource`, perubahan itu TIDAK memicu muat ulang
+  // dengan sendirinya. Efek di bawah menutup celah itu: saat daftar cabang
+  // berubah, daftar order diambil ulang supaya cabang yang baru muncul tidak
+  // hilang dari layar admin.
+  const kunciCabang = assignedCabang.join(',');
+  const kunciCabangRef = useRef(kunciCabang);
+  useEffect(() => {
+    if (kunciCabangRef.current === kunciCabang) return;
+    kunciCabangRef.current = kunciCabang;
+    void segarkan(true);
+  }, [kunciCabang, segarkan]);
+
+  const allOrders = useMemo(() => urutkanTerbaru(semuaOrder ?? []), [semuaOrder]);
+
+  const applyQuickDate = useCallback((jenis: string) => {
+    const { dari, sampai } = rentangCepat(jenis);
+    setFilterDateFrom(dari);
+    setFilterDateTo(sampai);
+    setFilterQuick(jenis);
+  }, []);
+
+  useEffect(() => {
+    applyQuickDate(filterQuick || 'month');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const filtered = useMemo(
+    () =>
+      saringDaftar(allOrders, {
+        status: filter,
+        toko: filterToko,
+        dari: filterDateFrom,
+        sampai: filterDateTo,
+      }),
+    [allOrders, filter, filterToko, filterDateFrom, filterDateTo],
+  );
+
+  const stats = useMemo(() => hitungStatistik(filtered), [filtered]);
+  const tokoCounts = useMemo(() => hitungPerToko(allOrders), [allOrders]);
+
+  // Hitungan per baris barang, dihitung SEKALI per render untuk seluruh daftar.
+  // Dipakai bersama oleh tampilan dan oleh penyalinan nilai server, sehingga
+  // keduanya tidak mungkin memakai aturan yang berbeda.
+  const barisTampil = useMemo(() => {
+    const peta: Record<string, ReturnType<typeof hitungBarisPicker>[]> = {};
+    for (const order of filtered) {
+      const orderId = String(order.ORDER_ID);
+      peta[orderId] = detailOrder(order).map((item, idx) =>
+        hitungBarisPicker(item, pickerData[kunciItemPicker(orderId, idx)]),
+      );
+    }
+    return peta;
+  }, [filtered, pickerData]);
+
+  // Salin nilai `STOK_PICKER` dari server ke penyimpanan lokal SEKALI, untuk
+  // baris yang belum pernah disentuh picker. Dulu penulisan ini terjadi di
+  // tengah render; sekarang di efek supaya render tetap murni. Penjagaan
+  // "hanya bila belum disentuh dan lokalnya masih kosong" ada di
+  // `hitungBarisPicker`, jadi efek ini tidak pernah menimpa ketikan.
+  useEffect(() => {
+    const tambahan: Record<string, PickerItemData> = {};
+    for (const order of filtered) {
+      const orderId = String(order.ORDER_ID);
+      const baris = barisTampil[orderId] || [];
+      baris.forEach((row, idx) => {
+        if (!row.sinkron) return;
+        tambahan[kunciItemPicker(orderId, idx)] = {
+          value: row.sinkron.value,
+          locked: true,
+          history: row.sinkron.history,
+        };
+      });
+    }
+    if (Object.keys(tambahan).length === 0) return;
+    savePickerData({ ...pickerDataRef.current, ...tambahan });
+  }, [filtered, barisTampil, savePickerData]);
+
   const setItemValue = useCallback(
     (orderId: string, idx: number, value: string) => {
-      const key = `${orderId}_${idx}`;
+      const key = kunciItemPicker(orderId, idx);
       const data = pickerDataRef.current[key] || { value: '', locked: false, history: [] };
       const now = new Date();
       const timeStr = `${padZ(now.getHours())}:${padZ(now.getMinutes())}:${padZ(now.getSeconds())}`;
@@ -129,7 +262,7 @@ export default function Picker() {
 
   const unlockItem = useCallback(
     (orderId: string, idx: number) => {
-      const key = `${orderId}_${idx}`;
+      const key = kunciItemPicker(orderId, idx);
       const data = pickerDataRef.current[key];
       if (!data) return;
       savePickerData({ ...pickerDataRef.current, [key]: { ...data, locked: false } });
@@ -137,225 +270,43 @@ export default function Picker() {
     [savePickerData],
   );
 
-  const loadOrders = useCallback(async () => {
-    try {
-      const result = await ordersApi.getAll({ cache: false });
-      if (result.status !== 'ok') throw new Error(String(result.message || 'Gagal memuat'));
-      const all = (result.data as Order[] | undefined) || [];
-      const branchOrders = all
-        .filter((o) => assignedCabang.indexOf(String(o.ID_CABANG || '').toUpperCase()) !== -1)
-        .sort((a, b) => {
-          const da = parseAnyDate(String(a.TANGGAL_ORDER || ''));
-          const db = parseAnyDate(String(b.TANGGAL_ORDER || ''));
-          return (db ? db.getTime() : 0) - (da ? da.getTime() : 0);
-        });
-      setAllOrders(branchOrders);
-      setLoadError(false);
-      setLoading(false);
-    } catch (error) {
-      toastError('Gagal: ' + (error as Error).message);
-      setLoadError(true);
-      setLoading(false);
-    }
-  }, [assignedCabang]);
-
-  useEffect(() => {
-    void loadOrders();
-  }, [loadOrders]);
-
-  const applyQuickDate = useCallback((type: string) => {
-    const today = witaTodayBase();
-    let from = '';
-    let to = formatDateInput(today);
-    switch (type) {
-      case 'today':
-        from = formatDateInput(today);
-        break;
-      case 'yesterday': {
-        const y = shiftDays(today, 1);
-        from = formatDateInput(y);
-        to = formatDateInput(y);
-        break;
-      }
-      case 'week': {
-        from = formatDateInput(shiftDays(today, 7));
-        break;
-      }
-      case 'month': {
-        const m = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
-        from = formatDateInput(m);
-        break;
-      }
-      case 'all':
-        from = '';
-        to = '';
-        break;
-    }
-    setFilterDateFrom(from);
-    setFilterDateTo(to);
-    setFilterQuick(type);
-  }, []);
-
-  useEffect(() => {
-    applyQuickDate(filterQuick || 'month');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const getFilteredOrders = useCallback(
-    (orders: Order[]) => {
-      let filtered = orders;
-      if (filter !== 'ALL') {
-        filtered = filtered.filter((o) => String(o.STATUS || '').toUpperCase() === filter);
-      }
-      if (filterToko) {
-        filtered = filtered.filter((o) => String(o.ID_CABANG || '').toUpperCase() === filterToko);
-      }
-      if (filterDateFrom || filterDateTo) {
-        // Perbandingan memakai batas hari WITA (+08:00). Dulu memakai tengah
-        // malam waktu perangkat, sehingga filter tanggal bisa meleset satu hari.
-        const fromMs = (filterDateFrom ? witaDayRange(filterDateFrom)?.from.getTime() : undefined);
-        const toMs = (filterDateTo ? witaDayRange(filterDateTo)?.to.getTime() : undefined);
-        filtered = filtered.filter((o) => {
-          const orderDate = parseAnyDate(String(o.TANGGAL_ORDER || ''));
-          if (!orderDate || orderDate.getTime() === 0) return false;
-          const t = orderDate.getTime();
-          if (fromMs !== undefined && t < fromMs) return false;
-          if (toMs !== undefined && t > toMs) return false;
-          return true;
-        });
-      }
-      return filtered;
+  // Isi kolom saat picker mengetik. Entri dibuat di sini bila belum ada:
+  // versi sebelumnya mengandalkan pembuatan entri saat render, sehingga
+  // ketikan pertama pada barang yang belum pernah diisi bisa hilang tanpa
+  // jejak apa pun.
+  const ubahNilai = useCallback(
+    (orderId: string, idx: number, value: string) => {
+      const key = kunciItemPicker(orderId, idx);
+      const data = pickerDataRef.current[key] || { value: '', locked: false, history: [] };
+      savePickerData({
+        ...pickerDataRef.current,
+        [key]: { ...data, value, touched: true },
+      });
     },
-    [filter, filterToko, filterDateFrom, filterDateTo],
+    [savePickerData],
   );
 
-  const filtered = useMemo(() => getFilteredOrders(allOrders), [allOrders, getFilteredOrders]);
-
-  const stats = useMemo(() => {
-    let pending = 0;
-    let picked = 0;
-    let approved = 0;
-    let rejected = 0;
-    for (const o of filtered) {
-      const s = String(o.STATUS || '').toUpperCase();
-      if (s === 'PENDING') pending++;
-      // STOCK_CHECK = picker sudah melapor, menunggu review admin. PICKED hanya
-      // tersisa pada order lama sebelum jalur ini disatukan; tetap dihitung
-      // supaya angka di layar tidak melompat saat data lama belum dipulihkan.
-      else if (s === 'STOCK_CHECK' || s === 'PICKED') picked++;
-      else if (s === 'APPROVED' || s === 'PREPARED') approved++;
-      else if (s === 'REJECTED') rejected++;
-    }
-    return { pending, picked, approved, rejected, total: filtered.length };
-  }, [filtered]);
-
-  const tokoCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const o of allOrders) {
-      const id = String(o.ID_CABANG || '').toUpperCase();
-      counts[id] = (counts[id] || 0) + 1;
-    }
-    return counts;
-  }, [allOrders]);
-
-  const itemsOf = useCallback((order: Order): DetailItem[] => {
-    // Jangan filter DELETED — indeks item harus sejajar dengan DETAIL server (key `${orderId}_${idx}`)
-    return (order.DETAIL as DetailItem[] | undefined) || [];
-  }, []);
-
-  const getItemRow = useCallback(
-    (orderId: string, item: DetailItem, idx: number) => {
-      const itemData = getItemData(orderId, idx);
-      const qtyOrder = toIntNum(item.QTY);
-      const serverPicker =
-        item.STOK_PICKER !== undefined && item.STOK_PICKER !== '' ? String(item.STOK_PICKER) : '';
-      const bolehSinkron = !itemData.touched;
-      let currentValue = itemData.value !== '' ? itemData.value : bolehSinkron ? serverPicker : '';
-      let isLocked = itemData.locked || (bolehSinkron && serverPicker !== '' && itemData.value === '');
-
-      if (bolehSinkron && itemData.value === '' && serverPicker !== '') {
-        const key = `${orderId}_${idx}`;
-        const history =
-          itemData.history.length === 0
-            ? [{ value: serverPicker, time: 'dari server', action: 'Sinkron' }]
-            : itemData.history;
-        savePickerData({
-          ...pickerDataRef.current,
-          [key]: { value: serverPicker, locked: true, history },
-        });
-        currentValue = serverPicker;
-        isLocked = true;
-      }
-
-      const isFilled = currentValue !== '';
-      const editCount = itemData.history.length;
-      const pickerInt = parseInt(currentValue) || 0;
-      const qtyColor = isFilled && pickerInt < qtyOrder ? 'text-danger' : isFilled ? 'text-success' : 'text-brand';
-      const lastEntry = itemData.history[itemData.history.length - 1];
-
-      return { itemData, currentValue, isLocked, isFilled, editCount, lastEntry, qtyOrder, qtyColor };
-    },
-    [getItemData, savePickerData],
-  );
-
-  const getPickerNote = useCallback((order: Order): string => {
-    const details = itemsOf(order);
-    for (const d of details) {
-      const reason = String(d.REASON || '');
-      const match = reason.match(/\[PICKER\]\s*(.*)/);
-      if (match) return match[1].trim();
-    }
-    return '';
-  }, [itemsOf]);
+  const getPickerNote = useCallback((order: Order): string => catatanPicker(detailOrder(order)), []);
 
   const submitPicked = async (order: Order) => {
     const orderId = String(order.ORDER_ID);
-    const details = itemsOf(order);
-    const stokData = details.map((item, idx) => {
-      const data = pickerDataRef.current[`${orderId}_${idx}`] || { value: '', locked: false, history: [] };
-      return {
-        index: idx,
-        kode: String(item.KODE_BARANG || '').toUpperCase(),
-        stokPicker: data.value,
-        editCount: data.history.length,
-        lastEdit: data.history.length > 0 ? data.history[data.history.length - 1].time : '',
-      };
-    });
-    const filledCount = stokData.filter((s) => s.stokPicker !== '').length;
+    const details = detailOrder(order);
+    const stokData = susunBarisLaporan(orderId, details, pickerDataRef.current);
+    const siap = periksaSiapLapor(orderId, details, pickerDataRef.current);
 
-    if (filledCount === 0) {
-      toast.warning('Isi minimal 1 stok barang.', { duration: 4000 });
+    if (!siap.boleh) {
+      toast.warning(siap.alasan, { duration: 5000 });
       return;
     }
 
-    // Laporan picker hanya bisa masuk kalau SEMUA baris terisi. Gembok REVIEW
-    // menuntut jumlah laporan = jumlah item, jadi mengirim sebagian hanya
-    // memindahkan masalah ke admin: order akan tertahan di STOCK_CHECK tanpa
-    // pesan yang menjelaskan sebabnya.
-    if (filledCount < details.length) {
-      toast.warning(
-        `Masih ada ${details.length - filledCount} barang belum diisi. Semua barang wajib dilaporkan.`,
-        { duration: 5000 },
-      );
-      return;
-    }
-
-    const unlockedCount = details.filter((_item, idx) => {
-      const data = pickerDataRef.current[`${orderId}_${idx}`];
-      return data && data.value !== '' && !data.locked;
-    }).length;
-    if (unlockedCount > 0) {
-      toast.warning(`${unlockedCount} item belum dikunci. Kunci semua sebelum submit.`, { duration: 4000 });
-      return;
-    }
-
+    const status = statusOrder(order);
+    const isResubmit = laporanSudahAda(status);
     const pickerNoteText = pickerNote[orderId] ?? getPickerNote(order);
-    const isResubmit = String(order.STATUS || '').toUpperCase() !== 'PENDING';
 
     const ok = await confirm({
       icon: isResubmit ? 'refresh' : 'clipboard-list',
       title: isResubmit ? 'Perbarui Laporan Stok?' : 'Kirim Laporan Stok?',
-      message: `Order ${orderId}\n\n${filledCount} dari ${details.length} item sudah diisi.\n\n${
+      message: `Order ${orderId}\n\n${siap.filledCount} dari ${siap.total} item sudah diisi.\n\n${
         isResubmit
           ? 'Laporan akan diperbarui dan tetap menunggu review Admin.'
           : 'Status akan berubah menjadi STOCK_CHECK dan Admin akan meninjau.'
@@ -364,49 +315,50 @@ export default function Picker() {
     });
     if (!ok) return;
 
-    setSendingId(orderId);
-    try {
-      toast.info('Mengirim...', { duration: 10000 });
-      // SATU jalur dengan layar admin: `pickerVerify` kini meneruskan ke
-      // laporan_picker (lihat POST /orders/:id/pick di API). Dulu layar ini
-      // menulis status PICKED yang tidak pernah dibaca layar admin.
-      const result = await callApi(
-        'pickerVerify',
-        {
-          orderId,
-          pickerUsername: session?.username || '',
-          pickerNama: session?.nama || session?.username || '',
-          stokData,
-          pickerNote: pickerNoteText,
-        },
-        { dedupe: false, timeout: 30000 },
-      );
-      if (result.status !== 'ok') {
-        toastError(String(result.message || 'Gagal.'));
-        return;
-      }
-      toastSuccess(
-        isResubmit ? 'Laporan stok diperbarui!' : 'Laporan stok terkirim ke Admin!',
-        { duration: 4000 },
-      );
-      await loadOrders();
-    } catch (error) {
-      toastError('Gagal: ' + (error as Error).message);
-    } finally {
-      setSendingId(null);
-    }
+    // SATU jalur dengan layar admin: `pickerVerify` meneruskan ke
+    // laporan_picker. Dulu layar ini menulis status PICKED yang tidak pernah
+    // dibaca layar admin, dan status itu tidak boleh ditulis lagi.
+    //
+    // Status TIDAK ditambal: `pickerVerify` menulis lewat jalur laporan picker
+    // dan status yang dihasilkan bergantung pada keadaan order di server.
+    // Menebak STOCK_CHECK di sini berarti menampilkan status yang mungkin sudah
+    // berbeda. Penyegaran sesudah sukses mengisi status sebenarnya tanpa
+    // mengosongkan daftar.
+    const r = await jalankanAksi(
+      kunciAksiLapor(orderId),
+      async () => {
+        const hasil = await callApi(
+          'pickerVerify',
+          {
+            orderId,
+            pickerUsername: session?.username || '',
+            pickerNama: session?.nama || session?.username || '',
+            stokData,
+            pickerNote: pickerNoteText,
+          },
+          { dedupe: false, timeout: 30000 },
+        );
+        return { ...hasil, status: hasil.status === 'ok' ? ('ok' as const) : ('error' as const) };
+      },
+      {
+        sukses: isResubmit ? 'Laporan stok diperbarui!' : 'Laporan stok terkirim ke Admin!',
+      },
+      efek,
+    );
+    if (!r) return;
+    await segarkan(true);
   };
 
   const emptyMsg = useMemo(() => {
-    let msg = 'Tidak ada order';
-    if (filter !== 'ALL') msg += ` status "${filter}"`;
-    if (filterToko) {
-      const tokoInfo = cabangById(cabangMap, filterToko);
-      msg += ` dari ${tokoInfo ? tokoInfo.nama : filterToko}`;
-    }
-    if (filterDateFrom || filterDateTo) msg += ' pada periode terpilih';
-    return msg + '.';
-  }, [filter, filterToko, filterDateFrom, filterDateTo]);
+    const tokoInfo = filterToko ? cabangById(cabangMap, filterToko) : undefined;
+    return pesanKosong({
+      status: filter,
+      tokoNama: tokoInfo ? tokoInfo.nama : filterToko,
+      adaTanggal: Boolean(filterDateFrom || filterDateTo),
+    });
+  }, [filter, filterToko, filterDateFrom, filterDateTo, cabangMap]);
+
+  const kosongDanMemuat = tampilkanSkeleton(memuat, allOrders.length);
 
   return (
     <div className="space-y-5">
@@ -417,10 +369,30 @@ export default function Picker() {
             {session?.nama || session?.username} · Verifikasi stok barang sebelum pesanan diproses admin.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void loadOrders()}>
-          <Icon name="refresh" size={16} /> Muat Ulang
+        <Button variant="outline" size="sm" onClick={() => void segarkan()} disabled={menyegarkan}>
+          <Icon name="refresh" size={16} className={cn('mr-1.5', menyegarkan && 'animate-spin')} />
+          Muat Ulang
         </Button>
       </div>
+
+      {/* Galat saat data SUDAH tampil. Isian picker tetap di layar: satu
+          permintaan gagal bukan alasan membuang laporan yang belum dikirim. */}
+      {galat && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-danger/40 bg-danger/5 px-3 py-2 text-sm text-danger">
+          <Icon name="triangle-warning" size={16} className="shrink-0" />
+          <span className="min-w-0 flex-1">{galat}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={menyegarkan}
+            onClick={() => void segarkan(true)}
+          >
+            <Icon name="refresh" size={14} className={cn('mr-1.5', menyegarkan && 'animate-spin')} />
+            Coba Lagi
+          </Button>
+        </div>
+      )}
 
       {/* STATS */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -437,7 +409,9 @@ export default function Picker() {
               <div className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
                 <Icon name={name} size={12} /> {label}
               </div>
-              <div className={cn('mt-1 text-2xl font-bold', color)}>{loading ? '-' : value}</div>
+              <div className={cn('mt-1 text-2xl font-bold', color)}>
+                {kosongDanMemuat ? '-' : value}
+              </div>
             </CardContent>
           </Card>
         ))}
@@ -543,13 +517,13 @@ export default function Picker() {
       </div>
 
       {/* ORDER LIST */}
-      {loading ? (
+      {kosongDanMemuat ? (
         <div className="space-y-2">
           {[...Array(4)].map((_, i) => (
             <Skeleton key={i} className="h-32 w-full" />
           ))}
         </div>
-      ) : loadError ? (
+      ) : galat && allOrders.length === 0 ? (
         <Card>
           <CardContent className="py-10 text-center">
             <Icon name="triangle-warning" size={40} className="mx-auto mb-2 text-danger" />
@@ -557,13 +531,10 @@ export default function Picker() {
             <Button
               size="sm"
               className="mt-4"
-              onClick={() => {
-                setLoading(true);
-                setLoadError(false);
-                void loadOrders();
-              }}
+              disabled={menyegarkan}
+              onClick={() => void segarkan(true)}
             >
-              <Icon name="refresh" size={14} />
+              <Icon name="refresh" size={14} className={cn('mr-1.5', menyegarkan && 'animate-spin')} />
               Coba Lagi
             </Button>
           </CardContent>
@@ -582,54 +553,24 @@ export default function Picker() {
             {filtered.length} order{filterToko || filterDateFrom || filterDateTo || filter !== 'ALL' ? ' (difilter)' : ''}
           </div>
           {filtered.map((order) => {
-            const status = String(order.STATUS || 'PENDING').toUpperCase();
+            const orderId = String(order.ORDER_ID);
+            const status = statusOrder(order);
+            const tampil = tampilanStatus(status);
             const branch = cabangById(cabangMap, order.ID_CABANG) || { nama: '-', pic: '-' };
-            const details = itemsOf(order);
+            const details = detailOrder(order);
+            const baris = barisTampil[orderId] || [];
             // Picker boleh mengisi/memperbaiki laporan selama order belum
             // ditinjau admin. PICKED adalah status lama: masih bisa diperbaiki
             // supaya order yang terdampar tidak terkunci tanpa jalan keluar.
-            const canEdit =
-              status === 'PENDING' || status === 'STOCK_CHECK' || status === 'PICKED';
+            const canEdit = bolehEditStok(status);
 
-            const filledItems = details.filter((item, idx) => {
-              const data = pickerDataRef.current[`${order.ORDER_ID}_${idx}`];
-              const serverPicker =
-                item.STOK_PICKER !== undefined && item.STOK_PICKER !== '' ? String(item.STOK_PICKER) : '';
-              return (data?.value ?? '') !== '' || serverPicker !== '';
-            }).length;
-            const progressPct = details.length > 0 ? Math.round((filledItems / details.length) * 100) : 0;
-            const progressColor =
-              progressPct === 100 ? 'bg-success' : progressPct > 0 ? 'bg-info' : 'bg-muted';
-
-            const statusColor =
-              status === 'PENDING'
-                ? 'border-warning/40 bg-warning/15 text-warning'
-                : status === 'STOCK_CHECK' || status === 'PICKED'
-                  ? 'border-info/40 bg-info/15 text-info'
-                  : status === 'REVIEW'
-                    ? 'border-info/40 bg-info/15 text-info'
-                    : status === 'APPROVED' || status === 'PREPARED'
-                      ? 'border-success/40 bg-success/15 text-success'
-                      : 'border-danger/40 bg-danger/15 text-danger';
-            const statusLabel =
-              status === 'PENDING'
-                ? 'Menunggu'
-                : status === 'STOCK_CHECK'
-                  ? 'Sudah Dilapor'
-                  : status === 'PICKED'
-                    ? 'Sudah Diverifikasi'
-                    : status === 'REVIEW'
-                      ? 'Ditinjau Admin'
-                      : status === 'APPROVED'
-                        ? 'Disetujui'
-                        : status === 'PREPARED'
-                          ? 'Disiapkan'
-                          : status === 'REJECTED'
-                            ? 'Ditolak'
-                            : status;
+            const filledItems = baris.filter((row) => row.isFilled).length;
+            const progressPct = persenTerisi(filledItems, details.length);
+            const progressColor = warnaProgres(progressPct);
+            const sedangLapor = sedangProses.has(kunciAksiLapor(orderId));
 
             return (
-              <Card key={String(order.ORDER_ID)}>
+              <Card key={orderId}>
                 <CardContent className="space-y-3 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -654,9 +595,9 @@ export default function Picker() {
                         {filledItems}/{details.length} diisi ({progressPct}%)
                       </div>
                     </div>
-                    <Badge variant="outline" className={cn('gap-1', statusColor)}>
-                      {status === 'PENDING' ? <Icon name="clock" size={12} /> : status === 'STOCK_CHECK' || status === 'PICKED' ? <Icon name="check-double" size={12} /> : status === 'REVIEW' ? <Icon name="hourglass" size={12} /> : status === 'APPROVED' || status === 'PREPARED' ? <Icon name="check-circle" size={12} /> : <Icon name="circle-xmark" size={12} />}
-                      {statusLabel}
+                    <Badge variant="outline" className={cn('gap-1', tampil.kelas)}>
+                      <Icon name={tampil.ikon} size={12} />
+                      {tampil.label}
                     </Badge>
                   </div>
 
@@ -671,7 +612,7 @@ export default function Picker() {
 
                   <div className="space-y-1.5">
                     {details.map((item, idx) => {
-                      const row = getItemRow(String(order.ORDER_ID), item, idx);
+                      const row = baris[idx] || hitungBarisPicker(item, undefined);
                       const isLocked = row.isLocked;
                       const isFilled = row.isFilled;
                       return (
@@ -731,21 +672,12 @@ export default function Picker() {
                                 value={row.currentValue}
                                 readOnly={isLocked && canEdit}
                                 disabled={!canEdit}
-                                onChange={(e) => {
-                                  const key = `${order.ORDER_ID}_${idx}`;
-                                  const data = pickerDataRef.current[key];
-                                  if (data) {
-                                    savePickerData({
-                                      ...pickerDataRef.current,
-                                      [key]: { ...data, value: e.target.value, touched: true },
-                                    });
-                                  }
-                                }}
+                                onChange={(e) => ubahNilai(orderId, idx, e.target.value)}
                                 onBlur={(e) => {
                                   if (isLocked || !canEdit) return;
                                   const v = e.target.value.trim();
                                   if (v !== '') {
-                                    setItemValue(String(order.ORDER_ID), idx, v);
+                                    setItemValue(orderId, idx, v);
                                     toastSuccess('Item dikunci.', { duration: 1000 });
                                   }
                                 }}
@@ -765,8 +697,7 @@ export default function Picker() {
                                   title="Edit kembali"
                                   onClick={() => {
                                     void (async () => {
-                                      const key = `${order.ORDER_ID}_${idx}`;
-                                      const data = pickerDataRef.current[key];
+                                      const data = pickerDataRef.current[kunciItemPicker(orderId, idx)];
                                       const ok = await confirm({
                                         icon: 'unlock',
                                         title: 'Edit Kembali?',
@@ -774,7 +705,7 @@ export default function Picker() {
                                         okText: 'Ya, Edit',
                                       });
                                       if (ok) {
-                                        unlockItem(String(order.ORDER_ID), idx);
+                                        unlockItem(orderId, idx);
                                         toast.info('Input terbuka — silakan edit.', { duration: 2000 });
                                       }
                                     })();
@@ -790,11 +721,10 @@ export default function Picker() {
                                   className="h-7 w-7"
                                   title="Kunci"
                                   onClick={() => {
-                                    const key = `${order.ORDER_ID}_${idx}`;
-                                    const data = pickerDataRef.current[key];
+                                    const data = pickerDataRef.current[kunciItemPicker(orderId, idx)];
                                     if (data?.locked) return;
                                     if (data && data.value.trim() !== '') {
-                                      setItemValue(String(order.ORDER_ID), idx, data.value.trim());
+                                      setItemValue(orderId, idx, data.value.trim());
                                       toastSuccess('Item dikunci.', { duration: 1000 });
                                     }
                                   }}
@@ -809,8 +739,11 @@ export default function Picker() {
                             {row.editCount > 0 && row.lastEntry ? (
                               <div
                                 className="mx-auto inline-block rounded-lg bg-info/15 px-1.5 py-0.5 text-[10px] font-bold text-info"
-                                title={row.itemData.history
-                                  .map((h, i) => `${i + 1}. ${h.action}: ${h.value} (${h.time})`)
+                                title={(pickerDataRef.current[kunciItemPicker(orderId, idx)]?.history || [])
+                                  .map(
+                                    (h: RiwayatPicker, i: number) =>
+                                      `${i + 1}. ${h.action}: ${h.value} (${h.time})`,
+                                  )
                                   .join('\n')}
                               >
                                 {row.editCount === 1 ? '1x' : `${row.editCount}x`}
@@ -833,9 +766,9 @@ export default function Picker() {
                           <Icon name="message-text" size={12} /> Catatan Picker
                         </div>
                         <Textarea
-                          value={pickerNote[String(order.ORDER_ID)] ?? getPickerNote(order)}
+                          value={pickerNote[orderId] ?? getPickerNote(order)}
                           onChange={(e) =>
-                            setPickerNote((prev) => ({ ...prev, [String(order.ORDER_ID)]: e.target.value }))
+                            setPickerNote((prev) => ({ ...prev, [orderId]: e.target.value }))
                           }
                           rows={2}
                           placeholder="Tulis catatan untuk admin..."
@@ -843,11 +776,11 @@ export default function Picker() {
                       </div>
                       <Button
                         className="w-full"
-                        disabled={sendingId === String(order.ORDER_ID)}
+                        disabled={sedangLapor}
                         onClick={() => void submitPicked(order)}
                       >
                         {status === 'PENDING' ? <Icon name="paper-plane" size={16} /> : <Icon name="refresh" size={16} />}
-                        {sendingId === String(order.ORDER_ID)
+                        {sedangLapor
                           ? 'Mengirim...'
                           : status === 'PENDING'
                             ? 'Kirim Laporan Stok ke Admin'
@@ -865,9 +798,4 @@ export default function Picker() {
       {dialog}
     </div>
   );
-}
-
-function toIntNum(v: unknown): number {
-  const n = parseInt(String(v), 10);
-  return isNaN(n) ? 0 : n;
 }

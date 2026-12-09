@@ -204,6 +204,7 @@ export const KUNCI: {
   rekap: string;
   label: string;
   picker: string;
+  pickerDaftar: string;
 } = Object.freeze({
   pengirimanDaftar: 'pengiriman:daftar',
   pengirimanDetail(orderId: string): string {
@@ -225,4 +226,15 @@ export const KUNCI: {
   rekap: 'rekap',
   label: 'label',
   picker: 'picker',
+  /**
+   * Daftar order untuk halaman picker, dari aksi Worker `getOrders`.
+   *
+   * Sengaja TERPISAH dari `pengirimanDaftar`: `getOrders` memakai kunci HURUF
+   * BESAR (`ORDER_ID`, `ID_CABANG`, `STATUS`, `TANGGAL_ORDER`, `DETAIL`,
+   * `STOK_PICKER`), sedangkan `getPengiriman` memakai huruf kecil (`id`,
+   * `cabangId`, `status`). Berbagi satu kunci berarti salah satu halaman
+   * membaca bentuk milik halaman lain: daftar pengiriman akan tampil kosong
+   * atau barisnya kehilangan seluruh field.
+   */
+  pickerDaftar: 'picker:daftar',
 });

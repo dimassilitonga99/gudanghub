@@ -166,11 +166,22 @@ tes('tidak ada kunci kembar', () => {
     c.KUNCI.rekap,
     c.KUNCI.label,
     c.KUNCI.picker,
+    c.KUNCI.pickerDaftar,
   ];
   assert.equal(new Set(daftar).size, daftar.length);
 });
 tes('kunci detail tidak bertabrakan dengan kunci daftar', () => {
   assert.notEqual(c.KUNCI.pengirimanDetail('x'), c.KUNCI.pengirimanDaftar);
+});
+tes('kunci picker daftar berbeda dari pengiriman daftar', () => {
+  // Dua aksi Worker dengan BENTUK data berbeda tidak boleh berbagi kunci:
+  // getOrders memakai kunci HURUF BESAR, getPengiriman huruf kecil. Berbagi
+  // kunci berarti satu halaman membaca bentuk milik halaman lain.
+  assert.notEqual(c.KUNCI.pickerDaftar, c.KUNCI.pengirimanDaftar);
+  assert.ok(c.KUNCI.pickerDaftar.length > 0);
+  // Kunci ini juga tidak boleh bertabrakan dengan kunci tetap lain, termasuk
+  // `picker` yang sudah ada sebelumnya.
+  assert.notEqual(c.KUNCI.pickerDaftar, c.KUNCI.picker);
 });
 tes('kunci terima berbeda per token', () => {
   // Halaman /terima/:token tidak tahu orderId, dan token bisa kedaluwarsa lalu
@@ -188,6 +199,7 @@ tes('kunci terima tidak bertabrakan dengan kunci tetap mana pun', () => {
     c.KUNCI.rekap,
     c.KUNCI.label,
     c.KUNCI.picker,
+    c.KUNCI.pickerDaftar,
   ];
   for (const k of tetap) {
     assert.notEqual(c.KUNCI.terima(k), k);
