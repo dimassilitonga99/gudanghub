@@ -4,31 +4,14 @@ import { Link, NavLink } from 'react-router-dom';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { cn } from '@/lib/utils';
+import { menuUntukPeran } from '@/lib/menu';
 import { ROUTES } from '@/lib/config';
 import { FeedbackLogout } from '@/components/feedback-logout';
 import { AsciiArt } from '@/components/ui/vignette-bloom';
 
-interface NavItem {
-  to: string;
-  label: string;
-  icon: ReactNode;
-  roles: string[];
-}
-
-const NAV_ITEMS: NavItem[] = [
-  { to: ROUTES.dashboard, label: 'Dashboard', icon: <Icon name="dashboard" size={16} />, roles: ['admin'] },
-  { to: ROUTES.itemManagement, label: 'Item Management', icon: <Icon name="boxes" size={16} />, roles: ['admin'] },
-  { to: ROUTES.users, label: 'Kelola User', icon: <Icon name="users" size={16} />, roles: ['admin'] },
-  { to: ROUTES.order, label: 'Order', icon: <Icon name="shopping-cart" size={16} />, roles: ['cabang', 'admin'] },
-  { to: ROUTES.pengiriman, label: 'Pengiriman', icon: <Icon name="route" size={16} />, roles: ['admin', 'cabang', 'picker', 'checker'] },
-  { to: ROUTES.label, label: 'Label Barcode', icon: <Icon name="box" size={16} />, roles: ['admin', 'picker'] },
-  { to: ROUTES.rekap, label: 'Rekap', icon: <Icon name="file" size={16} />, roles: ['admin'] },
-  { to: ROUTES.picker, label: 'Picker', icon: <Icon name="clipboard-check" size={16} />, roles: ['picker'] },
-  { to: ROUTES.laporan, label: 'Laporan', icon: <Icon name="file" size={16} />, roles: ['admin', 'cabang'] },
-  { to: ROUTES.notifikasi, label: 'Notifikasi', icon: <Icon name="bell" size={16} />, roles: ['admin', 'cabang', 'picker', 'checker'] },
-  { to: ROUTES.profil, label: 'Profil', icon: <Icon name="user" size={16} />, roles: ['admin', 'cabang', 'picker', 'checker'] },
-  { to: ROUTES.settings, label: 'Pengaturan', icon: <Icon name="settings" size={16} />, roles: ['admin', 'cabang', 'picker', 'checker'] },
-];
+// Menu TIDAK lagi ditulis di sini. Satu definisi tinggal di `lib/menu.ts`
+// (KELOMPOK_MENU), dikelompokkan menurut alur kerja dan diuji di Node.
+// Komponen ini hanya merender hasil `menuUntukPeran`.
 
 function RoleBadge({ role }: { role: string }) {
   const map: Record<string, string> = {
@@ -85,8 +68,11 @@ export default function AppShell({ children }: { children: ReactNode }) {
   // Peran diambil apa adanya dari sesi. Sebelumnya diturunkan dari dua flag
   // boolean, sehingga peran yang tidak dikenal (termasuk checker) diam-diam
   // diperlakukan sebagai cabang dan melihat menu yang salah.
-  const role = session?.role || 'cabang';
-  const items = NAV_ITEMS.filter((i) => i.roles.includes(role));
+  //
+  // `menuUntukPeran` mengembalikan daftar KOSONG untuk peran asing - nilai
+  // asing tidak pernah jatuh ke "melihat semuanya".
+  const role = session?.role || '';
+  const kelompok = menuUntukPeran(role);
 
   return (
     <div
@@ -145,25 +131,41 @@ export default function AppShell({ children }: { children: ReactNode }) {
           </button>
         )}
 
-        <nav className={cn('relative z-10 flex-1 space-y-1 overflow-y-auto p-3', collapsed && 'px-2')}>
-          {items.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              title={item.label}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center rounded-lg py-2.5 text-sm font-medium transition-colors',
-                  collapsed ? 'justify-center px-2' : 'gap-3 px-3',
-                  isActive
-                    ? 'bg-brand text-white'
-                    : 'text-muted-foreground hover:bg-accent hover:text-foreground',
-                )
-              }
-            >
-              {item.icon}
-              {!collapsed && item.label}
-            </NavLink>
+        <nav className={cn('relative z-10 flex-1 overflow-y-auto p-3', collapsed && 'px-2')}>
+          {kelompok.map((k) => (
+            <div key={k.id} className={collapsed ? 'mb-2' : 'mb-4'}>
+              {/* Judul kelompok disembunyikan saat sidebar mini: tidak ada ruang
+                  untuk teks, dan judul yang terpotong lebih buruk daripada tidak
+                  ada judul. `sr-only` menjaga pembaca layar tetap tahu. */}
+              {collapsed ? (
+                <span className="sr-only">{k.label}</span>
+              ) : (
+                <div className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {k.label}
+                </div>
+              )}
+              <div className="space-y-1">
+                {k.items.map((item) => (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    title={item.label}
+                    className={({ isActive }) =>
+                      cn(
+                        'flex items-center rounded-lg py-2.5 text-sm font-medium transition-colors',
+                        collapsed ? 'justify-center px-2' : 'gap-3 px-3',
+                        isActive
+                          ? 'bg-brand text-white'
+                          : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                      )
+                    }
+                  >
+                    <Icon name={item.ikon} size={16} />
+                    {!collapsed && item.label}
+                  </NavLink>
+                ))}
+              </div>
+            </div>
           ))}
         </nav>
 
@@ -226,21 +228,28 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
         {mobileNavOpen && (
           <div className="border-b border-border bg-card px-4 py-2 md:hidden">
-            {items.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                onClick={() => setMobileNavOpen(false)}
-                className={({ isActive }) =>
-                  cn(
-                    'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium',
-                    isActive ? 'bg-brand text-white' : 'text-muted-foreground hover:bg-accent',
-                  )
-                }
-              >
-                {item.icon}
-                {item.label}
-              </NavLink>
+            {kelompok.map((k) => (
+              <div key={k.id} className="mb-2">
+                <div className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {k.label}
+                </div>
+                {k.items.map((item) => (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    onClick={() => setMobileNavOpen(false)}
+                    className={({ isActive }) =>
+                      cn(
+                        'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium',
+                        isActive ? 'bg-brand text-white' : 'text-muted-foreground hover:bg-accent',
+                      )
+                    }
+                  >
+                    <Icon name={item.ikon} size={16} />
+                    {item.label}
+                  </NavLink>
+                ))}
+              </div>
             ))}
             <FeedbackLogout>
               <button
