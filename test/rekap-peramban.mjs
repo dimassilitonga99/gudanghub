@@ -342,6 +342,14 @@ try {
       [...document.querySelectorAll('table tbody tr')].map((tr) => tr.innerText),
     );
     if (!baris.some((b) => b.includes('CB004'))) throw new Error('pratinjau lama ikut hilang');
+    // Tombol "Coba Lagi" di BILAH galat wajib benar-benar memanggil server.
+    // Halaman ini punya dua tombol berteks sama (bilah dan kartu galat); mutan
+    // pada bilah tidak tertangkap tes yang hanya mengklik kartu.
+    const sebelum = (await panggilanApi(h)).filter((p) => p.action === 'getRekap').length;
+    await h.getByRole('button', { name: /Coba Lagi/i }).first().click();
+    await h.waitForTimeout(1400);
+    const sesudah = (await panggilanApi(h)).filter((p) => p.action === 'getRekap').length;
+    if (sesudah <= sebelum) throw new Error(`Coba Lagi di bilah tidak memicu permintaan (${sebelum} -> ${sesudah})`);
     await h.close();
   });
 

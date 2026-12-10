@@ -335,6 +335,31 @@ try {
     const teks = await teksHalaman(h);
     if (!teks.includes('Gagal memuat daftar user')) throw new Error('kartu galat tidak tampil: ' + teks.slice(0, 300));
     if (!teks.includes('server mati')) throw new Error('pesan galat server tidak tampil');
+    // Tombol "Coba Lagi" di KARTU galat wajib benar-benar memanggil server.
+    // Halaman ini punya DUA tombol berteks sama (kartu galat dan bilah galat);
+    // hanya yang pertama pernah teruji, dan yang paling sering dipakai justru
+    // yang kedua.
+    const sebelum = (await panggilanApi(h)).filter((p) => p.action === 'getUsers').length;
+    await h.getByRole('button', { name: /Coba Lagi/i }).first().click();
+    await h.waitForTimeout(1200);
+    const sesudah = (await panggilanApi(h)).filter((p) => p.action === 'getUsers').length;
+    if (sesudah <= sebelum) throw new Error(`Coba Lagi di kartu tidak memicu permintaan (${sebelum} -> ${sesudah})`);
+    await h.close();
+  });
+
+  await tes('Coba Lagi di BILAH galat (data sudah ada) memanggil ulang server', async () => {
+    // Bilah galat hanya muncul saat daftar SUDAH tampil lalu penyegaran gagal.
+    // Tombolnya terpisah dari tombol di kartu galat, jadi mutan pada salah
+    // satunya tidak tertangkap oleh tes yang lain.
+    const h = await buka({ gagalUserSetelah: 1 });
+    await h.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await h.waitForTimeout(1400);
+    if (!(await teksHalaman(h)).includes('jaringan putus')) throw new Error('bilah galat tidak tampil');
+    const sebelum = (await panggilanApi(h)).filter((p) => p.action === 'getUsers').length;
+    await h.getByRole('button', { name: /Coba Lagi/i }).first().click();
+    await h.waitForTimeout(1200);
+    const sesudah = (await panggilanApi(h)).filter((p) => p.action === 'getUsers').length;
+    if (sesudah <= sebelum) throw new Error(`Coba Lagi di bilah tidak memicu permintaan (${sebelum} -> ${sesudah})`);
     await h.close();
   });
 
