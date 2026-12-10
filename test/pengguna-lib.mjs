@@ -61,6 +61,13 @@ tes('galat berisi spasi saja tidak dianggap galat', () => {
 tes('jumlah isi asing diperlakukan sebagai kosong', () => {
   assert.equal(m.keadaanDaftar(true, '', -2), 'memuat');
   assert.equal(m.keadaanDaftar(false, 'x', NaN), 'galat');
+  // Nilai TRUTHY yang bukan angka adalah yang berbahaya: tanpa pemeriksaan
+  // `Number.isFinite`, `'5' > 0` dan `Infinity > 0` bernilai benar sehingga
+  // daftar yang belum pernah dimuat dianggap SIAP - skeleton tidak pernah
+  // tampil dan layar diam tanpa penjelasan.
+  assert.equal(m.keadaanDaftar(true, '', '5'), 'memuat');
+  assert.equal(m.keadaanDaftar(true, '', Infinity), 'memuat');
+  assert.equal(m.keadaanDaftar(true, '', {}), 'memuat');
 });
 
 console.log('\nPERAN DAN CABANG');

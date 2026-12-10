@@ -57,11 +57,23 @@ function siapkanBerkas() {
   const STUB = {
     '@/lib/api': stub(
       'api.js',
-      `const jawab = (nama, arg) => {
+      `// Setiap jawaban DIKLONA. Server sungguhan mengembalikan objek baru hasil
+// JSON.parse pada setiap respons; stub yang mengembalikan objek yang SAMA
+// membuat identitas data tidak pernah berubah. Efek yang bergantung pada
+// identitas daftar (penyaringan pilihan, penyaringan baris) lalu tidak pernah
+// berjalan, dan mutan yang merusaknya LOLOS tanpa terlihat.
+const klona = (v) => {
+  try {
+    return structuredClone(v);
+  } catch {
+    return v;
+  }
+};
+const jawab = (nama, arg) => {
   const peta = window.__API__ || {};
   const nilai = peta[nama];
   if (typeof nilai === 'function') return nilai(arg);
-  if (nilai !== undefined) return Promise.resolve(nilai);
+  if (nilai !== undefined) return Promise.resolve(klona(nilai));
   return Promise.resolve({ status: 'ok', data: [] });
 };
 export const callApi = (action, payload) => {

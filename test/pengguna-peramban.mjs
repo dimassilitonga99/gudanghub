@@ -221,7 +221,7 @@ async function buka(opsi = {}) {
   const galatHalaman = [];
   halaman.on('pageerror', (e) => galatHalaman.push(e.message));
   await halaman.addInitScript(
-    ({ daftarUser, daftarCabang, api, gagalUserSetelah, tundaUser }) => {
+    ({ daftarUser, daftarCabang, api, gagalUserSetelah, tundaUser, tundaAksi }) => {
       // FUNGSI TIDAK BISA menyeberang batas Playwright.
       window.__API__ = {
         getUsers: { status: 'ok', data: daftarUser },
@@ -235,6 +235,17 @@ async function buka(opsi = {}) {
         deleteCabang: { status: 'ok', message: 'Cabang dihapus.' },
         ...(api || {}),
       };
+      // Tundanya dinyatakan sebagai DATA lalu dirakit di sini. Mengirim FUNGSI
+      // lewat `api` tidak berhasil: addInitScript menyerialkan argumennya dan
+      // fungsi hilang tanpa galat - tes lalu melihat tombol yang seharusnya
+      // masih sibuk sudah selesai.
+      if (tundaAksi) {
+        for (const nama of ['createUser', 'updateUser', 'deleteUser', 'resetPassword', 'createCabang', 'updateCabang', 'deleteCabang']) {
+          const jawaban = window.__API__[nama];
+          window.__API__[nama] = () =>
+            new Promise((r) => setTimeout(() => r(jawaban), tundaAksi));
+        }
+      }
       if (tundaUser) {
         window.__API__.getUsers = () =>
           new Promise((r) => setTimeout(() => r({ status: 'ok', data: daftarUser }), tundaUser));
@@ -255,6 +266,7 @@ async function buka(opsi = {}) {
       api: opsi.api,
       gagalUserSetelah: opsi.gagalUserSetelah || 0,
       tundaUser: opsi.tundaUser || 0,
+      tundaAksi: opsi.tundaAksi || 0,
     },
   );
   await halaman.goto(alamat, { waitUntil: 'domcontentloaded' });
@@ -371,6 +383,33 @@ try {
 
     const sesudah = (await panggilanApi(h)).filter((p) => p.action === 'getUsers').length;
     if (sesudah <= sebelum) throw new Error('daftar tidak disegarkan sesudah menyimpan');
+    await h.close();
+  });
+
+  await tes('tombol Simpan MATI selama penyimpanan berjalan', async () => {
+    // Tanpa penjaga ini, klik ganda mengirim dua permintaan dan server membuat
+    // user/cabang dua kali - atau menampilkan galat duplikat yang membingungkan.
+    const h = await buka({ tundaAksi: 1200 });
+    await h.getByRole('button', { name: /Tambah User/i }).first().click();
+    await h.waitForTimeout(400);
+    await h.getByLabel('Username', { exact: true }).fill('sinta');
+    await h.getByLabel('Nama', { exact: true }).fill('Sinta Dewi');
+    await h.getByRole('combobox').first().click();
+    await h.waitForTimeout(300);
+    await h.getByRole('option', { name: /Admin/i }).first().click();
+    await h.waitForTimeout(300);
+
+    const simpan = h.getByRole('button', { name: /^Simpan$/ }).first();
+    await simpan.click();
+    await h.waitForTimeout(350);
+    // Label tombol BERUBAH menjadi "Menyimpan…" selama proses. Locator yang
+    // mencari "Simpan" karena itu tidak menemukan apa pun - dan `isEnabled()`
+    // gagal karena timeout, bukan karena tombolnya aktif. Periksa tombol yang
+    // MEMANG ada saat itu.
+    const sedangSimpan = h.getByRole('button', { name: /^Menyimpan/ }).first();
+    if ((await sedangSimpan.count()) === 0) throw new Error('tombol tidak menandai proses menyimpan');
+    if (await sedangSimpan.isEnabled()) throw new Error('tombol Simpan masih aktif selama menyimpan');
+    await h.waitForTimeout(1600);
     await h.close();
   });
 

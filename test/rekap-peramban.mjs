@@ -449,6 +449,31 @@ try {
     await h.close();
   });
 
+  await tes('tombol Buat PDF mengirim format PDF, bukan XLSX', async () => {
+    // Tombol Excel dan PDF memakai satu fungsi; kalau formatnya dikunci ke
+    // XLSX, admin menekan "Buat & unduh PDF" dan menerima berkas Excel - nama
+    // berkasnya pun menyesatkan, dan baru ketahuan saat dibuka.
+    const h = await buka({
+      api: {
+        arsipkanRekap: {
+          status: 'ok',
+          data: { id: 13, namaBerkas: 'baru.pdf', ukuran: 10, jumlahBaris: 1 },
+        },
+        unduhRekap: {
+          status: 'ok',
+          data: { dataBase64: 'QUJD', tipe: 'application/pdf', nama: 'baru.pdf' },
+        },
+      },
+    });
+    await h.getByRole('button', { name: /Buat & unduh PDF/i }).first().click();
+    await h.waitForTimeout(1600);
+    const panggilan = (await panggilanApi(h)).filter((p) => p.action === 'arsipkanRekap');
+    if (panggilan.length === 0) throw new Error('tombol Buat PDF tidak memanggil server');
+    const args = panggilan[panggilan.length - 1].args;
+    if (args[3] !== 'PDF') throw new Error('format yang dikirim bukan PDF: ' + JSON.stringify(args));
+    await h.close();
+  });
+
   await tes('tombol Muat ulang arsip memanggil server', async () => {
     const h = await buka();
     const sebelum = (await panggilanApi(h)).filter((p) => p.action === 'getArsipRekap').length;
