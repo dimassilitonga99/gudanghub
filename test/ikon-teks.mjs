@@ -6,38 +6,38 @@
 //
 // Jalankan: node test/ikon-teks.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
+import { dirname, resolve, join, relative } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const akar = resolve(here, '..');
 
-const BERKAS = [
-  'src/pages/Pengiriman.tsx',
-  'src/pages/PengirimanDetail.tsx',
-  'src/lib/pengiriman.ts',
-  'src/lib/api.ts',
-  'src/components/layout/AppShell.tsx',
-  'src/components/pengiriman/cetak-dokumen.tsx',
-  'src/pages/Terima.tsx',
-  // Dashboard enam tab: nama ikon salah di sini tampil sebagai kotak kosong,
-  // dan emoji di teks UI melanggar aturan tampilan. Keduanya tidak pernah
-  // menimbulkan error saat build, jadi diperiksa di sini.
-  'src/pages/Dashboard.tsx',
-  'src/components/dashboard/preferensi.ts',
-  'src/components/dashboard/kartu.tsx',
-  'src/components/dashboard/pengaturan-tab.tsx',
-  'src/components/dashboard/tab-perlu-tindakan.tsx',
-  'src/components/dashboard/tab-hari-ini.tsx',
-  'src/components/dashboard/tab-pengiriman.tsx',
-  'src/components/dashboard/tab-selisih.tsx',
-  'src/components/dashboard/tab-stok.tsx',
-  'src/components/dashboard/tab-performa.tsx',
-  'src/pages/Label.tsx',
-  'src/lib/barcode.ts',
-  'src/pages/Rekap.tsx',
-];
+// SELURUH `src/` diperiksa, bukan daftar berkas yang ditulis tangan.
+//
+// Kenapa: daftar seperti ini hanya menjaga berkas yang sudah dikenal. Setiap
+// halaman baru - dan setiap berkas yang ditambahkan ke daftar itu lupa
+// didaftarkan - lolos tanpa satu pun tes merah. Itu persis cacat yang sama
+// dengan "daftar kecualian" yang sudah dihapus di penjaga muat ulang: sebuah
+// tempat menaruh nama berkas agar tes hijau, hanya saja kebalikannya.
+//
+// Berkas yang diperiksa diturunkan dari isi folder, jadi tidak ada yang perlu
+// diingat saat menambah halaman.
+const kumpulkan = (dir) => {
+  const hasil = [];
+  for (const entri of readdirSync(dir, { withFileTypes: true })) {
+    const jalur = join(dir, entri.name);
+    if (entri.isDirectory()) {
+      hasil.push(...kumpulkan(jalur));
+      continue;
+    }
+    if (!/\.(ts|tsx)$/.test(entri.name)) continue;
+    hasil.push(relative(akar, jalur).replace(/\\/g, '/'));
+  }
+  return hasil.sort();
+};
+
+const BERKAS = kumpulkan(join(akar, 'src'));
 
 let lulus = 0;
 const tes = (nama, fn) => {
@@ -67,6 +67,27 @@ for (const b of BERKAS) {
     }
   });
 }
+
+tes('daftar berkas DITURUNKAN dari folder, bukan ditulis tangan', () => {
+  // Penjaga terhadap "penjaga yang menyempit": kalau seseorang mengganti
+  // `kumpulkan()` dengan daftar tulisan tangan lagi, halaman berikutnya lolos
+  // tanpa satu pun tes merah. Diperiksa lewat jumlah: `src/` jauh lebih banyak
+  // daripada daftar lama (22 berkas), dan setiap halaman wajib ada di dalamnya.
+  assert.ok(BERKAS.length > 40, 'berkas yang diperiksa hanya ' + BERKAS.length + ' - daftar menyempit');
+  for (const wajib of [
+    'src/pages/Dashboard.tsx',
+    'src/pages/Label.tsx',
+    'src/pages/Rekap.tsx',
+    'src/pages/UserManagement.tsx',
+    'src/pages/Laporan.tsx',
+    'src/pages/Picker.tsx',
+    'src/pages/Terima.tsx',
+    'src/components/store-take.tsx',
+    'src/components/dashboard/tab-lama.tsx',
+  ]) {
+    assert.ok(BERKAS.includes(wajib), 'berkas wajib tidak diperiksa: ' + wajib);
+  }
+});
 
 tes('nama ikon di IKON_STATUS ada di font', () => {  const isi = readFileSync(resolve(akar, 'src/lib/pengiriman.ts'), 'utf8');
   const blok = isi.slice(isi.indexOf('IKON_STATUS'), isi.indexOf('export type KunciTab'));
