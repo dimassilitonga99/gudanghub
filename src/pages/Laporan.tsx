@@ -1,12 +1,14 @@
 import { Icon } from '../components/ui/icon';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { toastError } from '@/lib/toast';
+import { useEffect, useMemo, useState } from 'react';
 
 import { orders as ordersApi } from '@/lib/api';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
 import { SETTINGS, KELAS_BADGE, getStatusInfo, type Order } from '@/lib/config';
 import { STATUS_PENGIRIMAN, LABEL_STATUS, TAHAP_TAB, perluTindakan, type StatusPengiriman } from '@/lib/pengiriman';
 import { formatRupiah, formatWita, parseAnyDate, cn, cabangMilikSaya, witaDayRange, todayWita } from '@/lib/utils';
+import { KUNCI } from '@/lib/data-cache';
+import { useResource } from '@/lib/use-resource';
+import { keadaanLaporan, headerSudahSiap } from '@/lib/laporan';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -87,9 +89,6 @@ function formatDateOnly(value: string | undefined | null): string {
 export default function Laporan() {
   const { session, isAdmin } = useAuth();
   const cabangMap = useCabangMap();
-  const [ordersList, setOrdersList] = useState<Order[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
   const [filterCabang, setFilterCabang] = useState('');
   const [filterPeriod, setFilterPeriod] = useState('all');
   const [filterStatus, setFilterStatus] = useState('');
@@ -100,22 +99,17 @@ export default function Laporan() {
   // halaman berat di ponsel. Cetak tetap mencetak SEMUA baris (lihat `printed`).
   const [visibleRows, setVisibleRows] = useState(SETTINGS.itemsPerPage);
 
-  const loadData = useCallback(async () => {
-    try {
-      const o = await ordersApi.getAll({ cache: false });
-      setOrdersList(o.status === 'ok' ? ((o.data as Order[]) || []) : []);
-      setLoadError(false);
-    } catch (e) {
-      toastError('Gagal memuat laporan: ' + (e as Error).message);
-      setLoadError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
+  // Daftar order dibaca lewat cache bersama. Tanpa `awal`, `dataOrder ===
+  // undefined` berarti "belum pernah ada data dari server" - itulah satu-satunya
+  // keadaan yang boleh menampilkan skeleton dan tulisan "memuat…" di header.
+  // Memberi `awal: []` akan membuat daftar kosong dianggap data sah, sehingga
+  // header menampilkan "0 order" padahal permintaan masih berjalan - persis
+  // angka menyesatkan yang sudah diperbaiki sebelumnya.
+  const { data: dataOrder, memuat, menyegarkan, galat, segarkan } = useResource<Order[]>(
+    KUNCI.laporanDaftar,
+    () => ordersApi.getAll({ cache: false }),
+  );
+  const ordersList = useMemo(() => dataOrder ?? [], [dataOrder]);
 
   const filtered = useMemo(() => {
     let list = ordersList;
@@ -261,6 +255,8 @@ export default function Laporan() {
   const shownRows = useMemo(() => sorted.slice(0, visibleRows), [sorted, visibleRows]);
 
   const metaCreatedBy = session?.nama || session?.username || '-';
+  const keadaan = keadaanLaporan(memuat, galat, ordersList.length);
+  const siapHeader = headerSudahSiap(dataOrder !== undefined);
 
   return (
     <div className="space-y-4 print:space-y-2">
@@ -298,7 +294,7 @@ export default function Laporan() {
                 membuat laporan terlihat kosong padahal sedang dimuat - jadi
                 tampilkan penanda muat sampai angka sebenarnya tersedia. */}
             <div className="mt-0.5 font-bold">
-              {loading ? <span className="text-muted-foreground">memuat…</span> : `${stats.total} order`}
+              {siapHeader ? `${stats.total} order` : <span className="text-muted-foreground">memuat…</span>}
             </div>
           </div>
           <div>
@@ -307,7 +303,7 @@ export default function Laporan() {
               Rate selesai
             </div>
             <div className="mt-0.5 font-bold">
-              {loading ? <span className="text-muted-foreground">memuat…</span> : `${stats.persenSelesai}%`}
+              {siapHeader ? `${stats.persenSelesai}%` : <span className="text-muted-foreground">memuat…</span>}
             </div>
           </div>
         </div>
@@ -428,31 +424,48 @@ export default function Laporan() {
         </div>
       </div>
 
-      {loading ? (
+      {/* Skeleton HANYA saat belum pernah ada data. Setelah daftar pernah
+          tampil, penyegaran berjalan diam-diam: mengganti tabel dengan skeleton
+          membuat pengguna kehilangan posisi gulir dan filter yang sedang diisi,
+          persis seperti menekan F5. */}
+      {keadaan === 'memuat' ? (
         <div className="space-y-3">
           {[...Array(4)].map((_, i) => (
             <div key={i} className="h-20 animate-pulse rounded-xl border border-border bg-card" />
           ))}
         </div>
-      ) : loadError ? (
+      ) : keadaan === 'galat' ? (
         <Card className="p-10 text-center">
           <Icon name="triangle-warning" size={40} className="mx-auto mb-2 text-danger" />
-          <p className="text-sm text-muted-foreground">Gagal memuat laporan. Periksa koneksi Anda.</p>
-          <Button
-            size="sm"
-            className="mt-4"
-            onClick={() => {
-              setLoading(true);
-              setLoadError(false);
-              void loadData();
-            }}
-          >
+          <p className="text-sm text-muted-foreground">
+            Gagal memuat laporan. Periksa koneksi Anda.
+          </p>
+          {galat ? <p className="mt-1 text-xs text-danger">{galat}</p> : null}
+          <Button size="sm" className="mt-4" disabled={menyegarkan} onClick={() => void segarkan(true)}>
             <Icon name="refresh" size={14} />
             Coba Lagi
           </Button>
         </Card>
       ) : (
         <>
+          {/* Galat saat data SUDAH tampil. Tabelnya tetap di layar: satu
+              permintaan gagal bukan alasan menyembunyikan laporan yang sudah
+              benar. */}
+          {galat !== '' ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-danger/40 bg-danger/5 px-3 py-2 text-sm text-danger print:hidden">
+              <Icon name="triangle-warning" size={16} className="shrink-0" />
+              <span className="min-w-0 flex-1">{galat}</span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={menyegarkan}
+                onClick={() => void segarkan(true)}
+              >
+                <Icon name="refresh" size={14} className={cn('mr-1.5', menyegarkan && 'animate-spin')} />
+                Coba Lagi
+              </Button>
+            </div>
+          ) : null}
           {/* Statistik */}
           <div className="grid grid-cols-2 gap-3 print:grid-cols-4 lg:grid-cols-4">
             <Card className="p-4 print:border print:border-gray-300 print:bg-white">
