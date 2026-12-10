@@ -166,7 +166,10 @@ tes('tidak ada kunci kembar', () => {
     c.KUNCI.laporanDaftar,
     c.KUNCI.rekap,
     c.KUNCI.rekapArsip,
-    c.KUNCI.label,
+    // `KUNCI.label` (tanpa pencarian) sudah DIHAPUS: tidak dipakai siapa pun,
+    // dan hanya diuji di sini - hijau tanpa membuktikan apa pun. Yang diperiksa
+    // sekarang kunci yang benar-benar dipakai halaman.
+    c.KUNCI.labelDaftar('', false),
     c.KUNCI.picker,
     c.KUNCI.pickerDaftar,
   ];
@@ -198,7 +201,6 @@ tes('kunci label berbeda per pencarian dan saringan', () => {
   // Pencarian yang hanya beda pemisah tidak boleh bertabrakan: "a:b" + ":0"
   // tidak sama dengan "a" + ":b:0".
   assert.notEqual(c.KUNCI.labelDaftar('a:b', false), c.KUNCI.labelDaftar('a', false));
-  assert.notEqual(c.KUNCI.labelDaftar('', false), c.KUNCI.label);
 });
 tes('kunci laporan dan rekap arsip tidak kembar dengan yang lain', () => {
   const daftar = [
@@ -206,7 +208,7 @@ tes('kunci laporan dan rekap arsip tidak kembar dengan yang lain', () => {
     c.KUNCI.rekapArsip,
     c.KUNCI.pengirimanDaftar,
     c.KUNCI.pickerDaftar,
-    c.KUNCI.label,
+    c.KUNCI.labelDaftar('', false),
   ];
   assert.equal(new Set(daftar).size, daftar.length);
 });
@@ -239,7 +241,7 @@ tes('kunci terima tidak bertabrakan dengan kunci tetap mana pun', () => {
     c.KUNCI.laporanDaftar,
     c.KUNCI.rekap,
     c.KUNCI.rekapArsip,
-    c.KUNCI.label,
+    c.KUNCI.labelDaftar('', false),
     c.KUNCI.picker,
     c.KUNCI.pickerDaftar,
   ];

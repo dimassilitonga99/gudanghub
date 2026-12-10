@@ -108,13 +108,10 @@ export function ringkasanLabelTampil(
 }
 
 /**
- * Kunci cache daftar label.
+ * Kunci cache daftar label ada di `KUNCI.labelDaftar` (src/lib/data-cache.ts).
  *
- * Satu kunci untuk semua pencarian berarti mengetik "meja" menampilkan hasil
- * "kursi" yang tersimpan sebelumnya - dan label yang tercetak adalah label
- * barang yang salah. Nilai di-`trim`: spasi di tepi ketikan tidak boleh
- * menghasilkan kunci berbeda untuk pencarian yang sama.
+ * Dulu ada `kunciLabel()` di sini juga, dengan format berbeda. Halaman memakai
+ * `KUNCI.labelDaftar`, sehingga lima tes yang menguji `kunciLabel` menguji fungsi
+ * yang tidak pernah dijalankan - hijau tanpa membuktikan apa pun. Fungsi itu
+ * dihapus supaya hanya ada SATU sumber kebenaran untuk kunci cache label.
  */
-export function kunciLabel(q: string, hanyaBelum: boolean): string {
-  return String(q ?? '').trim() + '|' + (hanyaBelum === true ? '1' : '0');
-}

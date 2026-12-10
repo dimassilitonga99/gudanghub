@@ -191,28 +191,10 @@ tes('ringkasan bukan objek TIDAK ditampilkan', () => {
 
 console.log('\nKUNCI PENCARIAN');
 
-tes('kunci berbeda per pencarian', () => {
-  assert.notEqual(m.kunciLabel('meja', false), m.kunciLabel('kursi', false));
-});
-
-tes('kunci berbeda per saringan belum dicetak', () => {
-  assert.notEqual(m.kunciLabel('meja', false), m.kunciLabel('meja', true));
-});
-
-tes('spasi di tepi tidak membuat kunci berbeda', () => {
-  assert.equal(m.kunciLabel(' meja ', false), m.kunciLabel('meja', false));
-});
-
-tes('saringan hanya `true` yang dianggap aktif', () => {
-  // `Boolean('false')` bernilai true; arah salahnya menampilkan daftar yang
-  // salah tanpa penjelasan.
-  assert.equal(m.kunciLabel('', 'false'), m.kunciLabel('', false));
-});
-
-tes('pencarian kosong tetap menghasilkan kunci yang sah', () => {
-  assert.ok(m.kunciLabel('', false).length > 0);
-  assert.notEqual(m.kunciLabel('', false), m.kunciLabel('', true));
-});
+// Tes kunci cache label PINDAH ke test/data-cache.mjs, tempat `KUNCI.labelDaftar`
+// diuji. Sebelumnya ada `kunciLabel()` di src/lib/label.ts yang diuji di sini
+// lima kali, padahal halaman memakai `KUNCI.labelDaftar` - jadi tes itu hijau
+// tanpa membuktikan apa pun tentang kunci yang benar-benar dipakai.
 
 console.log('\nPEMAKAIAN DI HALAMAN');
 

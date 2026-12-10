@@ -205,7 +205,6 @@ export const KUNCI: {
   rekap: string;
   rekapPratinjau(kunci: string): string;
   rekapArsip: string;
-  label: string;
   labelDaftar(q: string, belum: boolean): string;
   penggunaDaftar: string;
   cabangDaftar: string;
@@ -249,7 +248,6 @@ export const KUNCI: {
     return 'rekap:pratinjau:' + kunci;
   },
   rekapArsip: 'rekap:arsip',
-  label: 'label',
   /**
    * Daftar label, PER pencarian dan PER saringan "belum dicetak".
    *
