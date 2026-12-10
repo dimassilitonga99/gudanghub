@@ -32,28 +32,27 @@ import { jalankanAksi, type EfekAksi } from '@/lib/aksi';
 import { type Order } from '@/lib/config';
 import {
   angkaStatistikSiap,
-  bolehEditStok,
   bolehUbahBaris,
   catatanPicker,
   detailOrder,
-  gerbangLapor,
   hitungBarisPicker,
   hitungPerToko,
   hitungStatistik,
   keadaanDaftarPicker,
   kunciAksiLapor,
   kunciItemPicker,
-  laporanSudahAda,
   perluSegarkanCabang,
   persenTerisi,
+  panelLaporanTampil,
   pesanKosong,
   petakanHasilPicker,
   rencanaSinkron,
   rentangCepat,
   saringCabang,
   saringDaftar,
+  rencanaLapor,
   statusOrder,
-  susunPermintaanLaporan,
+  susunBarisTampil,
   tampilanStatus,
   tentukanCabangIzin,
   tombolLaporTerkunci,
@@ -215,17 +214,10 @@ export default function Picker() {
 
   // Hitungan per baris barang, dihitung SEKALI per render untuk seluruh daftar.
   // Dipakai bersama oleh tampilan dan oleh penyalinan nilai server, sehingga
-  // keduanya tidak mungkin memakai aturan yang berbeda.
-  const barisTampil = useMemo(() => {
-    const peta: Record<string, ReturnType<typeof hitungBarisPicker>[]> = {};
-    for (const order of filtered) {
-      const orderId = String(order.ORDER_ID);
-      peta[orderId] = detailOrder(order).map((item, idx) =>
-        hitungBarisPicker(item, pickerData[kunciItemPicker(orderId, idx)]),
-      );
-    }
-    return peta;
-  }, [filtered, pickerData]);
+  // keduanya tidak mungkin memakai aturan yang berbeda. Perakitannya ada di
+  // `susunBarisTampil` (fungsi murni, teruji): di halaman, satu variabel
+  // bayangan bernama sama membuat seluruh isian picker diabaikan tanpa gejala.
+  const barisTampil = useMemo(() => susunBarisTampil(filtered, pickerData), [filtered, pickerData]);
 
   // Salin nilai `STOK_PICKER` dari server ke penyimpanan lokal SEKALI, untuk
   // baris yang belum pernah disentuh picker. Dulu penulisan ini terjadi di
@@ -299,38 +291,27 @@ export default function Picker() {
 
   const submitPicked = async (order: Order) => {
     const orderId = String(order.ORDER_ID);
-    const details = detailOrder(order);
-    // Gerbang tunggal: `gerbangLapor` membungkus `periksaSiapLapor`, sehingga
-    // laporan parsial tidak bisa lolos lewat jalur lain di halaman ini.
-    const gerbang = gerbangLapor(orderId, details, pickerDataRef.current);
+    // SELURUH rencana - gerbang, label, isi konfirmasi, pesan sukses, dan
+    // bentuk permintaan - dirakit `rencanaLapor` (fungsi murni, teruji).
+    // Halaman tidak lagi memutuskan satu pun bagiannya sendiri, sehingga mutan
+    // yang menukar label atau mengosongkan catatan tertangkap tes.
+    const rencana = rencanaLapor(
+      order,
+      pickerDataRef.current,
+      session,
+      pickerNote[orderId] ?? getPickerNote(order),
+    );
 
-    if (!gerbang.bolehKirim) {
-      toast.warning(gerbang.pesan, { duration: 5000 });
+    if (!rencana.bolehKirim) {
+      toast.warning(rencana.pesanTolak, { duration: 5000 });
       return;
     }
 
-    const status = statusOrder(order);
-    const isResubmit = laporanSudahAda(status);
-    const pickerNoteText = pickerNote[orderId] ?? getPickerNote(order);
-    // Bentuk permintaan dirakit fungsi murni supaya mutan yang mengirim
-    // `stokData` kosong atau menukar nama pengguna tertangkap tes.
-    const permintaan = susunPermintaanLaporan(
-      orderId,
-      details,
-      pickerDataRef.current,
-      session,
-      pickerNoteText,
-    );
-
     const ok = await confirm({
-      icon: isResubmit ? 'refresh' : 'clipboard-list',
-      title: isResubmit ? 'Perbarui Laporan Stok?' : 'Kirim Laporan Stok?',
-      message: `Order ${orderId}\n\n${gerbang.filledCount} dari ${gerbang.total} item sudah diisi.\n\n${
-        isResubmit
-          ? 'Laporan akan diperbarui dan tetap menunggu review Admin.'
-          : 'Status akan berubah menjadi STOCK_CHECK dan Admin akan meninjau.'
-      }`,
-      okText: isResubmit ? 'Ya, Perbarui' : 'Ya, Kirim',
+      icon: rencana.isResubmit ? 'refresh' : 'clipboard-list',
+      title: rencana.judul,
+      message: rencana.isiKonfirmasi,
+      okText: rencana.teksTombol,
     });
     if (!ok) return;
 
@@ -352,14 +333,12 @@ export default function Picker() {
         // server tetap menerimanya sebagai laporan sah.
         const hasil = await callApi(
           'pickerVerify',
-          { ...permintaan },
+          { ...rencana.permintaan },
           { dedupe: false, timeout: 30000 },
         );
         return { ...hasil, status: hasil.status === 'ok' ? ('ok' as const) : ('error' as const) };
       },
-      {
-        sukses: isResubmit ? 'Laporan stok diperbarui!' : 'Laporan stok terkirim ke Admin!',
-      },
+      { sukses: rencana.pesanSukses },
       efek,
     );
     if (!r) return;
@@ -597,7 +576,7 @@ export default function Picker() {
             // memuat kunci order itu), sehingga tombol tiba-tiba lenyap alih-alih
             // menampilkan "Mengirim..." dan area catatan berkedip hilang-muncul.
             // Yang menentukan panel tampil hanyalah STATUS order.
-            const panelLaporan = bolehEditStok(status);
+            const panelLaporan = panelLaporanTampil(status);
 
             const filledItems = baris.filter((row) => row.isFilled).length;
             const progressPct = persenTerisi(filledItems, details.length);

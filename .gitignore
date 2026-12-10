@@ -44,3 +44,11 @@ pnpm-debug.log*
 
 # screenshot hasil uji otomatis
 test/shots/
+
+# berkas sementara uji (harness peramban membuat dan menghapusnya sendiri)
+.tmp-*/
+.tmp-*
+*.tmp.jsx
+*.tmp.html
+*.tmp.js
+*.tmp.mjs

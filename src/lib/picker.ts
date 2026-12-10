@@ -755,6 +755,94 @@ export function gerbangLapor(
   };
 }
 
+/**
+ * Apakah panel catatan + tombol kirim ditampilkan untuk order ini.
+ *
+ * HANYA bergantung pada STATUS, tidak pada penanda proses. Ini bukan detail:
+ * kalau panel ikut penanda proses, panelnya UNMOUNT begitu tombol ditekan
+ * (karena penanda itu menyala saat aksi berjalan), sehingga tombol lenyap
+ * alih-alih menampilkan "Mengirim..." dan area catatan berkedip hilang-muncul.
+ */
+export function panelLaporanTampil(status: string): boolean {
+  return bolehEditStok(status);
+}
+
+/**
+ * Hitung nilai tampil untuk SETIAP baris dari seluruh order yang tersaring.
+ *
+ * Dipisah dari halaman supaya nilai yang diketik picker tidak bisa berhenti
+ * dipakai tanpa ketahuan: di halaman, satu variabel bayangan bernama sama
+ * (`pickerData`) membuat seluruh isian diabaikan, sementara halaman tetap
+ * tampak normal. Di sini `isian` adalah parameter, jadi tidak ada yang bisa
+ * membayanginya.
+ */
+export function susunBarisTampil(
+  daftarOrder: Order[] | null | undefined,
+  isian: Record<string, PickerItemData> | null | undefined,
+): Record<string, HasilBarisPicker[]> {
+  const peta: Record<string, HasilBarisPicker[]> = {};
+  const sumber = Array.isArray(daftarOrder) ? daftarOrder : [];
+  const data = isian && typeof isian === 'object' && !Array.isArray(isian) ? isian : {};
+  for (const order of sumber) {
+    const orderId = String(order?.ORDER_ID ?? '');
+    peta[orderId] = detailOrder(order).map((item, idx) =>
+      hitungBarisPicker(item, data[kunciItemPicker(orderId, idx)]),
+    );
+  }
+  return peta;
+}
+
+/** Rencana lengkap satu pengiriman laporan stok. */
+export interface RencanaLapor {
+  bolehKirim: boolean;
+  pesanTolak: string;
+  filledCount: number;
+  total: number;
+  isResubmit: boolean;
+  judul: string;
+  isiKonfirmasi: string;
+  teksTombol: string;
+  pesanSukses: string;
+  permintaan: PermintaanLaporanPicker;
+}
+
+/**
+ * Rakit SELURUH rencana pengiriman laporan dari keadaan halaman.
+ *
+ * Halaman tidak lagi memutuskan satu pun bagiannya sendiri. Sebelumnya setiap
+ * potongan dirakit terpisah di JSX dan di dalam `submitPicked`, sehingga mutan
+ * yang menukar label, mengosongkan catatan, atau membalik pesan sukses tidak
+ * tertangkap tes mana pun - semuanya "halaman tetap tampak benar".
+ */
+export function rencanaLapor(
+  order: Order | null | undefined,
+  isian: Record<string, PickerItemData> | null | undefined,
+  pengguna: { username?: string; nama?: string } | null | undefined,
+  catatan: string,
+): RencanaLapor {
+  const orderId = String(order?.ORDER_ID ?? '');
+  const details = detailOrder(order);
+  const gerbang = gerbangLapor(orderId, details, isian);
+  const status = statusOrder(order);
+  const isResubmit = laporanSudahAda(status);
+  return {
+    bolehKirim: gerbang.bolehKirim,
+    pesanTolak: gerbang.pesan,
+    filledCount: gerbang.filledCount,
+    total: gerbang.total,
+    isResubmit,
+    judul: isResubmit ? 'Perbarui Laporan Stok?' : 'Kirim Laporan Stok?',
+    isiKonfirmasi: `Order ${orderId}\n\n${gerbang.filledCount} dari ${gerbang.total} item sudah diisi.\n\n${
+      isResubmit
+        ? 'Laporan akan diperbarui dan tetap menunggu review Admin.'
+        : 'Status akan berubah menjadi STOCK_CHECK dan Admin akan meninjau.'
+    }`,
+    teksTombol: isResubmit ? 'Ya, Perbarui' : 'Ya, Kirim',
+    pesanSukses: isResubmit ? 'Laporan stok diperbarui!' : 'Laporan stok terkirim ke Admin!',
+    permintaan: susunPermintaanLaporan(orderId, details, isian, pengguna, catatan),
+  };
+}
+
 /** Hasil pemeriksaan kelengkapan sebelum laporan dikirim. */
 export interface SiapLapor {
   boleh: boolean;

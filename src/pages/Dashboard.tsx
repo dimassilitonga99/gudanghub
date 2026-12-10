@@ -13,8 +13,14 @@
 //      lama sudah terlanjur memuatnya.
 //   2. Angka cabang lain bocor ke dashboard cabang. Penyaringan dilakukan di
 //      API, bukan dengan menyembunyikan baris di layar.
+//
+// Pola penyegaran halaman ini mengikuti `Pengiriman.tsx` dan `Terima.tsx`:
+// daftar dibaca lewat `useResource` (cache bersama, tidak pernah mengosongkan
+// layar saat menyegarkan), aksi ditulis lewat `jalankanAksi` (tambal dulu, gulung
+// balik bila server menolak), dan keputusan yang mudah salah dipindah ke
+// `lib/dashboard.ts` supaya bisa diuji sebagai perilaku.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { dashboard as apiDashboard, type ApiResult } from '@/lib/api';
+import { dashboard as apiDashboard } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Icon } from '@/components/ui/icon';
 import { Button } from '@/components/ui/button';
@@ -22,6 +28,16 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { toastError, toastSuccess } from '@/lib/toast';
+import { KUNCI } from '@/lib/data-cache';
+import { useResource } from '@/lib/use-resource';
+import { jalankanAksi, type EfekAksi } from '@/lib/aksi';
+import {
+  keadaanDashboard,
+  permintaanSimpanPreferensi,
+  preferensiDariJawaban,
+  preferensiTampil,
+  tabAktifBerikutnya,
+} from '@/lib/dashboard';
 import {
   TAB_DASHBOARD,
   susunTab,
@@ -48,45 +64,52 @@ const IKON_TAB: Record<string, string> = {
   performa: 'clock',
 };
 
-function pesanGagal(r: ApiResult): string {
-  return String(r.message || 'Dashboard gagal dimuat.');
-}
+/** Kunci aksi penyimpanan pengaturan. Dipakai juga oleh penanda proses. */
+const KUNCI_SIMPAN = 'simpan-preferensi';
 
 export default function Dashboard() {
   const { session } = useAuth();
-  const [ringkasan, setRingkasan] = useState<RingkasanDashboard | null>(null);
-  const [preferensi, setPreferensi] = useState<PreferensiDashboard>({});
-  const [memuat, setMemuat] = useState(true);
-  const [galat, setGalat] = useState('');
   const [tabAktif, setTabAktif] = useState('');
   const [bukaPengaturan, setBukaPengaturan] = useState(false);
-  const [menyimpan, setMenyimpan] = useState(false);
   const [bukaPanelLama, setBukaPanelLama] = useState(false);
+  const [sedangProses, setSedangProses] = useState<ReadonlySet<string>>(() => new Set());
 
-  const muat = useCallback(async (tampilkanGalat = true) => {
-    const r = await apiDashboard.ringkasan();
-    if (r.status !== 'ok' || !r.data) {
-      if (tampilkanGalat) {
-        setGalat(pesanGagal(r));
-        toastError(pesanGagal(r));
-      }
-      setMemuat(false);
-      return;
-    }
-    const d = r.data as RingkasanDashboard;
-    setRingkasan(d);
-    setGalat('');
-    setPreferensi({
-      tabPembuka: d.tab?.pembuka || '',
-      urutanTab: Array.isArray(d.tab?.urutan) ? d.tab.urutan : [],
-      tabTersembunyi: Array.isArray(d.tab?.tersembunyi) ? d.tab.tersembunyi : [],
-    });
-    setMemuat(false);
-  }, []);
+  // Hasil penyimpanan yang BELUM tercermin di data server. Selama ini berisi,
+  // ia yang dipakai layar: pengguna baru menekan Simpan dan harus melihat
+  // hasilnya seketika. Dikosongkan begitu penyegaran sesudah simpan selesai,
+  // supaya server kembali menjadi satu-satunya sumber kebenaran.
+  const [preferensiLokal, setPreferensiLokal] = useState<PreferensiDashboard | null>(null);
 
-  useEffect(() => {
-    void muat();
-  }, [muat]);
+  // Satu permintaan memuat ringkasan DAN preferensi (`ringkasanDashboard`
+  // mengembalikan `tab`). Karena itu satu kunci cache dan satu `useResource`,
+  // bukan dua kunci terpisah dengan permintaan tambahan yang tidak perlu.
+  const {
+    data: ringkasan,
+    memuat,
+    menyegarkan,
+    galat,
+    segarkan,
+  } = useResource<RingkasanDashboard>(KUNCI.dashboard, () => apiDashboard.ringkasan());
+
+  const efek = useMemo<EfekAksi>(
+    () => ({
+      proses: (kunci, aktif) =>
+        setSedangProses((lama) => {
+          const baru = new Set(lama);
+          if (aktif) baru.add(kunci);
+          else baru.delete(kunci);
+          return baru;
+        }),
+      galat: (pesan) => toastError(pesan),
+      sukses: (pesan) => toastSuccess(pesan),
+    }),
+    [],
+  );
+
+  const preferensi = useMemo(
+    () => preferensiTampil(preferensiLokal, ringkasan),
+    [preferensiLokal, ringkasan],
+  );
 
   // Tab yang benar-benar ditampilkan, menurut preferensi. Dihitung ulang saat
   // preferensi berubah supaya pengaturan langsung terlihat hasilnya.
@@ -95,39 +118,63 @@ export default function Dashboard() {
   // Tab aktif dijaga tetap sah: kalau tab yang sedang dibuka lalu disembunyikan
   // lewat pengaturan, layar tidak boleh tetap menampilkan tab yang sudah tidak
   // ada di daftar.
+  //
+  // `pembukaSudahDiterapkan` mencegah preferensi server menimpa pilihan
+  // pengguna. Tanpa itu, pembuka dari server tidak pernah dipakai sama sekali:
+  // render pertama sudah mengisi `tabAktif` dengan nilai bawaan, dan nilai
+  // bawaan itu selalu ada di daftar sehingga pemeriksaan "masih sah" lolos.
+  const [pembukaSudahDiterapkan, setPembukaSudahDiterapkan] = useState(false);
   useEffect(() => {
-    const pembuka = tabPembukaValid(preferensi, TAB_DASHBOARD);
-    if (!tabAktif || !tabTampil.some((t) => t.id === tabAktif)) {
-      setTabAktif(pembuka);
+    const idTampil = tabTampil.map((t) => t.id);
+    const berikut = tabAktifBerikutnya({
+      tabAktif,
+      idTampil,
+      pembuka: tabPembukaValid(preferensi, TAB_DASHBOARD),
+      pembukaSudahDiterapkan,
+      // Preferensi hanya sah setelah data server tiba. Menerapkannya lebih awal
+      // membuat tab bawaan dianggap sebagai "pembuka dari server", dan pembuka
+      // yang sebenarnya diabaikan selamanya.
+      siap: Boolean(ringkasan),
+    });
+    if (berikut.tabAktif !== tabAktif) setTabAktif(berikut.tabAktif);
+    if (berikut.pembukaSudahDiterapkan !== pembukaSudahDiterapkan) {
+      setPembukaSudahDiterapkan(berikut.pembukaSudahDiterapkan);
     }
-  }, [preferensi, tabTampil, tabAktif]);
+  }, [preferensi, tabTampil, tabAktif, pembukaSudahDiterapkan, ringkasan]);
 
   const simpanPreferensi = useCallback(
     async (nilai: { tabPembuka: string; urutanTab: string[]; tabTersembunyi: string[] }) => {
-      setMenyimpan(true);
-      try {
-        const r = await apiDashboard.simpanPreferensi(nilai);
-        if (r.status !== 'ok') {
-          toastError(String(r.message || 'Pengaturan gagal disimpan.'));
-          return;
-        }
-        // Server mengembalikan preferensi yang SUDAH dirapikan (tab wajib
-        // dikeluarkan dari daftar tersembunyi, pembuka yang tidak sah
-        // diganti). Yang dipakai adalah jawaban server, bukan yang dikirim:
-        // kalau tidak, layar menampilkan pengaturan yang sebenarnya ditolak.
-        const d = (r.data || {}) as PreferensiDashboard;
-        setPreferensi({
-          tabPembuka: String(d.tabPembuka || nilai.tabPembuka),
-          urutanTab: Array.isArray(d.urutanTab) ? d.urutanTab : nilai.urutanTab,
-          tabTersembunyi: Array.isArray(d.tabTersembunyi) ? d.tabTersembunyi : nilai.tabTersembunyi,
-        });
-        setBukaPengaturan(false);
-        toastSuccess('Pengaturan dashboard disimpan.');
-      } finally {
-        setMenyimpan(false);
-      }
+      // `sebelum` diambil SEBELUM tambalan: itulah nilai yang dipakai bila
+      // server menolak.
+      const sebelum = preferensiLokal;
+      // Nilai yang dikirim SELALU dirapikan lebih dulu (tab wajib tidak bisa
+      // disembunyikan, pembuka yang tidak sah diganti). Tanpa ini, layar bisa
+      // menampilkan pengaturan yang pasti ditolak server.
+      const dikirim = permintaanSimpanPreferensi(nilai);
+      const r = await jalankanAksi(
+        KUNCI_SIMPAN,
+        () => apiDashboard.simpanPreferensi(dikirim),
+        {
+          // Tambal LEBIH DULU supaya tab langsung tersusun ulang tanpa menunggu
+          // perjalanan ke server.
+          tambal: () => setPreferensiLokal(dikirim),
+          gulungBalik: () => setPreferensiLokal(sebelum),
+          sukses: 'Pengaturan dashboard disimpan.',
+        },
+        efek,
+      );
+      if (!r) return;
+      // Yang dipakai adalah jawaban server, bukan yang dikirim: server
+      // mengembalikan preferensi yang SUDAH dirapikan.
+      setPreferensiLokal(preferensiDariJawaban(r.data, dikirim));
+      setBukaPengaturan(false);
+      // Ringkasan memuat angka yang bisa berubah karena pengaturan tab, dan
+      // respons simpan tidak memuatnya. Penyegaran tidak mengosongkan layar.
+      await segarkan(true);
+      // Server sudah menjadi sumber kebenaran lagi.
+      setPreferensiLokal(null);
     },
-    [],
+    [efek, preferensiLokal, segarkan],
   );
 
   const pindahTab = useCallback((id: string) => {
@@ -136,8 +183,10 @@ export default function Dashboard() {
 
   const totalTindakan = ringkasan?.perluTindakan?.total ?? 0;
   const rincian = ringkasan?.perluTindakan?.rincian ?? RINCIAN_KOSONG;
+  const keadaan = keadaanDashboard(memuat, galat, Boolean(ringkasan));
+  const menyimpan = sedangProses.has(KUNCI_SIMPAN);
 
-  if (memuat && !ringkasan) {
+  if (keadaan === 'memuat') {
     return (
       <div className="space-y-3 p-1">
         <Skeleton className="h-8 w-56" />
@@ -151,12 +200,12 @@ export default function Dashboard() {
     );
   }
 
-  if (galat && !ringkasan) {
+  if (keadaan === 'galat') {
     return (
       <div className="flex flex-col items-center gap-3 rounded-xl border border-danger/40 bg-danger/5 p-8 text-center">
         <Icon name="triangle-warning" size={24} className="text-danger" />
         <p className="text-sm text-danger">{galat}</p>
-        <Button size="sm" onClick={() => void muat()}>
+        <Button size="sm" onClick={() => void segarkan(true)}>
           Coba lagi
         </Button>
       </div>
@@ -178,11 +227,30 @@ export default function Dashboard() {
           <Button variant="ghost" size="sm" onClick={() => setBukaPengaturan(true)}>
             <Icon name="settings" size={13} className="mr-1" /> Atur tab
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => void muat()}>
-            <Icon name="refresh" size={13} className="mr-1" /> Muat ulang
+          <Button variant="ghost" size="sm" onClick={() => void segarkan()} disabled={menyegarkan}>
+            <Icon name="refresh" size={13} className={cn('mr-1', menyegarkan && 'animate-spin')} />{' '}
+            Muat ulang
           </Button>
         </div>
       </div>
+
+      {/* Galat saat data SUDAH tampil. Datanya tetap di layar: satu permintaan
+          gagal bukan alasan menyembunyikan angka yang sudah benar. */}
+      {galat ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-danger/40 bg-danger/5 px-3 py-2 text-sm text-danger">
+          <Icon name="triangle-warning" size={16} className="shrink-0" />
+          <span className="min-w-0 flex-1">{galat}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={menyegarkan}
+            onClick={() => void segarkan(true)}
+          >
+            <Icon name="refresh" size={14} className={cn('mr-1.5', menyegarkan && 'animate-spin')} />
+            Coba Lagi
+          </Button>
+        </div>
+      ) : null}
 
       {/* Angka merah "Perlu Tindakan" menempel di atas SEMUA tab. Ia tidak ikut
           hilang saat admin pindah tab: justru saat sedang melihat tab lain,
@@ -272,7 +340,8 @@ export default function Dashboard() {
         </p>
       ) : null}
 
-      <Dialog open={bukaPengaturan} onOpenChange={setBukaPengaturan}>        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+      <Dialog open={bukaPengaturan} onOpenChange={setBukaPengaturan}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Atur tab dashboard</DialogTitle>
           </DialogHeader>
