@@ -198,12 +198,18 @@ async function buka(opsi = {}) {
   const galatHalaman = [];
   halaman.on('pageerror', (e) => galatHalaman.push(e.message));
   await halaman.addInitScript(
-    ({ daftar, api, gagalSetelah, tunda }) => {
+    ({ daftar, api, gagalSetelah, gagalSejakAwal, tunda }) => {
       // FUNGSI TIDAK BISA menyeberang batas Playwright: nilai yang dikirim ke
       // `addInitScript` diserialkan dan fungsi menjadi hilang tanpa galat.
       window.__API__ = { ...(api || {}) };
       if (daftar !== null) {
         window.__API__.getLabel = { status: 'ok', data: daftar };
+      }
+      if (gagalSejakAwal) {
+        // Muat PERTAMA gagal: tidak ada data sama sekali. Ini keadaan yang
+        // paling butuh tombol coba-ulang, dan satu-satunya yang tidak pernah
+        // diuji sebelum ini.
+        window.__API__.getLabel = () => ({ status: 'error', message: 'server tidak terjangkau' });
       }
       if (tunda) {
         window.__API__.getLabel = () =>
@@ -225,6 +231,7 @@ async function buka(opsi = {}) {
         : opsi.daftar,
       api: opsi.api,
       gagalSetelah: opsi.gagalSetelah || 0,
+      gagalSejakAwal: opsi.gagalSejakAwal || false,
       tunda: opsi.tunda || 0,
     },
   );
@@ -440,6 +447,34 @@ try {
     const sesudah = (await panggilanApi(h)).filter((p) => p.action === 'getLabel').length;
     if (sesudah <= sebelum) throw new Error('daftar tidak disegarkan sesudah menandai');
     if ((await jumlahCentangAktif(h)) !== 0) throw new Error('pilihan tidak dikosongkan');
+    await h.close();
+  });
+
+  await tes('galat tanpa data menampilkan sebab DAN tombol Coba Lagi, bukan "tidak ada barang"', async () => {
+    // Cacat yang ditutup: syarat tombol coba-ulang adalah `keadaan === 'siap'`,
+    // padahal `keadaanLabel` mengembalikan 'galat' justru saat TANPA data.
+    // Akibatnya pada muat pertama yang gagal, pengguna melihat bilah merah tanpa
+    // satu pun tombol - di halaman yang mencetak label fisik. Lebih buruk, badan
+    // daftar jatuh ke cabang "kosong" dan menyuruhnya mengubah pencarian,
+    // padahal pencariannya benar dan servernya yang tidak terjangkau.
+    const h = await buka({ gagalSejakAwal: true });
+    const teks = await h.locator('body').innerText();
+    if (!teks.includes('server tidak terjangkau')) {
+      throw new Error('pesan galat tidak tampil: ' + teks.slice(0, 300));
+    }
+    if (teks.includes('Tidak ada barang yang cocok')) {
+      throw new Error('halaman mengklaim "tidak ada barang" padahal muatnya GAGAL');
+    }
+    const tombol = h.getByRole('button', { name: /Coba Lagi/i });
+    if ((await tombol.count()) === 0) {
+      throw new Error('tidak ada tombol Coba Lagi pada galat tanpa data');
+    }
+    // Dan tombol itu benar-benar bekerja: satu klik harus memicu permintaan baru.
+    const sebelum = (await panggilanApi(h)).filter((p) => p.action === 'getLabel').length;
+    await tombol.first().click();
+    await h.waitForTimeout(1200);
+    const sesudah = (await panggilanApi(h)).filter((p) => p.action === 'getLabel').length;
+    if (sesudah <= sebelum) throw new Error(`Coba Lagi tidak memicu permintaan (${sebelum} -> ${sesudah})`);
     await h.close();
   });
 

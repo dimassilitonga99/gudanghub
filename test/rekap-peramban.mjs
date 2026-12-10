@@ -518,6 +518,65 @@ try {
     if (String(idTerkirim) !== '77') throw new Error('id arsip yang dikirim salah: ' + JSON.stringify(idTerkirim));
     await h.close();
   });
+  await tes('galat memuat arsip menampilkan sebab, BUKAN "Belum ada arsip"', async () => {
+    // Cacat yang ditutup: `galat` dari resource arsip tidak dibaca sama sekali,
+    // sehingga kegagalan tampil sebagai "Belum ada arsip". Di halaman rekap
+    // pernyataan itu berbahaya: admin menyimpulkan rekap bulan lalu tidak pernah
+    // dibuat, lalu membuatnya ulang sehingga arsip ganda menumpuk di server.
+    const h = await buka({
+      api: { getArsipRekap: { status: 'error', message: 'arsip tidak terbaca' } },
+    });
+    const teks = await teksHalaman(h);
+    if (teks.includes('Belum ada arsip')) {
+      throw new Error('kegagalan memuat arsip diklaim sebagai "Belum ada arsip"');
+    }
+    if (!teks.includes('arsip tidak terbaca')) {
+      throw new Error('sebab galat arsip tidak tampil: ' + teks.slice(0, 300));
+    }
+    // Tombolnya harus benar-benar memicu permintaan baru.
+    const sebelum = (await panggilanApi(h)).filter((p) => p.action === 'getArsipRekap').length;
+    const tombol = h.getByRole('button', { name: /Coba Lagi/i });
+    if ((await tombol.count()) === 0) throw new Error('tidak ada tombol Coba Lagi untuk galat arsip');
+    await tombol.first().click();
+    await h.waitForTimeout(1400);
+    const sesudah = (await panggilanApi(h)).filter((p) => p.action === 'getArsipRekap').length;
+    if (sesudah <= sebelum) throw new Error(`Coba Lagi arsip tidak memicu permintaan (${sebelum} -> ${sesudah})`);
+    await h.close();
+  });
+
+  await tes('unduhan yang gagal di tengah memberi tahu pengguna, bukan diam', async () => {
+    // Cacat yang ditutup: `try/finally` tanpa `catch`. Base64 terpotong membuat
+    // `atob` melempar, tombol berhenti berputar, dan TIDAK ADA berkas, TIDAK ADA
+    // pesan. Admin menekan lagi, gagal lagi, dan menyimpulkan fiturnya rusak.
+    const h = await buka({
+      api: {
+        arsipkanRekap: {
+          status: 'ok',
+          data: { id: 21, namaBerkas: 'rusak.xlsx', ukuran: 10, jumlahBaris: 1 },
+        },
+        // Base64 yang tidak sah: `atob` MELEMPAR InvalidCharacterError.
+        unduhRekap: {
+          status: 'ok',
+          data: { dataBase64: '%%%bukan-base64%%%', tipe: 'application/vnd.ms-excel', nama: 'rusak.xlsx' },
+        },
+      },
+    });
+    const galatHalaman = [];
+    h.on?.('pageerror', (e) => galatHalaman.push(e.message));
+    await h.getByRole('button', { name: /Buat & unduh Excel/i }).first().click();
+    await h.waitForTimeout(1800);
+    // Toast TIDAK dirender ke DOM oleh stub: ia dicatat di `window.__TOAST__`.
+    // Membaca teks halaman akan selalu gagal walau pesannya benar-benar muncul.
+    const toast = await h.evaluate(() => window.__TOAST__ || []);
+    if (!toast.some((t) => /gagal disusun|gagal diunduh/i.test(t))) {
+      throw new Error('unduhan gagal tanpa pesan apa pun; toast: ' + JSON.stringify(toast));
+    }
+    if (!toast.some((t) => t.startsWith('err:'))) {
+      throw new Error('pesan unduhan gagal bukan galat: ' + JSON.stringify(toast));
+    }
+    await h.close();
+  });
+
 } finally {
   await peramban.close().catch(() => {});
   await server.close().catch(() => {});

@@ -28,13 +28,31 @@ export function PengaturanTab({
   const [tersembunyi, setTersembunyi] = useState<string[]>([]);
   const [pembuka, setPembuka] = useState('');
 
+  // Efek ini menyelaraskan isian dialog dengan preferensi server. Ia HARUS
+  // bergantung pada ISI, bukan identitas objek `preferensi`.
+  //
+  // `preferensi` berasal dari `preferensiTampil(...)` yang selalu membangun
+  // objek literal baru setiap render, dan `ringkasan` berganti identitas pada
+  // SETIAP respons (server mengembalikan hasil JSON.parse). Kalau efek bergantung
+  // pada identitas, ia berjalan pada setiap penyegaran latar - termasuk
+  // `visibilitychange` saat admin berpindah jendela untuk menimbang urutan tab.
+  // Akibatnya seluruh suntingan yang belum disimpan dikembalikan ke nilai server
+  // tanpa pemberitahuan, lalu ia menekan Simpan dan menyimpan urutan lama.
+  const kunciPref = JSON.stringify([
+    String(preferensi?.tabPembuka ?? ''),
+    Array.isArray(preferensi?.urutanTab) ? preferensi.urutanTab : [],
+    Array.isArray(preferensi?.tabTersembunyi) ? preferensi.tabTersembunyi : [],
+  ]);
   useEffect(() => {
-    const disebut = Array.isArray(preferensi.urutanTab) ? preferensi.urutanTab : [];
+    const disebut = Array.isArray(preferensi?.urutanTab) ? preferensi.urutanTab : [];
     const sisa = TAB_DASHBOARD.map((t) => t.id).filter((id) => !disebut.includes(id));
     setUrutan([...disebut.filter((id) => TAB_DASHBOARD.some((t) => t.id === id)), ...sisa]);
-    setTersembunyi(Array.isArray(preferensi.tabTersembunyi) ? [...preferensi.tabTersembunyi] : []);
-    setPembuka(String(preferensi.tabPembuka || ''));
-  }, [preferensi]);
+    setTersembunyi(Array.isArray(preferensi?.tabTersembunyi) ? [...preferensi.tabTersembunyi] : []);
+    setPembuka(String(preferensi?.tabPembuka || ''));
+    // `kunciPref` adalah ringkasan ISI dari ketiga nilai di atas; memakai
+    // `preferensi` langsung akan menjalankan efek pada setiap render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kunciPref]);
 
   const geser = (idx: number, arah: -1 | 1) => {
     const target = idx + arah;
@@ -69,7 +87,7 @@ export function PengaturanTab({
             const wajib = Boolean(tab.wajib);
             const sembunyi = tersembunyi.includes(id);
             return (
-              <div key={id} className="flex items-center gap-2 p-2">
+              <div key={id} data-tab-urutan={id} className="flex items-center gap-2 p-2">
                 <span className="w-4 text-center text-[10px] tabular-nums text-muted-foreground">
                   {idx + 1}
                 </span>

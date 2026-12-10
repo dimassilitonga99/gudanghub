@@ -161,6 +161,7 @@ export default function Rekap() {
   const {
     data: arsipData,
     memuat: memuatArsip,
+    galat: galatArsip,
     menyegarkan: menyegarkanArsip,
     segarkan: segarkanArsip,
   } = useResource<Arsip[]>(KUNCI.rekapArsip, () => apiRekap.daftarArsip(), { awal: [] });
@@ -236,6 +237,15 @@ export default function Rekap() {
       // Daftar arsip berubah di server; disegarkan diam-diam, tanpa mengosongkan
       // layar dan tanpa mengganti pratinjau yang sedang dilihat.
       await segarkanArsip(true);
+    } catch (e) {
+      // Tanpa `catch`, base64 terpotong (`atob` melempar) atau `createObjectURL`
+      // yang gagal menjadi unhandled rejection: tombol berhenti berputar dan
+      // TIDAK ADA berkas, TIDAK ADA pesan. Admin menekan lagi, gagal lagi, dan
+      // menyimpulkan fiturnya rusak tanpa tahu sebabnya.
+      toastError(
+        'Berkas rekap gagal disusun: ' +
+          ((e as Error)?.message || 'muatannya mungkin terpotong. Coba lagi.'),
+      );
     } finally {
       setMembuat('');
     }
@@ -251,6 +261,13 @@ export default function Rekap() {
       }
       const isi = r.data as { dataBase64: string; tipe: string; nama: string };
       simpanBlob(base64KeBlob(isi.dataBase64, isi.tipe), namaBerkasUnduhan(a, isi.nama));
+    } catch (e) {
+      // Sama seperti `buatDanUnduh`: unduhan ulang yang gagal di tengah harus
+      // memberi tahu pengguna, bukan berhenti diam-diam dengan tombol yang
+      // kembali normal.
+      toastError(
+        'Arsip gagal diunduh: ' + ((e as Error)?.message || 'muatannya mungkin terpotong.'),
+      );
     } finally {
       setMengunduh(null);
     }
@@ -474,6 +491,27 @@ export default function Rekap() {
             {Array.from({ length: 3 }).map((_, i) => (
               <Skeleton key={i} className="h-12 w-full" />
             ))}
+          </div>
+        ) : galatArsip && arsip.length === 0 ? (
+          // Kegagalan memuat arsip TIDAK BOLEH tampil sebagai "Belum ada arsip".
+          // Pernyataan itu keliru dan berbahaya di halaman rekap: admin
+          // menyimpulkan rekap bulan lalu tidak pernah dibuat, lalu membuatnya
+          // ulang sehingga arsip ganda menumpuk di server. Sebelumnya `galat`
+          // arsip tidak dibaca sama sekali - layar diam tanpa penjelasan.
+          <div className="flex flex-col items-center gap-2 rounded-xl border border-danger/30 bg-danger/5 p-6 text-center">
+            <Icon name="triangle-warning" size={20} className="text-danger" />
+            <p className="text-sm text-muted-foreground">Daftar arsip gagal dimuat.</p>
+            <p className="text-xs text-danger">{galatArsip}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-1"
+              disabled={menyegarkanArsip}
+              onClick={() => void segarkanArsip(true)}
+            >
+              <Icon name="refresh" size={13} className="mr-1" />
+              Coba Lagi
+            </Button>
           </div>
         ) : arsip.length === 0 ? (
           <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed p-8 text-center">

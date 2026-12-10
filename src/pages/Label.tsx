@@ -393,7 +393,13 @@ export default function Label() {
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
             <Icon name="triangle-warning" size={14} className="shrink-0" />
             <span className="min-w-0 flex-1">{galat}</span>
-            {keadaan === 'siap' ? (
+            {/* Tombol ini WAJIB ada justru di keadaan `galat` - yaitu saat muat
+                PERTAMA gagal dan belum ada data sama sekali. Syarat lama
+                (`keadaan === 'siap'`) membuatnya hanya muncul ketika data sudah
+                ada, tepat pada kasus yang paling tidak mendesak: pengguna
+                melihat bilah merah tanpa satu pun tombol, di halaman yang
+                mencetak label fisik. */}
+            {keadaan === 'galat' ? (
               <Button variant="outline" size="sm" onClick={() => void segarkan(true)}>
                 <Icon name="refresh" size={13} className="mr-1" />
                 Coba Lagi
@@ -412,6 +418,13 @@ export default function Label() {
               <Skeleton key={i} className="h-14 w-full" />
             ))}
           </div>
+        ) : keadaan === 'galat' ? (
+          // Galat TANPA data: jangan klaim "tidak ada barang yang cocok".
+          // Kalimat itu menyuruh pengguna mengubah pencarian padahal pencariannya
+          // benar dan servernya yang tidak terjangkau - dan di halaman label,
+          // kesimpulannya menjadi "katalog kosong". Sebabnya sudah dijelaskan
+          // bilah galat di atas, lengkap dengan tombol Coba Lagi.
+          null
         ) : baris.length === 0 ? (
           <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed p-8 text-center">
             <Icon name="box" size={22} className="text-muted-foreground" />

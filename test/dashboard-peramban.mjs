@@ -532,6 +532,49 @@ try {
     await h.close();
   });
 
+  await tes('suntingan dialog Atur tab BERTAHAN saat penyegaran latar', async () => {
+    // Cacat yang ditutup: efek penyelaras di PengaturanTab bergantung pada
+    // IDENTITAS objek `preferensi`. Objek itu dibangun ulang setiap render, dan
+    // `ringkasan` berganti identitas pada setiap respons server. Akibatnya
+    // penyegaran latar (visibilitychange saat admin berpindah jendela untuk
+    // menimbang urutan) mengembalikan seluruh suntingan yang belum disimpan ke
+    // nilai server - tanpa pemberitahuan. Admin lalu menekan Simpan dan
+    // menyimpan urutan LAMA, sambil melihat layar yang menampilkan urutan lama.
+    const h = await buka();
+    await h.getByRole('button', { name: /Atur tab/i }).first().click();
+    await h.waitForTimeout(500);
+
+    const urutanAwal = await h.evaluate(() =>
+      [...document.querySelectorAll('[data-tab-urutan]')].map((e) => e.getAttribute('data-tab-urutan')),
+    );
+    // Naikkan tab yang sedang di posisi kedua.
+    const naik = h.getByRole('button', { name: /Naikkan/i });
+    if ((await naik.count()) < 2) throw new Error('tombol Naikkan tidak lengkap');
+    await naik.nth(1).click();
+    await h.waitForTimeout(300);
+    const sesudahGeser = await h.evaluate(() =>
+      [...document.querySelectorAll('[data-tab-urutan]')].map((e) => e.getAttribute('data-tab-urutan')),
+    );
+    if (JSON.stringify(sesudahGeser) === JSON.stringify(urutanAwal)) {
+      throw new Error('tombol Naikkan tidak mengubah urutan; tes tidak bisa membedakan apa pun');
+    }
+
+    // Penyegaran latar: persis yang terjadi saat admin berpindah jendela.
+    await h.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await h.waitForTimeout(1500);
+
+    const sesudahSegar = await h.evaluate(() =>
+      [...document.querySelectorAll('[data-tab-urutan]')].map((e) => e.getAttribute('data-tab-urutan')),
+    );
+    if (JSON.stringify(sesudahSegar) !== JSON.stringify(sesudahGeser)) {
+      throw new Error(
+        'suntingan dialog DIKEMBALIKAN oleh penyegaran latar: ' +
+          JSON.stringify(sesudahGeser) + ' -> ' + JSON.stringify(sesudahSegar),
+      );
+    }
+    await h.close();
+  });
+
   await tes('menyimpan pengaturan MENGIRIM nilai yang dirapikan', async () => {
     // Tab wajib tidak boleh ikut terkirim sebagai tersembunyi: server menolaknya,
     // dan pengguna akan melihat galat untuk sesuatu yang bisa dirapikan sendiri.
