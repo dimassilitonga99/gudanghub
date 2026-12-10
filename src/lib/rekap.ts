@@ -83,6 +83,43 @@ export function keadaanPratinjau(
   return 'memuat';
 }
 
+/** Keadaan blok arsip. */
+export type KeadaanArsip = 'memuat' | 'galat' | 'kosong' | 'siap';
+
+/**
+ * Keadaan blok "Arsip tersimpan".
+ *
+ * Berbeda dari `keadaanPratinjau` karena daftar arsip memakai `awal: []`:
+ * `memuat` sudah `false` sejak render pertama walau server belum menjawab.
+ * Tanpa pemeriksaan `menyegarkan`, cabang "Belum ada arsip" tampil lebih dulu -
+ * pernyataan definitif yang salah, dan admin bisa menyimpulkan rekap bulan lalu
+ * tidak pernah dibuat lalu membuatnya ulang.
+ *
+ * Urutannya mengikat:
+ * 1. Daftar sudah berisi -> `siap`. Penyegaran tidak boleh menyembunyikan daftar.
+ * 2. Masih memuat atau sedang menyegarkan daftar kosong -> `memuat`.
+ * 3. Galat tanpa data -> `galat`, BUKAN `kosong`.
+ * 4. Sisanya benar-benar kosong.
+ */
+export function keadaanArsip(
+  memuat: boolean,
+  galat: string,
+  jumlahArsip: number,
+  menyegarkan: boolean,
+): KeadaanArsip {
+  // Jumlah yang tidak terbaca BUKAN nol. Menebaknya nol membuat fungsi ini
+  // mengklaim "Belum ada arsip" tentang data yang tidak bisa ia hitung. Selama
+  // jumlahnya tidak diketahui, satu-satunya pernyataan jujur adalah "memuat".
+  const jumlahTerbaca = typeof jumlahArsip === 'number' && Number.isFinite(jumlahArsip);
+  if (jumlahTerbaca && jumlahArsip > 0) return 'siap';
+  if (memuat === true) return 'memuat';
+  const pesan = typeof galat === 'string' ? galat.trim() : '';
+  if (pesan) return 'galat';
+  if (menyegarkan === true) return 'memuat';
+  if (!jumlahTerbaca) return 'memuat';
+  return 'kosong';
+}
+
 /**
  * Keterangan ringkas di atas tombol Buat & unduh.
  *

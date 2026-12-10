@@ -6,6 +6,7 @@
 // mana yang masih menggantung.
 import { Icon } from '../ui/icon';
 import { cn } from '@/lib/utils';
+import { selisihTerpotong } from '@/lib/dashboard';
 import { Bagian, Kosong, Tanda, waktuRingkas } from './kartu';
 import type { BarisSelisih } from './tipe';
 
@@ -32,12 +33,17 @@ function formatSelisih(nilai: number | null): string {
 export function TabSelisih({
   terbuka,
   baris,
+  terbatas,
 }: {
   terbuka: number;
   baris: BarisSelisih[];
+  terbatas: boolean;
 }) {
   const belum = baris.filter((b) => !String(b.keputusan || '').trim());
   const sudah = baris.filter((b) => String(b.keputusan || '').trim());
+  // Keputusan "dipotong atau tidak" ada di `selisihTerpotong` (lib/dashboard.ts)
+  // supaya bisa diuji tanpa merender komponen.
+  const terpotong = selisihTerpotong(terbatas, terbuka, belum.length);
 
   return (
     <div className="space-y-3">
@@ -62,6 +68,11 @@ export function TabSelisih({
             ? 'Order dengan selisih terbuka tidak bisa diselesaikan. Tentukan tagih, ganti, atau retur.'
             : 'Temuan yang sudah diputuskan tetap tersimpan di sini sebagai riwayat.'}
         </p>
+        {terpotong ? (
+          <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
+            Daftar di bawah menampilkan {belum.length} dari {terbuka} temuan terbaru.
+          </p>
+        ) : null}
       </div>
 
       <Bagian judul="Belum diputuskan" keterangan="Urut dari temuan terbaru.">

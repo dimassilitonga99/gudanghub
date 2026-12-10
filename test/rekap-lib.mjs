@@ -273,6 +273,56 @@ tes('Rekap.tsx memakai dua resource dengan kunci berbeda', () => {
   assert.ok(halaman.includes('segarkanPratinjau(true)'));
 });
 
+// ---------------------------------------------------------------------------
+// keadaanArsip: blok arsip tidak boleh mengklaim "kosong" sebelum server
+// menjawab. `awal: []` membuat `memuat` sudah false sejak render pertama, jadi
+// satu-satunya penanda "masih ada permintaan berjalan" adalah `menyegarkan`.
+// ---------------------------------------------------------------------------
+tes('keadaanArsip: daftar berisi menang atas segalanya', () => {
+  assert.equal(m.keadaanArsip(false, '', 3, false), 'siap');
+  // Penyegaran tidak boleh menyembunyikan daftar yang sudah tampil.
+  assert.equal(m.keadaanArsip(false, '', 3, true), 'siap');
+  // Galat di atas data yang sudah ada bukan alasan mengosongkan layar.
+  assert.equal(m.keadaanArsip(false, 'jaringan putus', 3, false), 'siap');
+});
+
+tes('keadaanArsip: daftar kosong yang masih disegarkan BUKAN kosong', () => {
+  // Inilah cacatnya: `awal: []` + `menyegarkan` diabaikan = "Belum ada arsip"
+  // tampil sebelum server menjawab.
+  assert.equal(m.keadaanArsip(false, '', 0, true), 'memuat');
+  assert.equal(m.keadaanArsip(true, '', 0, false), 'memuat');
+});
+
+tes('keadaanArsip: galat tanpa data adalah galat, bukan kosong', () => {
+  assert.equal(m.keadaanArsip(false, 'gagal 500', 0, false), 'galat');
+  // Pesan berisi spasi saja bukan galat.
+  assert.equal(m.keadaanArsip(false, '   ', 0, false), 'kosong');
+});
+
+tes('keadaanArsip: kosong hanya setelah permintaan selesai tanpa galat', () => {
+  assert.equal(m.keadaanArsip(false, '', 0, false), 'kosong');
+});
+
+tes('keadaanArsip: jumlah bukan angka diperlakukan sebagai kosong', () => {
+  // Nilai asing TIDAK boleh jatuh ke "siap": itu akan menampilkan daftar kosong
+  // seolah-olah sudah termuat. Nilai asing juga TIDAK boleh jatuh ke "kosong":
+  // itu pernyataan definitif tentang data yang tidak bisa dihitung.
+  for (const asing of [Number.NaN, Infinity, -Infinity, undefined, null, '5', {}, []]) {
+    assert.notEqual(m.keadaanArsip(false, '', asing, false), 'siap');
+    assert.notEqual(m.keadaanArsip(false, '', asing, false), 'kosong');
+    assert.equal(m.keadaanArsip(false, '', asing, false), 'memuat');
+  }
+});
+
+tes('Rekap.tsx memakai keadaanArsip, bukan syarat sendiri di JSX', () => {
+  const halaman = readFileSync(resolve(akar, 'src/pages/Rekap.tsx'), 'utf8');
+  assert.ok(halaman.includes('keadaanArsip(memuatArsip, galatArsip, arsip.length, menyegarkanArsip)'));
+  assert.ok(halaman.includes("keadaanArsipTampil === 'kosong'"));
+  // Kendali negatif: cabang kosong tidak boleh lagi diputuskan dari panjang
+  // daftar saja - itu yang membuat kedipan "Belum ada arsip" mungkin terjadi.
+  assert.ok(!halaman.includes(') : arsip.length === 0 ? ('));
+});
+
 console.log(
   gagal === 0 ? '\nSEMUA ' + lulus + ' TES LULUS' : '\nSELESAI: ' + lulus + ' lulus, ' + gagal + ' GAGAL',
 );

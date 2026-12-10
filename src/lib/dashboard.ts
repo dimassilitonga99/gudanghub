@@ -71,6 +71,31 @@ export function keadaanDashboard(
 }
 
 /**
+ * Apakah daftar selisih yang ditampilkan lebih sedikit daripada angka header.
+ *
+ * Angka header berasal dari COUNT di server; daftar di bawahnya dibatasi LIMIT.
+ * Pada data besar keduanya berbeda, dan header "150 selisih" di atas daftar
+ * berisi 100 baris membuat admin mengira 50 sisanya sudah hilang. Angka server
+ * tetap dipakai - ia yang benar - tetapi keterbatasan daftar WAJIB disebut.
+ *
+ * `terbatas` adalah penanda server bahwa daftar memang dipotong. Tanpa penanda
+ * itu, selisih angka bisa berarti hal lain, dan menuduh "dipotong" akan salah.
+ */
+export function selisihTerpotong(
+  terbatas: boolean,
+  terbuka: number,
+  jumlahBelum: number,
+): boolean {
+  if (terbatas !== true) return false;
+  // Angka yang tidak terbaca BUKAN nol. Menebaknya nol akan membuat fungsi ini
+  // mengklaim "daftar dipotong" untuk data yang sebenarnya belum diketahui -
+  // peringatan palsu yang lama-lama diabaikan petugas.
+  if (typeof terbuka !== 'number' || !Number.isFinite(terbuka)) return false;
+  if (typeof jumlahBelum !== 'number' || !Number.isFinite(jumlahBelum)) return false;
+  return terbuka > jumlahBelum;
+}
+
+/**
  * Nilai yang dikirim saat menyimpan pengaturan dashboard.
  *
  * Selalu lewat `rapikanPreferensiKlien`: tab wajib dikeluarkan dari daftar

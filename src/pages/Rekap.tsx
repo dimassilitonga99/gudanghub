@@ -24,6 +24,7 @@ import { CABANG_LIST } from '@/lib/config';
 import { KUNCI } from '@/lib/data-cache';
 import { useResource } from '@/lib/use-resource';
 import {
+  keadaanArsip,
   keadaanPratinjau,
   kunciPratinjau,
   namaBerkasUnduhan,
@@ -275,6 +276,7 @@ export default function Rekap() {
 
   const salahRentang = rentangSalah(dari, sampai);
   const keadaanPratinjauSekarang = keadaanPratinjau(memuat, galat, pratinjau !== null);
+  const keadaanArsipTampil = keadaanArsip(memuatArsip, galatArsip, arsip.length, menyegarkanArsip);
 
   return (
     <div className="space-y-3">
@@ -486,13 +488,21 @@ export default function Rekap() {
           Setiap berkas disimpan di server. Unduh ulang memakai berkas aslinya, bukan membuat
           ulang - dan sidik jarinya diperiksa sebelum dikirim.
         </p>
-        {memuatArsip ? (
+        {/*
+          `awal: []` membuat `memuatArsip` sudah `false` sejak render pertama -
+          data dianggap "ada" walau isinya kosong. Akibatnya cabang "Belum ada
+          arsip" sempat tampil SELAMA permintaan pertama berjalan: pernyataan
+          definitif yang salah, dan persis kelas cacat yang membuat admin
+          membuat ulang rekap yang sebenarnya ada. Keputusan cabangnya ada di
+          `keadaanArsip` (lib/rekap.ts) supaya bisa diuji tanpa merender.
+        */}
+        {keadaanArsipTampil === 'memuat' ? (
           <div className="space-y-2">
             {Array.from({ length: 3 }).map((_, i) => (
               <Skeleton key={i} className="h-12 w-full" />
             ))}
           </div>
-        ) : galatArsip && arsip.length === 0 ? (
+        ) : keadaanArsipTampil === 'galat' ? (
           // Kegagalan memuat arsip TIDAK BOLEH tampil sebagai "Belum ada arsip".
           // Pernyataan itu keliru dan berbahaya di halaman rekap: admin
           // menyimpulkan rekap bulan lalu tidak pernah dibuat, lalu membuatnya
@@ -513,7 +523,7 @@ export default function Rekap() {
               Coba Lagi
             </Button>
           </div>
-        ) : arsip.length === 0 ? (
+        ) : keadaanArsipTampil === 'kosong' ? (
           <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed p-8 text-center">
             <Icon name="file" size={22} className="text-muted-foreground" />
             <p className="text-sm text-muted-foreground">

@@ -298,6 +298,42 @@ tes('Dashboard.tsx membaca lewat useResource dan menulis lewat jalankanAksi', ()
   assert.ok(halaman.includes('useState<ReadonlySet<string>>'));
 });
 
+// ---------------------------------------------------------------------------
+// selisihTerpotong: angka header berasal dari COUNT server, daftar di bawahnya
+// dibatasi LIMIT. Header yang menyebut "150" di atas 100 baris membuat admin
+// mengira sisanya hilang.
+// ---------------------------------------------------------------------------
+tes('selisihTerpotong: hanya bila server MENANDAI daftar dipotong', () => {
+  assert.equal(m.selisihTerpotong(true, 150, 100), true);
+  // Tanpa penanda server, selisih angka bisa berarti hal lain; menuduh
+  // "dipotong" akan salah.
+  assert.equal(m.selisihTerpotong(false, 150, 100), false);
+});
+
+tes('selisihTerpotong: daftar yang memuat semua baris bukan terpotong', () => {
+  assert.equal(m.selisihTerpotong(true, 100, 100), false);
+  assert.equal(m.selisihTerpotong(true, 3, 100), false);
+});
+
+tes('selisihTerpotong: nilai asing tidak jatuh ke "terpotong"', () => {
+  for (const asing of [Number.NaN, Infinity, undefined, null, '5', {}]) {
+    assert.equal(m.selisihTerpotong(true, asing, 0), false);
+  }
+  for (const asing of [Number.NaN, Infinity, undefined, null, '5', {}]) {
+    assert.equal(m.selisihTerpotong(true, 10, asing), false);
+  }
+});
+
+tes('TabSelisih menerima penanda terbatas dan menyebut daftar dipotong', () => {
+  const komponen = readFileSync(resolve(akar, 'src/components/dashboard/tab-selisih.tsx'), 'utf8');
+  assert.ok(komponen.includes('selisihTerpotong(terbatas, terbuka, belum.length)'));
+  assert.ok(komponen.includes('Daftar di bawah menampilkan'));
+  // Kendali negatif: syarat lama dihitung langsung di komponen.
+  assert.ok(!komponen.includes('terbatas && terbuka > belum.length'));
+  const halaman = readFileSync(resolve(akar, 'src/pages/Dashboard.tsx'), 'utf8');
+  assert.ok(halaman.includes('terbatas={ringkasan.terbatas}'));
+});
+
 console.log(
   gagal === 0 ? '\nSEMUA ' + lulus + ' TES LULUS' : '\nSELESAI: ' + lulus + ' lulus, ' + gagal + ' GAGAL',
 );
