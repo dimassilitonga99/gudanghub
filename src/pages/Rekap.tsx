@@ -12,7 +12,7 @@
 //   2. Angka pratinjau dan angka di berkas berasal dari panggilan yang sama
 //      bentuknya. Yang diunduh selalu rentang yang terlihat di layar, bukan
 //      rentang yang terakhir tersimpan.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Icon } from '@/components/ui/icon';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,6 +21,15 @@ import { cn } from '@/lib/utils';
 import { toastError, toastSuccess } from '@/lib/toast';
 import { rekap as apiRekap } from '@/lib/api';
 import { CABANG_LIST } from '@/lib/config';
+import { KUNCI } from '@/lib/data-cache';
+import { useResource } from '@/lib/use-resource';
+import {
+  keadaanPratinjau,
+  kunciPratinjau,
+  namaBerkasUnduhan,
+  rentangSalah,
+  ringkasanPratinjau,
+} from '@/lib/rekap';
 
 type Jenis = 'harian' | 'bulanan' | 'audit';
 type Format = 'XLSX' | 'PDF';
@@ -137,12 +146,7 @@ export default function Rekap() {
   const [dari, setDari] = useState(awalBulanWita);
   const [sampai, setSampai] = useState(hariIniWita);
   const [cabang, setCabang] = useState('');
-  const [pratinjau, setPratinjau] = useState<Pratinjau | null>(null);
-  const [memuat, setMemuat] = useState(false);
-  const [galat, setGalat] = useState('');
   const [membuat, setMembuat] = useState<Format | ''>('');
-  const [arsip, setArsip] = useState<Arsip[]>([]);
-  const [memuatArsip, setMemuatArsip] = useState(true);
   const [mengunduh, setMengunduh] = useState<number | null>(null);
 
   const jenisAktif = useMemo(
@@ -150,40 +154,58 @@ export default function Rekap() {
     [jenis],
   );
 
-  const muatArsip = useCallback(async () => {
-    setMemuatArsip(true);
-    const r = await apiRekap.daftarArsip();
-    if (r.status === 'ok' && Array.isArray(r.data)) {
-      setArsip(r.data as Arsip[]);
-    }
-    setMemuatArsip(false);
-  }, []);
+  // Arsip dan pratinjau adalah DUA resource terpisah: arsip tidak bergantung
+  // filter, pratinjau bergantung pada empat parameter. Satu resource gabungan
+  // berarti setiap perubahan tanggal ikut menyegarkan daftar arsip - dan
+  // sebaliknya, kegagalan arsip ikut menutupi pratinjau.
+  const {
+    data: arsipData,
+    memuat: memuatArsip,
+    menyegarkan: menyegarkanArsip,
+    segarkan: segarkanArsip,
+  } = useResource<Arsip[]>(KUNCI.rekapArsip, () => apiRekap.daftarArsip(), { awal: [] });
 
-  useEffect(() => {
-    void muatArsip();
-  }, [muatArsip]);
+  /**
+   * Kunci pratinjau memuat KEEMPAT parameter filter.
+   *
+   * Satu kunci untuk semua filter berarti berpindah periode menampilkan angka
+   * periode sebelumnya di bawah label periode baru - angka yang benar untuk
+   * waktu yang salah, dan tidak pernah terlihat sebagai galat.
+   */
+  const kunciPratinjauSekarang = kunciPratinjau(jenis, dari, sampai, cabang);
 
-  const muatPratinjau = useCallback(async () => {
-    setMemuat(true);
-    const r = await apiRekap.susun(jenis, dari, sampai, cabang || undefined);
-    if (r.status !== 'ok' || !r.data) {
-      setGalat(String(r.message || 'Rekap gagal disusun.'));
-      setPratinjau(null);
-      setMemuat(false);
-      return;
-    }
-    setPratinjau(r.data as Pratinjau);
-    setGalat('');
-    setMemuat(false);
+  /**
+   * Penundaan dipindah ke dalam `ambil`, bukan ke efek.
+   *
+   * `useResource` langsung memuat saat kunci berubah, dan kunci itu sudah
+   * memuat keempat parameter - jadi penundaan di sini hanya bertujuan menahan
+   * satu permintaan per ketikan tanggal. Efek `setTimeout` yang lama juga
+   * membatalkan permintaan yang sedang berjalan, sehingga pratinjau yang sudah
+   * tampil sempat dikosongkan.
+   */
+  const ambilPratinjau = useCallback(async () => {
+    await new Promise((r) => setTimeout(r, 350));
+    return apiRekap.susun(jenis, dari, sampai, cabang || undefined);
   }, [jenis, dari, sampai, cabang]);
 
-  // Pratinjau dimuat ulang saat pilihan berubah. Ditunda sebentar supaya
-  // mengetik tanggal tidak memicu satu kueri per ketikan.
-  useEffect(() => {
-    const t = setTimeout(() => void muatPratinjau(), 350);
-    return () => clearTimeout(t);
-  }, [muatPratinjau]);
+  const {
+    data: pratinjauData,
+    memuat,
+    galat,
+    segarkan: segarkanPratinjau,
+  } = useResource<Pratinjau>(kunciPratinjauSekarang, ambilPratinjau);
 
+  const arsip = useMemo(() => arsipData ?? [], [arsipData]);
+  const pratinjau = pratinjauData ?? null;
+
+  /**
+   * Buat berkas lalu unduh sekali klik.
+   *
+   * `jalankanAksi` dipakai untuk penanda prosesnya, bukan untuk tambalan: yang
+   * ditambal di sini adalah daftar arsip, dan bentuk entri barunya tidak
+   * dikembalikan lengkap oleh respons `arsipkan`. Karena itu setelah sukses
+   * daftar arsip DISEGARKAN, bukan ditambal dengan tebakan.
+   */
   const buatDanUnduh = async (format: Format) => {
     setMembuat(format);
     try {
@@ -202,7 +224,7 @@ export default function Rekap() {
       const unduh = await apiRekap.unduh(d.id);
       if (unduh.status !== 'ok' || !unduh.data) {
         toastError(String(unduh.message || 'Berkas rekap gagal diunduh.'));
-        await muatArsip();
+        await segarkanArsip(true);
         return;
       }
       const isi = unduh.data as { dataBase64: string; tipe: string; nama: string };
@@ -211,7 +233,9 @@ export default function Rekap() {
       toastSuccess(
         'Rekap ' + d.jumlahBaris + ' baris tersimpan sebagai arsip dan diunduh (' + nama + ').',
       );
-      await muatArsip();
+      // Daftar arsip berubah di server; disegarkan diam-diam, tanpa mengosongkan
+      // layar dan tanpa mengganti pratinjau yang sedang dilihat.
+      await segarkanArsip(true);
     } finally {
       setMembuat('');
     }
@@ -226,24 +250,14 @@ export default function Rekap() {
         return;
       }
       const isi = r.data as { dataBase64: string; tipe: string; nama: string };
-      const param = a.parameter || {};
-      const nama =
-        isi.nama ||
-        'rekap-' +
-          String(a.jenis || '').replace('REKAP_', '').toLowerCase() +
-          '-' +
-          (param.dari || '') +
-          '-' +
-          (param.sampai || '') +
-          '.' +
-          String(a.format || '').toLowerCase();
-      simpanBlob(base64KeBlob(isi.dataBase64, isi.tipe), nama);
+      simpanBlob(base64KeBlob(isi.dataBase64, isi.tipe), namaBerkasUnduhan(a, isi.nama));
     } finally {
       setMengunduh(null);
     }
   };
 
-  const rentangSalah = !dari || !sampai || dari > sampai;
+  const salahRentang = rentangSalah(dari, sampai);
+  const keadaanPratinjauSekarang = keadaanPratinjau(memuat, galat, pratinjau !== null);
 
   return (
     <div className="space-y-3">
@@ -255,8 +269,9 @@ export default function Rekap() {
             jarinya, sehingga unduhan ulang selalu berkas yang sama.
           </p>
         </div>
-        <Button variant="ghost" size="sm" onClick={() => void muatArsip()}>
-          <Icon name="refresh" size={13} className="mr-1" /> Muat ulang arsip
+        <Button variant="ghost" size="sm" disabled={menyegarkanArsip} onClick={() => void segarkanArsip(true)}>
+          <Icon name="refresh" size={13} className={cn('mr-1', menyegarkanArsip && 'animate-spin')} />{' '}
+          Muat ulang arsip
         </Button>
       </div>
 
@@ -322,16 +337,29 @@ export default function Rekap() {
         </label>
       </div>
 
-      {rentangSalah ? (
+      {salahRentang ? (
         <div className="flex items-center gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
           <Icon name="triangle-warning" size={14} className="shrink-0" />
           Tanggal "sampai" harus setelah tanggal "dari".
         </div>
       ) : null}
 
-      {galat ? (
-        <div className="flex items-center gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
-          <Icon name="triangle-warning" size={14} className="shrink-0" /> {galat}
+      {/* Galat DI ATAS pratinjau yang sudah tampil. Pratinjaunya tetap di layar:
+          satu permintaan gagal bukan alasan menyembunyikan angka yang sudah
+          benar, dan menyembunyikannya membuat admin mengira filternya salah. */}
+      {galat && keadaanPratinjauSekarang === 'siap' ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+          <Icon name="triangle-warning" size={14} className="shrink-0" />
+          <span className="min-w-0 flex-1">{galat}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={memuat}
+            onClick={() => void segarkanPratinjau(true)}
+          >
+            <Icon name="refresh" size={13} className="mr-1" />
+            Coba Lagi
+          </Button>
         </div>
       ) : null}
 
@@ -340,26 +368,12 @@ export default function Rekap() {
         <div className="min-w-0 flex-1">
           <div className="text-xs font-medium">{jenisAktif.label}</div>
           <div className="text-[11px] text-muted-foreground">
-            {pratinjau
-              ? pratinjau.totalBaris +
-                ' baris' +
-                (pratinjau.dipotong
-                  ? ' (pratinjau menampilkan ' + pratinjau.baris.length + ' baris pertama)'
-                  : '') +
-                ' | ' +
-                dari +
-                ' sampai ' +
-                sampai +
-                ' | ' +
-                (cabang || 'semua cabang')
-              : memuat
-                ? 'Menyusun pratinjau...'
-                : 'Belum ada pratinjau'}
+            {ringkasanPratinjau(pratinjau, memuat, dari, sampai, cabang)}
           </div>
         </div>
         <Button
           size="sm"
-          disabled={rentangSalah || Boolean(membuat)}
+          disabled={salahRentang || Boolean(membuat)}
           onClick={() => void buatDanUnduh('XLSX')}
         >
           <Icon name="file" size={13} className="mr-1" />
@@ -368,7 +382,7 @@ export default function Rekap() {
         <Button
           variant="outline"
           size="sm"
-          disabled={rentangSalah || Boolean(membuat)}
+          disabled={salahRentang || Boolean(membuat)}
           onClick={() => void buatDanUnduh('PDF')}
         >
           <Icon name="file" size={13} className="mr-1" />
@@ -377,11 +391,30 @@ export default function Rekap() {
       </div>
 
       {/* Pratinjau */}
-      {memuat && !pratinjau ? (
+      {keadaanPratinjauSekarang === 'memuat' ? (
         <div className="space-y-2">
           {Array.from({ length: 4 }).map((_, i) => (
             <Skeleton key={i} className="h-10 w-full" />
           ))}
+        </div>
+      ) : keadaanPratinjauSekarang === 'galat' ? (
+        // Galat TANPA data: tidak ada angka yang perlu diselamatkan, jadi
+        // tampilkan sebabnya dengan jelas beserta jalan keluarnya. Sebelumnya
+        // keadaan ini tidak dirender sama sekali - layar diam tanpa penjelasan.
+        <div className="flex flex-col items-center gap-2 rounded-xl border border-danger/30 bg-danger/5 p-8 text-center">
+          <Icon name="triangle-warning" size={22} className="text-danger" />
+          <p className="text-sm text-muted-foreground">Pratinjau rekap gagal disusun.</p>
+          {galat ? <p className="text-xs text-danger">{galat}</p> : null}
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-1"
+            disabled={memuat}
+            onClick={() => void segarkanPratinjau(true)}
+          >
+            <Icon name="refresh" size={13} className="mr-1" />
+            Coba Lagi
+          </Button>
         </div>
       ) : pratinjau ? (
         <div className="space-y-1.5">
