@@ -1,10 +1,20 @@
 import { Icon } from '../components/ui/icon';
-import { useCallback, useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { toastError, toastSuccess } from '@/lib/toast';
 import { cabang as cabangApi, users as usersApi } from '@/lib/api';
 import { reloadCabang } from '@/lib/cabang-store';
 import { useDialog } from '@/lib/dialog';
 import { cn } from '@/lib/utils';
+import { KUNCI } from '@/lib/data-cache';
+import { useResource } from '@/lib/use-resource';
+import {
+  alasanCabangTidakSah,
+  alasanUserTidakSah,
+  cabangSudahAda,
+  keadaanDaftar,
+  kirimanUser,
+  tombolSimpanMati,
+} from '@/lib/pengguna';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -46,64 +56,63 @@ const CABANG_KOSONG = { id: '', nama: '', pic: '', telepon: '', alamat: '' };
 
 export default function UserManagement() {
   const { confirm, dialog } = useDialog();
-  const [daftar, setDaftar] = useState<UserRow[]>([]);
-  const [cabangs, setCabangs] = useState<CabangRow[]>([]);
-  const [loading, setLoading] = useState(true);
   const [uForm, setUForm] = useState<typeof USER_KOSONG | null>(null);
   const [cForm, setCForm] = useState<typeof CABANG_KOSONG | null>(null);
   const [passwordBaru, setPasswordBaru] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    const [u, c] = await Promise.all([usersApi.getAll(), cabangApi.getAll({ cache: false })]);
-    if (u.status === 'ok') setDaftar((u.data as UserRow[]) || []);
-    else toastError(u.message || 'Gagal memuat daftar user.');
-    if (c.status === 'ok') setCabangs((c.data as CabangRow[]) || []);
-    setLoading(false);
-  }, []);
+  // Dua resource TERPISAH: user dan cabang. Satu resource gabungan berarti
+  // kegagalan memuat cabang ikut mengosongkan daftar user, dan sebaliknya.
+  const {
+    data: dataUser,
+    memuat: memuatUser,
+    galat: galatUser,
+    segarkan: segarkanUser,
+  } = useResource<UserRow[]>(KUNCI.penggunaDaftar, () => usersApi.getAll());
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  const {
+    data: dataCabang,
+    memuat: memuatCabang,
+    galat: galatCabang,
+    segarkan: segarkanCabang,
+  } = useResource<CabangRow[]>(KUNCI.cabangDaftar, () => cabangApi.getAll({ cache: false }));
+
+  const daftar = useMemo(() => dataUser ?? [], [dataUser]);
+  const cabangs = useMemo(() => dataCabang ?? [], [dataCabang]);
+
+  /**
+   * Sesudah aksi yang mengubah sub-entitas, KEDUA daftar disegarkan.
+   *
+   * Menyimpan user bisa mengubah daftar user saja, tetapi menyimpan cabang
+   * mengubah daftar cabang DAN nama cabang yang tampil di baris user. Satu
+   * penyegaran bersama menyederhanakan keduanya tanpa mengosongkan layar.
+   */
+  const segarkanSemua = async () => {
+    await Promise.all([segarkanUser(true), segarkanCabang(true)]);
+  };
 
   const simpanUser = async () => {
     if (!uForm) return;
-    if (!uForm.username.trim() || !uForm.nama.trim()) {
-      toastError('Username dan nama wajib diisi.');
-      return;
-    }
-    if (uForm.role === 'picker' && uForm.cabangAkses.length === 0) {
-      toastError('Pilih minimal satu cabang untuk picker.');
-      return;
-    }
-    if (uForm.role === 'cabang' && !uForm.idCabang) {
-      toastError('Pilih cabang untuk role ini.');
+    const alasan = alasanUserTidakSah(uForm);
+    if (alasan) {
+      toastError(alasan);
       return;
     }
     setSaving(true);
-    const payload = {
-      id: uForm.id || undefined,
-      username: uForm.username.trim(),
-      nama: uForm.nama.trim(),
-      role: uForm.role,
-      // Checker tidak terikat cabang; kirim kosong supaya server tidak menuntut
-      // cabang_id (dan tidak menyimpannya sebagai sisa pilihan sebelumnya).
-      idCabang: uForm.role === 'admin' || uForm.role === 'checker' ? '' : uForm.idCabang,
-      cabangAkses: uForm.role === 'picker' ? uForm.cabangAkses : [],
-      active: uForm.active,
-      password: uForm.password.trim() || undefined,
-    };
-    const r = uForm.id ? await usersApi.update(payload) : await usersApi.create(payload);
-    setSaving(false);
-    if (r.status !== 'ok') {
-      toastError(r.message || 'Gagal menyimpan user.');
-      return;
+    try {
+      const payload = kirimanUser(uForm);
+      const r = uForm.id ? await usersApi.update(payload) : await usersApi.create(payload);
+      if (r.status !== 'ok') {
+        toastError(r.message || 'Gagal menyimpan user.');
+        return;
+      }
+      toastSuccess(r.message || 'User disimpan.');
+      if (r.password) setPasswordBaru(String(r.password));
+      setUForm(null);
+      await segarkanSemua();
+    } finally {
+      setSaving(false);
     }
-    toastSuccess(r.message || 'User disimpan.');
-    if (r.password) setPasswordBaru(String(r.password));
-    setUForm(null);
-    load();
   };
 
   const hapusUser = async (u: UserRow) => {
@@ -121,7 +130,7 @@ export default function UserManagement() {
       return;
     }
     toastSuccess(r.message || 'User dihapus.');
-    load();
+    await segarkanSemua();
   };
 
   const resetPassword = async (u: UserRow) => {
@@ -138,28 +147,35 @@ export default function UserManagement() {
       return;
     }
     setPasswordBaru(String(r.password));
-    load();
+    await segarkanSemua();
   };
 
   const simpanCabang = async () => {
     if (!cForm) return;
-    if (!cForm.id.trim() || !cForm.nama.trim()) {
-      toastError('Kode dan nama cabang wajib diisi.');
+    const alasan = alasanCabangTidakSah(cForm);
+    if (alasan) {
+      toastError(alasan);
       return;
     }
     setSaving(true);
-    const baru = !cabangs.some((c) => c.id === cForm.id.toUpperCase());
-    const r = baru ? await cabangApi.create(cForm) : await cabangApi.update(cForm);
-    setSaving(false);
-    if (r.status !== 'ok') {
-      toastError(r.message || 'Gagal menyimpan cabang.');
-      return;
+    try {
+      // Perbandingan kode memakai `cabangSudahAda` (trim + huruf besar). Versi
+      // lama memakai `c.id === cForm.id.toUpperCase()` tanpa trim, sehingga kode
+      // ` cb004` dianggap cabang baru dan dikirim sebagai `create`.
+      const baru = !cabangSudahAda(cabangs, cForm.id);
+      const r = baru ? await cabangApi.create(cForm) : await cabangApi.update(cForm);
+      if (r.status !== 'ok') {
+        toastError(r.message || 'Gagal menyimpan cabang.');
+        return;
+      }
+      toastSuccess(r.message || 'Cabang disimpan.');
+      setCForm(null);
+      // Nama/PIC cabang berubah -> daftar bersama di semua halaman harus ikut.
+      void reloadCabang();
+      await segarkanSemua();
+    } finally {
+      setSaving(false);
     }
-    toastSuccess(r.message || 'Cabang disimpan.');
-    setCForm(null);
-    // Nama/PIC cabang berubah → daftar bersama di semua halaman harus ikut.
-    void reloadCabang();
-    load();
   };
 
   const hapusCabang = async (c: CabangRow) => {
@@ -178,7 +194,7 @@ export default function UserManagement() {
     }
     toastSuccess(r.message || 'Cabang dihapus.');
     void reloadCabang();
-    load();
+    await segarkanSemua();
   };
 
   const salin = async (teks: string) => {
@@ -189,6 +205,9 @@ export default function UserManagement() {
       toastError('Gagal menyalin — salin manual.');
     }
   };
+
+  const keadaanUser = keadaanDaftar(memuatUser, galatUser, daftar.length);
+  const keadaanCabang = keadaanDaftar(memuatCabang, galatCabang, cabangs.length);
 
   return (
     <div className="space-y-6">
@@ -207,10 +226,34 @@ export default function UserManagement() {
 
       <Card>
         <CardContent className="p-0">
-          {loading ? (
+          {/* Penanda muat HANYA saat belum pernah ada data. Sesudah daftar
+              pernah tampil, penyimpanan dan penyegaran berjalan diam-diam:
+              mengganti daftar dengan "Memuat…" membuat admin kehilangan posisi
+              gulir dan mengira datanya hilang. */}
+          {keadaanUser === 'memuat' ? (
             <div className="p-6 text-sm text-muted-foreground">Memuat…</div>
+          ) : keadaanUser === 'galat' ? (
+            <div className="flex flex-col items-center gap-2 p-6 text-center">
+              <Icon name="triangle-warning" size={20} className="text-danger" />
+              <p className="text-sm text-muted-foreground">Gagal memuat daftar user.</p>
+              {galatUser ? <p className="text-xs text-danger">{galatUser}</p> : null}
+              <Button variant="outline" size="sm" onClick={() => void segarkanUser(true)}>
+                <Icon name="refresh" size={14} className="mr-1.5" />
+                Coba Lagi
+              </Button>
+            </div>
           ) : (
             <div className="divide-y divide-border">
+              {galatUser ? (
+                <div className="flex flex-wrap items-center gap-2 border-b border-danger/30 bg-danger/5 px-4 py-2 text-xs text-danger">
+                  <Icon name="triangle-warning" size={14} className="shrink-0" />
+                  <span className="min-w-0 flex-1">{galatUser}</span>
+                  <Button variant="outline" size="sm" onClick={() => void segarkanUser(true)}>
+                    <Icon name="refresh" size={13} className="mr-1" />
+                    Coba Lagi
+                  </Button>
+                </div>
+              ) : null}
               {daftar.map((u) => (
                 <div key={u.id} className="flex flex-wrap items-center gap-3 p-4">
                   <div className="min-w-0 flex-1">
@@ -241,7 +284,12 @@ export default function UserManagement() {
                       <Icon name="pencil" size={14} />
                       <span className="ml-1.5">Edit</span>
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => hapusUser(u)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={'Hapus user ' + u.username}
+                      onClick={() => hapusUser(u)}
+                    >
                       <Icon name="trash" size={14} className="text-danger" />
                     </Button>
                   </div>
@@ -268,7 +316,30 @@ export default function UserManagement() {
 
       <Card>
         <CardContent className="p-0">
+          {keadaanCabang === 'memuat' ? (
+            <div className="p-6 text-sm text-muted-foreground">Memuat…</div>
+          ) : keadaanCabang === 'galat' ? (
+            <div className="flex flex-col items-center gap-2 p-6 text-center">
+              <Icon name="triangle-warning" size={20} className="text-danger" />
+              <p className="text-sm text-muted-foreground">Gagal memuat daftar cabang.</p>
+              {galatCabang ? <p className="text-xs text-danger">{galatCabang}</p> : null}
+              <Button variant="outline" size="sm" onClick={() => void segarkanCabang(true)}>
+                <Icon name="refresh" size={14} className="mr-1.5" />
+                Coba Lagi
+              </Button>
+            </div>
+          ) : (
           <div className="divide-y divide-border">
+            {galatCabang ? (
+              <div className="flex flex-wrap items-center gap-2 border-b border-danger/30 bg-danger/5 px-4 py-2 text-xs text-danger">
+                <Icon name="triangle-warning" size={14} className="shrink-0" />
+                <span className="min-w-0 flex-1">{galatCabang}</span>
+                <Button variant="outline" size="sm" onClick={() => void segarkanCabang(true)}>
+                  <Icon name="refresh" size={13} className="mr-1" />
+                  Coba Lagi
+                </Button>
+              </div>
+            ) : null}
             {cabangs.map((c) => (
               <div key={c.id} className="flex flex-wrap items-center gap-3 p-4">
                 <div className="min-w-0 flex-1">
@@ -287,7 +358,12 @@ export default function UserManagement() {
                     <Icon name="pencil" size={14} />
                     <span className="ml-1.5">Edit</span>
                   </Button>
-                  <Button variant="ghost" size="sm" onClick={() => hapusCabang(c)}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={'Hapus cabang ' + c.id}
+                    onClick={() => hapusCabang(c)}
+                  >
                     <Icon name="trash" size={14} className="text-danger" />
                   </Button>
                 </div>
@@ -295,6 +371,7 @@ export default function UserManagement() {
             ))}
             {!cabangs.length && <div className="p-6 text-sm text-muted-foreground">Belum ada cabang.</div>}
           </div>
+          )}
         </CardContent>
       </Card>
 
@@ -307,16 +384,18 @@ export default function UserManagement() {
           {uForm && (
             <div className="space-y-4">
               <div className="space-y-1.5">
-                <Label>Username</Label>
+                <Label htmlFor="u-username">Username</Label>
                 <Input
+                  id="u-username"
                   value={uForm.username}
                   onChange={(e) => setUForm({ ...uForm, username: e.target.value })}
                   placeholder="mis. cb005"
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>Nama</Label>
+                <Label htmlFor="u-nama">Nama</Label>
                 <Input
+                  id="u-nama"
                   value={uForm.nama}
                   onChange={(e) => setUForm({ ...uForm, nama: e.target.value })}
                   placeholder="mis. Toko Perabot Mama — Budi"
@@ -415,7 +494,7 @@ export default function UserManagement() {
                 <Button variant="outline" onClick={() => setUForm(null)}>
                   Batal
                 </Button>
-                <Button onClick={simpanUser} disabled={saving}>
+                <Button onClick={simpanUser} disabled={tombolSimpanMati(saving)}>
                   {saving ? 'Menyimpan…' : 'Simpan'}
                 </Button>
               </div>
@@ -428,40 +507,57 @@ export default function UserManagement() {
       <Dialog open={!!cForm} onOpenChange={(v) => !v && !saving && setCForm(null)}>
         <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{cForm && cabangs.some((c) => c.id === cForm.id.toUpperCase()) ? 'Edit Cabang' : 'Tambah Cabang'}</DialogTitle>
+            <DialogTitle>{cForm && cabangSudahAda(cabangs, cForm.id) ? 'Edit Cabang' : 'Tambah Cabang'}</DialogTitle>
           </DialogHeader>
           {cForm && (
             <div className="space-y-4">
               <div className="space-y-1.5">
-                <Label>Kode cabang</Label>
+                <Label htmlFor="c-kode">Kode cabang</Label>
                 <Input
+                  id="c-kode"
                   value={cForm.id}
-                  disabled={cabangs.some((c) => c.id === cForm.id.toUpperCase())}
+                  disabled={cabangSudahAda(cabangs, cForm.id)}
                   onChange={(e) => setCForm({ ...cForm, id: e.target.value.toUpperCase() })}
                   placeholder="mis. CB005"
                 />
               </div>
               <div className="space-y-1.5">
-                <Label>Nama cabang</Label>
-                <Input value={cForm.nama} onChange={(e) => setCForm({ ...cForm, nama: e.target.value })} />
+                <Label htmlFor="c-nama">Nama cabang</Label>
+                <Input
+                  id="c-nama"
+                  value={cForm.nama}
+                  onChange={(e) => setCForm({ ...cForm, nama: e.target.value })}
+                />
               </div>
               <div className="space-y-1.5">
-                <Label>PIC</Label>
-                <Input value={cForm.pic} onChange={(e) => setCForm({ ...cForm, pic: e.target.value })} />
+                <Label htmlFor="c-pic">PIC</Label>
+                <Input
+                  id="c-pic"
+                  value={cForm.pic}
+                  onChange={(e) => setCForm({ ...cForm, pic: e.target.value })}
+                />
               </div>
               <div className="space-y-1.5">
-                <Label>Telepon</Label>
-                <Input value={cForm.telepon} onChange={(e) => setCForm({ ...cForm, telepon: e.target.value })} />
+                <Label htmlFor="c-telepon">Telepon</Label>
+                <Input
+                  id="c-telepon"
+                  value={cForm.telepon}
+                  onChange={(e) => setCForm({ ...cForm, telepon: e.target.value })}
+                />
               </div>
               <div className="space-y-1.5">
-                <Label>Alamat</Label>
-                <Input value={cForm.alamat} onChange={(e) => setCForm({ ...cForm, alamat: e.target.value })} />
+                <Label htmlFor="c-alamat">Alamat</Label>
+                <Input
+                  id="c-alamat"
+                  value={cForm.alamat}
+                  onChange={(e) => setCForm({ ...cForm, alamat: e.target.value })}
+                />
               </div>
               <div className="flex justify-end gap-2 pt-1">
                 <Button variant="outline" onClick={() => setCForm(null)}>
                   Batal
                 </Button>
-                <Button onClick={simpanCabang} disabled={saving}>
+                <Button onClick={simpanCabang} disabled={tombolSimpanMati(saving)}>
                   {saving ? 'Menyimpan…' : 'Simpan'}
                 </Button>
               </div>

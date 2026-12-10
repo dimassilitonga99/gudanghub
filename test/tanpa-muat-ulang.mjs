@@ -13,27 +13,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const akar = resolve(here, '..');
 const DIR_PAGES = join(akar, 'src/pages');
 
-// Halaman yang MASIH memakai pola lama. Daftar ini hanya boleh MENYUSUT, dan
-// pada akhir fase ini harus kosong. Isinya diverifikasi terhadap kode, bukan
-// dugaan: delapan berkas inilah yang benar-benar memanggil
-// setMemuat(true)/setLoading(true) atau window.location.reload().
-const DAFTAR_KECUALIAN = [
-  'Label.tsx',
-  'Laporan.tsx',
-  'Rekap.tsx',
-  'UserManagement.tsx',
-];
-
-// Delapan halaman yang memang masih memakai pola lama saat penjaga ini ditulis.
-// Daftar ini adalah BATAS ATAS: DAFTAR_KECUALIAN boleh menyusut, tidak boleh
-// tumbuh. Mengubah konstanta ini adalah perubahan yang harus terlihat jelas di
-// diff review - itulah tujuannya. Tanpa batas ini, halaman yang masih kotor
-// bisa "dipindahkan" ke daftar lain alih-alih diperbaiki, dan penjaga menjadi
-// hijau palsu.
-const BATAS_ATAS_KECUALIAN = Object.freeze([
-  'Label.tsx', 'Laporan.tsx', 'Pengiriman.tsx', 'PengirimanDetail.tsx',
-  'Picker.tsx', 'Rekap.tsx', 'Terima.tsx', 'UserManagement.tsx',
-]);
+// TIDAK ADA LAGI DAFTAR KECUALIAN SEMENTARA.
+//
+// Daftar itu dulu berisi halaman yang masih memakai pola lama. Selama daftar itu
+// ada, penjaga ini tidak menjaga halaman-halaman tersebut: regresi di sana lolos
+// diam-diam. Fase ini menutup semuanya, dan mekanismenya dihapus - bukan sekadar
+// dikosongkan - supaya tidak ada lagi tempat menaruh nama berkas agar tes hijau.
+// Halaman yang masih memakai pola lama sekarang GAGAL, tanpa jalan pintas.
 
 // Halaman yang polanya MEMANG BENAR dan tidak akan pernah diubah. Setiap entri
 // wajib menyebut alasannya DAN pola mana yang dibenarkan alasannya. Kecualian
@@ -187,15 +173,15 @@ const tes = (nama, fn) => {
 };
 
 const berkas = readdirSync(DIR_PAGES).filter((f) => f.endsWith('.tsx'));
-const semuaDikecualikan = [...DAFTAR_KECUALIAN, ...Object.keys(KECUALIAN_TETAP)];
 const bolehUntuk = (nama) => KECUALIAN_TETAP[nama]?.boleh ?? [];
 
 console.log('\nPENJAGA MUAT ULANG');
 
-tes('setiap halaman yang masih dilanggar terdaftar di kecualian', () => {
+tes('TIDAK ADA halaman yang memakai pola muat ulang', () => {
+  // Penjaga utama. Tanpa daftar kecualian sementara, setiap halaman diperiksa -
+  // jadi tidak ada tempat menaruh nama berkas agar tes hijau.
   const pelanggar = [];
   for (const nama of berkas) {
-    if (DAFTAR_KECUALIAN.includes(nama)) continue;
     const isi = siapkan(readFileSync(join(DIR_PAGES, nama), 'utf8'));
     const boleh = bolehUntuk(nama);
     for (const t of TERLARANG) {
@@ -206,17 +192,20 @@ tes('setiap halaman yang masih dilanggar terdaftar di kecualian', () => {
   assert.deepEqual(pelanggar, [], 'halaman berikut memakai pola muat ulang:\n  ' + pelanggar.join('\n  '));
 });
 
-tes('daftar kecualian sementara tidak memuat berkas yang sudah bersih', () => {
-  // Kalau sebuah halaman sudah diperbaiki tetapi namanya masih ada di daftar
-  // kecualian, penjaga ini tidak lagi menjaga halaman itu. Regresi lolos
-  // diam-diam, dan tes tetap hijau.
-  const masihKotor = [];
-  for (const nama of DAFTAR_KECUALIAN) {
-    const isi = siapkan(readFileSync(join(DIR_PAGES, nama), 'utf8'));
-    const kotor = TERLARANG.some((t) => t.pola.test(isi));
-    if (!kotor) masihKotor.push(nama);
+tes('mekanisme daftar kecualian sementara SUDAH DIHAPUS dari berkas ini', () => {
+  // Penjaga terhadap "penjaga yang dilumpuhkan": mengembalikan daftar kecualian
+  // adalah cara termudah membuat tes ini hijau lagi tanpa memperbaiki halaman.
+  // Konstanta itu tidak boleh ada sama sekali, dalam bentuk apa pun.
+  //
+  // Nama konstanta DIRAKIT, bukan ditulis utuh: kalau ditulis utuh, teks pesan
+  // galat di bawah ikut memuatnya dan tes ini menuduh dirinya sendiri.
+  const isiTes = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  for (const terlarang of [['DAFTAR', 'KECUALIAN'].join('_'), ['BATAS_ATAS', 'KECUALIAN'].join('_')]) {
+    assert.ok(
+      !isiTes.includes(terlarang),
+      'konstanta ' + terlarang + ' tidak boleh dikembalikan; halaman yang memakai pola lama harus DIPERBAIKI',
+    );
   }
-  assert.deepEqual(masihKotor, [], 'hapus dari DAFTAR_KECUALIAN karena sudah bersih: ' + masihKotor.join(', '));
 });
 
 tes('kecualian tetap benar-benar memakai pola yang dikecualikan', () => {
@@ -239,39 +228,8 @@ tes('kecualian tetap benar-benar memakai pola yang dikecualikan', () => {
   }
 });
 
-tes('daftar kecualian sementara tidak boleh tumbuh melebihi batas atas', () => {
-  // Tanpa batas ini, halaman yang masih kotor cukup "dipindahkan" ke daftar
-  // kecualian supaya tes hijau, dan penjaganya berhenti menjaga halaman itu.
-  // Halaman yang masih memakai pola lama harus DIPERBAIKI, bukan dipindahkan.
-  const diLuarBatas = DAFTAR_KECUALIAN.filter((n) => !BATAS_ATAS_KECUALIAN.includes(n));
-  assert.deepEqual(
-    diLuarBatas,
-    [],
-    'halaman berikut tidak boleh masuk DAFTAR_KECUALIAN; halaman ini harus DIPERBAIKI, bukan dipindahkan: ' +
-      diLuarBatas.join(', '),
-  );
-});
-
-tes('halaman yang masih kotor tidak boleh dipindahkan ke kecualian tetap', () => {
-  // Menambah nama ke KECUALIAN_TETAP juga mempersempit DAFTAR_KECUALIAN, jadi
-  // batas atas di tes sebelumnya tidak menangkapnya. Tanpa tes ini, Label.tsx
-  // yang masih memanggil setMemuat(true) bisa "diperbaiki" dengan cara
-  // dipindahkan ke kecualian tetap, dan penjaga menjadi hijau palsu.
-  //
-  // Kalau suatu saat halaman ini benar-benar sudah diperbaiki tetapi masih butuh
-  // pengecualian yang sah, hapus namanya dari BATAS_ATAS_KECUALIAN lebih dulu -
-  // supaya perubahan itu terlihat jelas di diff review.
-  const dipindahkan = Object.keys(KECUALIAN_TETAP).filter((n) => BATAS_ATAS_KECUALIAN.includes(n));
-  assert.deepEqual(
-    dipindahkan,
-    [],
-    'halaman berikut masih memakai pola lama dan harus DIPERBAIKI, bukan dipindahkan ke KECUALIAN_TETAP: ' +
-      dipindahkan.join(', '),
-  );
-});
-
 tes('setiap kecualian menunjuk berkas yang ada', () => {
-  for (const nama of semuaDikecualikan) {
+  for (const nama of Object.keys(KECUALIAN_TETAP)) {
     assert.ok(berkas.includes(nama), 'berkas tidak ditemukan: ' + nama);
   }
 });

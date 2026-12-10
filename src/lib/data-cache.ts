@@ -207,6 +207,8 @@ export const KUNCI: {
   rekapArsip: string;
   label: string;
   labelDaftar(q: string, belum: boolean): string;
+  penggunaDaftar: string;
+  cabangDaftar: string;
   picker: string;
   pickerDaftar: string;
 } = Object.freeze({
@@ -257,6 +259,23 @@ export const KUNCI: {
   labelDaftar(q: string, belum: boolean): string {
     return 'label:daftar:' + q + ':' + (belum ? '1' : '0');
   },
+  /**
+   * Daftar akun untuk halaman Kelola User.
+   *
+   * Terpisah dari `cabangDaftar`: user dan cabang adalah dua aksi Worker dengan
+   * bentuk data berbeda. Berbagi satu kunci berarti salah satu daftar membaca
+   * bentuk milik yang lain dan tampil kosong tanpa galat.
+   */
+  penggunaDaftar: 'pengguna:daftar',
+  /**
+   * Daftar cabang untuk halaman Kelola User.
+   *
+   * Sengaja TIDAK memakai cache bersama `cabang-store`: store itu menyimpan peta
+   * `id -> { nama, pic }` untuk kebutuhan tampilan, sedangkan halaman ini butuh
+   * baris lengkap (`telepon`, `alamat`) untuk formulir edit. Bentuknya berbeda,
+   * jadi kuncinya harus berbeda.
+   */
+  cabangDaftar: 'cabang:daftar',
   picker: 'picker',
   /**
    * Daftar order untuk halaman picker, dari aksi Worker `getOrders`.
