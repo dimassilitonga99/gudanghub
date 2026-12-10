@@ -201,8 +201,12 @@ export const KUNCI: {
   terima(token: string): string;
   dashboard: string;
   laporan: string;
+  laporanDaftar: string;
   rekap: string;
+  rekapPratinjau(kunci: string): string;
+  rekapArsip: string;
   label: string;
+  labelDaftar(q: string, belum: boolean): string;
   picker: string;
   pickerDaftar: string;
 } = Object.freeze({
@@ -223,8 +227,36 @@ export const KUNCI: {
   },
   dashboard: 'dashboard',
   laporan: 'laporan',
+  /**
+   * Daftar order untuk halaman Laporan.
+   *
+   * Terpisah dari `laporan`: kunci `laporan` menyimpan data rekap/statistik yang
+   * bentuknya berbeda. Berbagi satu kunci berarti salah satu halaman membaca
+   * bentuk milik halaman lain dan tampil kosong tanpa galat.
+   */
+  laporanDaftar: 'laporan:daftar',
   rekap: 'rekap',
+  /**
+   * Pratinjau rekap, PER KOMBINASI FILTER.
+   *
+   * Satu kunci untuk semua filter berarti berpindah periode menampilkan angka
+   * periode sebelumnya - angka yang benar untuk waktu yang salah, dan tidak
+   * pernah terlihat sebagai galat.
+   */
+  rekapPratinjau(kunci: string): string {
+    return 'rekap:pratinjau:' + kunci;
+  },
+  rekapArsip: 'rekap:arsip',
   label: 'label',
+  /**
+   * Daftar label, PER pencarian dan PER saringan "belum dicetak".
+   *
+   * Sama alasannya dengan `rekapPratinjau`: hasilnya bergantung pada filter, dan
+   * satu kunci bersama akan menampilkan hasil pencarian sebelumnya.
+   */
+  labelDaftar(q: string, belum: boolean): string {
+    return 'label:daftar:' + q + ':' + (belum ? '1' : '0');
+  },
   picker: 'picker',
   /**
    * Daftar order untuk halaman picker, dari aksi Worker `getOrders`.

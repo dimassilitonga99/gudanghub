@@ -163,10 +163,50 @@ tes('tidak ada kunci kembar', () => {
     c.KUNCI.pengirimanDaftar,
     c.KUNCI.dashboard,
     c.KUNCI.laporan,
+    c.KUNCI.laporanDaftar,
     c.KUNCI.rekap,
+    c.KUNCI.rekapArsip,
     c.KUNCI.label,
     c.KUNCI.picker,
     c.KUNCI.pickerDaftar,
+  ];
+  assert.equal(new Set(daftar).size, daftar.length);
+});
+tes('kunci rekap pratinjau berbeda per filter', () => {
+  // Satu kunci untuk semua filter berarti berpindah filter menampilkan hasil
+  // filter sebelumnya. Pengguna melihat angka yang benar tetapi untuk periode
+  // yang salah - dan itu tidak pernah terlihat sebagai error.
+  assert.notEqual(
+    c.KUNCI.rekapPratinjau('harian:2026-01-01:2026-01-31:'),
+    c.KUNCI.rekapPratinjau('bulanan:2026-01-01:2026-01-31:'),
+  );
+  assert.notEqual(
+    c.KUNCI.rekapPratinjau('harian:2026-01-01:2026-01-31:'),
+    c.KUNCI.rekapPratinjau('harian:2026-02-01:2026-02-28:'),
+  );
+  assert.notEqual(
+    c.KUNCI.rekapPratinjau('harian:2026-01-01:2026-01-31:CB004'),
+    c.KUNCI.rekapPratinjau('harian:2026-01-01:2026-01-31:'),
+  );
+  // Kunci pratinjau tidak boleh bertabrakan dengan kunci arsip.
+  assert.notEqual(c.KUNCI.rekapPratinjau(''), c.KUNCI.rekapArsip);
+});
+tes('kunci label berbeda per pencarian dan saringan', () => {
+  assert.notEqual(c.KUNCI.labelDaftar('meja', false), c.KUNCI.labelDaftar('kursi', false));
+  assert.notEqual(c.KUNCI.labelDaftar('meja', false), c.KUNCI.labelDaftar('meja', true));
+  assert.notEqual(c.KUNCI.labelDaftar('', false), c.KUNCI.labelDaftar('', true));
+  // Pencarian yang hanya beda pemisah tidak boleh bertabrakan: "a:b" + ":0"
+  // tidak sama dengan "a" + ":b:0".
+  assert.notEqual(c.KUNCI.labelDaftar('a:b', false), c.KUNCI.labelDaftar('a', false));
+  assert.notEqual(c.KUNCI.labelDaftar('', false), c.KUNCI.label);
+});
+tes('kunci laporan dan rekap arsip tidak kembar dengan yang lain', () => {
+  const daftar = [
+    c.KUNCI.laporanDaftar,
+    c.KUNCI.rekapArsip,
+    c.KUNCI.pengirimanDaftar,
+    c.KUNCI.pickerDaftar,
+    c.KUNCI.label,
   ];
   assert.equal(new Set(daftar).size, daftar.length);
 });
@@ -196,7 +236,9 @@ tes('kunci terima tidak bertabrakan dengan kunci tetap mana pun', () => {
     c.KUNCI.pengirimanDaftar,
     c.KUNCI.dashboard,
     c.KUNCI.laporan,
+    c.KUNCI.laporanDaftar,
     c.KUNCI.rekap,
+    c.KUNCI.rekapArsip,
     c.KUNCI.label,
     c.KUNCI.picker,
     c.KUNCI.pickerDaftar,
