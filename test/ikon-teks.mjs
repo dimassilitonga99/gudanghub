@@ -98,6 +98,19 @@ tes('nama ikon di IKON_STATUS ada di font', () => {  const isi = readFileSync(re
   }
 });
 
+tes('nama ikon di IKON_TAB (TAB_DASHBOARD) ada di font', () => {
+  // Ikon tab dulu ada di peta `IKON_TAB` terpisah di Dashboard.tsx dan tidak
+  // diperiksa tes mana pun: nama yang salah hanya tampil sebagai kotak kosong.
+  // Sekarang ikon tinggal di TAB_DASHBOARD, dan diperiksa di sini.
+  const isi = readFileSync(resolve(akar, 'src/components/dashboard/preferensi.ts'), 'utf8');
+  const blok = isi.slice(isi.indexOf('TAB_DASHBOARD'), isi.indexOf('export type IdTab'));
+  const nama = [...blok.matchAll(/ikon:\s*'([a-z0-9-]+)'/g)].map((m) => m[1]);
+  assert.ok(nama.length >= 6, 'TAB_DASHBOARD harus memuat 6 ikon, terbaca ' + nama.length);
+  for (const n of new Set(nama)) {
+    assert.ok(font.includes('.fi-sr-' + n + ':before'), 'ikon tab tidak ada di font: ' + n);
+  }
+});
+
 console.log('\nteks');
 // Rentang emoji yang lazim. Aplikasi ini tidak boleh memakai emoji sama sekali,
 // karena emoji tampil berbeda di tiap perangkat dan tidak terbaca pembaca layar.

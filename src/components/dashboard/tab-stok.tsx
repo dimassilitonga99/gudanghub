@@ -6,18 +6,7 @@
 import { Icon } from '../ui/icon';
 import { Bagian, Kosong, Tanda, waktuRingkas } from './kartu';
 import type { BarangMenipis, BarisKoreksi } from './tipe';
-
-const LABEL_STATUS: Record<string, string> = {
-  MENUNGGU: 'Menunggu keputusan',
-  DISETUJUI: 'Disetujui',
-  DITOLAK: 'Ditolak',
-};
-
-const WARNA_STATUS: Record<string, string> = {
-  MENUNGGU: 'warning',
-  DISETUJUI: 'success',
-  DITOLAK: 'danger',
-};
+import { LABEL_STATUS_KOREKSI, WARNA_STATUS_KOREKSI } from '@/lib/pengiriman';
 
 export function TabStok({
   koreksi,
@@ -95,8 +84,8 @@ function KartuKoreksi({ baris }: { baris: BarisKoreksi }) {
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs font-semibold">{baris.kode_barang}</span>
-            <Tanda nada={WARNA_STATUS[String(baris.status)] || 'muted'}>
-              {LABEL_STATUS[String(baris.status)] || baris.status}
+            <Tanda nada={WARNA_STATUS_KOREKSI[String(baris.status)] || 'muted'}>
+              {LABEL_STATUS_KOREKSI[String(baris.status)] || baris.status}
             </Tanda>
           </div>
           <p className="mt-0.5 text-[11px] text-muted-foreground">

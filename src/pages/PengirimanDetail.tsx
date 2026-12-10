@@ -17,6 +17,8 @@ import {
   LABEL_STATUS,
   WARNA_STATUS,
   IKON_STATUS,
+  LABEL_STATUS_KOREKSI,
+  WARNA_STATUS_KOREKSI,
   formatSelisih,
   type StatusPengiriman,
 } from '@/lib/pengiriman';
@@ -216,17 +218,8 @@ const LABEL_KEPUTUSAN_SELISIH: Record<string, string> = {
   RETUR: 'Diretur',
 };
 
-const LABEL_STATUS_KOREKSI: Record<string, string> = {
-  MENUNGGU: 'Menunggu keputusan',
-  DISETUJUI: 'Disetujui',
-  DITOLAK: 'Ditolak',
-};
-
-const WARNA_STATUS_KOREKSI: Record<string, string> = {
-  MENUNGGU: 'warning',
-  DISETUJUI: 'success',
-  DITOLAK: 'danger',
-};
+// `LABEL_STATUS_KOREKSI`/`WARNA_STATUS_KOREKSI` diimpor dari lib/pengiriman.ts -
+// dulu ada salinan persis di sini DAN di components/dashboard/tab-stok.tsx.
 
 export default function PengirimanDetail() {
   const { orderId = '' } = useParams();
@@ -734,13 +727,19 @@ export default function PengirimanDetail() {
       efek,
     );
     if (!ok) return;
-    setBukaGembok(false);
-    setFormGembok({ ke: '', alasan: '' });
     toastSuccess('Gembok dibuka. Alasannya tercatat permanen di garis waktu.');
     // `gembok.syaratKurang` dan `gembok.berikutnya` dihitung server untuk
     // status yang BARU. Tanpa penyegaran, panel masih menampilkan syarat status
     // lama dan admin mengira gembok masih tertutup.
+    //
+    // Penyegaran HARUS selesai SEBELUM panel ditutup. Urutan sebaliknya
+    // (menutup lalu menyegarkan) membuat panel sudah hilang saat penyegaran
+    // gagal: admin melihat toast sukses, layar menampilkan status lama, dan
+    // tidak ada satu pun tempat untuk memperbaiki atau mengulang. `aksiTerbitkan`
+    // di atas memakai urutan yang benar ini.
     await segarkan(true);
+    setBukaGembok(false);
+    setFormGembok({ ke: '', alasan: '' });
   };
 
   const aksiSimpanLaporan = async () => {

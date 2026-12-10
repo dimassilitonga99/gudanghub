@@ -54,15 +54,13 @@ import { TabPerforma } from '@/components/dashboard/tab-performa';
 import { PanelLama } from '@/components/dashboard/tab-lama';
 import { RINCIAN_KOSONG, type RingkasanDashboard } from '@/components/dashboard/tipe';
 
-/** Ikon tiap tab. Nama harus ada di font ikon (dijaga test/ikon-teks.mjs). */
-const IKON_TAB: Record<string, string> = {
-  'perlu-tindakan': 'triangle-warning',
-  'hari-ini': 'list-check',
-  pengiriman: 'truck-side',
-  selisih: 'triangle-warning',
-  stok: 'box',
-  performa: 'clock',
-};
+/** Ikon tiap tab ada di `TAB_DASHBOARD` (components/dashboard/preferensi.ts),
+ *  satu sumber kebenaran - nama ikon yang salah di peta terpisah hanya tampil
+ *  sebagai kotak kosong dan tidak pernah tertangkap tes mana pun. */
+function ikonTab(id: string): string {
+  const t = TAB_DASHBOARD.find((x) => x.id === id);
+  return t ? t.ikon : 'box';
+}
 
 /** Kunci aksi penyimpanan pengaturan. Dipakai juga oleh penanda proses. */
 const KUNCI_SIMPAN = 'simpan-preferensi';
@@ -279,7 +277,7 @@ export default function Dashboard() {
                   merah && !aktif && 'border-danger/40 text-danger',
                 )}
               >
-                <Icon name={IKON_TAB[t.id] || 'box'} size={12} />
+                <Icon name={ikonTab(t.id)} size={12} />
                 {t.label}
                 {merah ? (
                   <span
@@ -314,7 +312,11 @@ export default function Dashboard() {
       ) : null}
 
       {tabAktif === 'selisih' && ringkasan ? (
-        <TabSelisih terbuka={ringkasan.selisih.terbuka} baris={ringkasan.selisih.baris} />
+        <TabSelisih
+          terbuka={ringkasan.selisih.terbuka}
+          baris={ringkasan.selisih.baris}
+          terbatas={ringkasan.terbatas}
+        />
       ) : null}
 
       {tabAktif === 'stok' && ringkasan ? (

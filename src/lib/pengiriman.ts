@@ -329,3 +329,27 @@ export function tambalDokumen<T extends DokumenServer & { id: string }>(
     return baris.id === id ? { ...baris, nomorSj, nomorFaktur, revisiKe } : baris;
   });
 }
+
+/**
+ * Label dan warna status PENGAJUAN KOREKSI STOK.
+ *
+ * Disatukan di sini karena dulu ada DUA salinan persis: satu di
+ * `components/dashboard/tab-stok.tsx` dan satu di `pages/PengirimanDetail.tsx`.
+ * Dua salinan berarti status baru (atau perubahan istilah) menuntut dua
+ * suntingan, dan yang terlewat menampilkan KODE DATABASE MENTAH seperti
+ * "MENUNGGU" kepada petugas - tanpa error apa pun.
+ *
+ * Ini bukan `LABEL_STATUS` di atas: koreksi stok adalah usulan PIC yang
+ * menunggu keputusan admin, sedangkan `LABEL_STATUS` adalah tahap pengiriman.
+ */
+export const LABEL_STATUS_KOREKSI: Record<string, string> = {
+  MENUNGGU: 'Menunggu keputusan',
+  DISETUJUI: 'Disetujui',
+  DITOLAK: 'Ditolak',
+};
+
+export const WARNA_STATUS_KOREKSI: Record<string, string> = {
+  MENUNGGU: 'warning',
+  DISETUJUI: 'success',
+  DITOLAK: 'danger',
+};

@@ -13,12 +13,12 @@
 
 /** Enam tab dashboard, urut bawaan. `perlu-tindakan` selalu pertama. */
 export const TAB_DASHBOARD = [
-  { id: 'perlu-tindakan', label: 'Perlu Tindakan', wajib: true },
-  { id: 'hari-ini', label: 'Hari Ini', wajib: false },
-  { id: 'pengiriman', label: 'Pengiriman', wajib: false },
-  { id: 'selisih', label: 'Selisih', wajib: false },
-  { id: 'stok', label: 'Stok', wajib: false },
-  { id: 'performa', label: 'Performa', wajib: false },
+  { id: 'perlu-tindakan', label: 'Perlu Tindakan', wajib: true, ikon: 'triangle-warning' },
+  { id: 'hari-ini', label: 'Hari Ini', wajib: false, ikon: 'list-check' },
+  { id: 'pengiriman', label: 'Pengiriman', wajib: false, ikon: 'truck-side' },
+  { id: 'selisih', label: 'Selisih', wajib: false, ikon: 'triangle-warning' },
+  { id: 'stok', label: 'Stok', wajib: false, ikon: 'box' },
+  { id: 'performa', label: 'Performa', wajib: false, ikon: 'clock' },
 ] as const;
 
 export type IdTab = (typeof TAB_DASHBOARD)[number]['id'];
