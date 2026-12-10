@@ -280,7 +280,7 @@ export default function Label() {
             </p>
           </div>
           <div className="flex items-center gap-1.5">
-            <Button variant="ghost" size="sm" onClick={() => void 0}>
+            <Button variant="ghost" size="sm" onClick={() => void segarkan(true)}>
               <Icon name="refresh" size={13} className="mr-1" /> Muat ulang
             </Button>
           </div>

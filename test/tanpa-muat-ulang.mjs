@@ -100,6 +100,23 @@ const TERLARANG = [
   },
 ];
 
+// Tombol yang penangan kliknya MATI.
+//
+// Kenapa diperiksa terpisah: ini bukan pola "muat ulang" - layarnya justru tidak
+// bereaksi sama sekali. Tetapi akibatnya bagi pengguna sama: ia menekan tombol,
+// tidak terjadi apa pun, lalu menekan F5 sendiri. Cacat ini nyata dan pernah
+// lolos ke commit: tombol "Muat ulang" di halaman Label sempat berbunyi
+// `onClick={() => void 0}` dan seluruh tes hijau, karena tes peramban yang
+// seharusnya menangkapnya baru ditulis setelah commit itu dibuat.
+//
+// Yang diperiksa HANYA bentuk mati yang tidak ambigu. `onClick={undefined}`
+// tidak diperiksa karena bisa muncul sah saat tombol memang nonaktif; `void 0`
+// di dalam arrow function tidak punya arti lain selain "tidak melakukan apa pun".
+const PENANGAN_MATI = {
+  pola: /on[A-Z][A-Za-z]*\s*=\s*\{\s*\(\s*\)\s*=>\s*(?:void\s+0|undefined|null)\s*\}/,
+  alasan: 'tombol dengan penangan klik yang tidak melakukan apa pun',
+};
+
 // `location['reload']()` dan `location["reload"]()` disamakan menjadi
 // `location.reload()` SEBELUM isi string dibuang, supaya bentuk kurung siku
 // tetap terdeteksi. Dijalankan pada teks mentah: bila pola ini kebetulan muncul
@@ -230,6 +247,7 @@ const cariPelanggar = () => {
         if (boleh.includes(t.id)) continue;
         if (t.pola.test(isi)) pelanggar.push(nama + ': ' + t.alasan);
       }
+      if (PENANGAN_MATI.pola.test(isi)) pelanggar.push(nama + ': ' + PENANGAN_MATI.alasan);
     }
   };
   telusuri(DIR_SRC, '');
@@ -290,6 +308,36 @@ tes('setiap kecualian menunjuk berkas yang ada', () => {
   for (const relatif of Object.keys(KECUALIAN_KOMPONEN)) {
     assert.ok(existsSync(join(DIR_SRC, relatif)), 'berkas komponen tidak ditemukan: ' + relatif);
   }
+});
+
+tes('penjaga penangan mati benar-benar menangkap dan tidak menuduh kode sah', () => {
+  // Kendali positif DAN negatif. Tanpa kendali positif, regex yang salah tulis
+  // akan tampak "bersih" selamanya; tanpa kendali negatif, ia akan menandai
+  // tombol yang sah dan orang akan melumpuhkannya.
+  const mati = [
+    '<Button onClick={() => void 0}>Muat ulang</Button>',
+    '<Button onClick={() => undefined}>Muat ulang</Button>',
+    '<Button onClick={() => null}>Muat ulang</Button>',
+    '<Button onClick={() => void 0}>',
+  ];
+  for (const contoh of mati) {
+    assert.ok(PENANGAN_MATI.pola.test(siapkan(contoh)), 'penangan mati TIDAK tertangkap: ' + contoh);
+  }
+  const sah = [
+    '<Button onClick={() => void segarkan(true)}>Muat ulang</Button>',
+    '<Button onClick={simpan}>Simpan</Button>',
+    '<Button onClick={() => setBuka(false)}>Tutup</Button>',
+    '<Button onClick={() => api.muat()}>Muat</Button>',
+  ];
+  for (const contoh of sah) {
+    assert.ok(!PENANGAN_MATI.pola.test(siapkan(contoh)), 'kode sah malah dituduh: ' + contoh);
+  }
+  // `disabled` TIDAK meloloskan penangan mati: tombol yang dinonaktifkan tetap
+  // cacat bila nanti diaktifkan tanpa memperbaiki penangannya.
+  assert.ok(
+    PENANGAN_MATI.pola.test(siapkan('<Button onClick={() => void 0} disabled>Simpan</Button>')),
+    'penangan mati pada tombol disabled lolos',
+  );
 });
 
 tes('kecualian komponen benar-benar memakai pola yang dikecualikan', () => {
