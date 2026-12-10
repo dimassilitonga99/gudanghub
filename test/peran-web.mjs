@@ -213,7 +213,21 @@ tes('ada pilihan peran checker di layar Kelola User', () => {
   assert.match(userMgmt, /<SelectItem value="checker">/);
 });
 tes('checker tidak mengirim idCabang', () => {
-  assert.match(userMgmt, /uForm\.role === 'admin' \|\| uForm\.role === 'checker' \? ''/);
+  // Dulu tes ini mencari teks `uForm.role === 'admin' || uForm.role === 'checker' ? ''`
+  // di dalam halaman. Teks itu sudah tidak ada karena keputusannya dipindah ke
+  // `kirimanUser` di src/lib/pengguna.ts - dan asersi substring seperti itu
+  // memang tidak pernah membuktikan perilaku apa pun: `void f(); return x;`
+  // mempertahankan teksnya. Sekarang perilakunya diuji langsung.
+  //
+  // Halaman tetap diperiksa, tetapi hanya untuk hal yang benar-benar bisa
+  // dibuktikan dari teks: bahwa ia MEMAKAI kirimanUser, bukan merakit payload
+  // sendiri. Perilaku per peran diuji di test/pengguna-lib.mjs.
+  assert.match(userMgmt, /kirimanUser\(uForm\)/);
+  assert.doesNotMatch(
+    userMgmt,
+    /idCabang:\s*uForm\.idCabang/,
+    'halaman tidak boleh merakit idCabang sendiri; itu tugas kirimanUser',
+  );
 });
 tes('label peran checker berbahasa Indonesia', () => {
   assert.match(userMgmt, /checker:\s*'Checker'/);
