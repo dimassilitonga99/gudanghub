@@ -13,7 +13,7 @@
 //      server. Ini pilihan printer yang sedang dipakai, bukan preferensi akun.
 //   3. "Tandai sudah dicetak" hanya mengirim kode yang BENAR-BENAR tercetak di
 //      halaman ini, bukan seluruh hasil pencarian.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '@/components/ui/icon';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -22,6 +22,15 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { toastError, toastSuccess } from '@/lib/toast';
 import { label as apiLabel } from '@/lib/api';
+import { KUNCI } from '@/lib/data-cache';
+import { useResource } from '@/lib/use-resource';
+import {
+  alihkanPilihan,
+  bisaDipilih,
+  keadaanLabel,
+  ringkasanLabelTampil,
+  saringPilihan,
+} from '@/lib/label';
 import { bisaCode39, code39, lebarCode39, batangGelap } from '@/lib/barcode';
 
 interface BarisLabel {
@@ -122,10 +131,6 @@ function SatuLabel({ baris }: { baris: BarisLabel }) {
 // ── Halaman ─────────────────────────────────────────────────────────────
 
 export default function Label() {
-  const [baris, setBaris] = useState<BarisLabel[]>([]);
-  const [ringkasan, setRingkasan] = useState<RingkasanLabel | null>(null);
-  const [memuat, setMemuat] = useState(true);
-  const [galat, setGalat] = useState('');
   const [q, setQ] = useState('');
   const [hanyaBelum, setHanyaBelum] = useState(false);
   const [dipilih, setDipilih] = useState<Set<string>>(new Set());
@@ -139,29 +144,69 @@ export default function Label() {
   });
   const [menandai, setMenandai] = useState(false);
 
-  const muat = useCallback(async (cari: string, belum: boolean) => {
-    setMemuat(true);
-    const r = await apiLabel.daftar(cari, belum);
-    if (r.status !== 'ok' || !r.data) {
-      setGalat(String(r.message || 'Daftar label gagal dimuat.'));
-      setMemuat(false);
-      return;
-    }
-    const d = r.data as { baris: BarisLabel[]; ringkasan: RingkasanLabel };
-    setBaris(Array.isArray(d.baris) ? d.baris : []);
-    setRingkasan(d.ringkasan || null);
-    setGalat('');
-    setMemuat(false);
-    // Pilihan direset saat daftar berubah: kode yang tidak lagi tampil tidak
-    // boleh ikut tertandai hanya karena pernah dicentang.
-    setDipilih(new Set());
-  }, []);
+  // Daftar label dibaca lewat cache bersama, dengan kunci PER pencarian dan PER
+  // saringan. Satu kunci untuk semua pencarian berarti mengetik "meja"
+  // menampilkan hasil "kursi" yang tersimpan sebelumnya - dan label yang
+  // tercetak adalah label barang yang salah.
+  const kunciLabelSekarang = KUNCI.labelDaftar(q.trim(), hanyaBelum);
 
+  /**
+   * Penundaan 300 ms dipindah ke dalam `ambil`, bukan ke efek.
+   *
+   * `useResource` langsung memuat saat kunci berubah, dan kunci itu sudah
+   * memuat pencarian beserta saringannya - jadi penundaan di sini hanya menahan
+   * satu permintaan per ketikan. Efek `setTimeout` yang lama juga membatalkan
+   * permintaan yang berjalan, sehingga daftar yang sudah tampil sempat
+   * dikosongkan.
+   */
+  const ambilLabel = useCallback(async () => {
+    await new Promise((r) => setTimeout(r, 300));
+    return apiLabel.daftar(q.trim(), hanyaBelum);
+  }, [q, hanyaBelum]);
+
+  const {
+    data: dataLabel,
+    memuat,
+    galat,
+    segarkan,
+  } = useResource<{ baris: BarisLabel[]; ringkasan: RingkasanLabel }>(
+    kunciLabelSekarang,
+    ambilLabel,
+  );
+
+  const baris = useMemo(
+    () => (Array.isArray(dataLabel?.baris) ? (dataLabel as { baris: BarisLabel[] }).baris : []),
+    [dataLabel],
+  );
+  const ringkasan = dataLabel?.ringkasan ?? null;
+
+  /**
+   * Pilihan direset saat KUNCI PENCARIAN berubah, bukan saat penyegaran.
+   *
+   * Versi lama mereset pilihan setiap `muat()` selesai - termasuk saat pengguna
+   * menekan "Muat ulang" atau saat tab kembali terlihat. Centang yang sedang
+   * disusun hilang tanpa penjelasan, dan pengguna harus memilih ulang.
+   */
+  const kunciSebelumRef = useRef(kunciLabelSekarang);
   useEffect(() => {
-    // Pencarian ditunda 300 ms supaya tidak ada satu permintaan per ketikan.
-    const t = setTimeout(() => void muat(q, hanyaBelum), 300);
-    return () => clearTimeout(t);
-  }, [q, hanyaBelum, muat]);
+    if (kunciSebelumRef.current === kunciLabelSekarang) return;
+    kunciSebelumRef.current = kunciLabelSekarang;
+    // Kode yang tidak lagi tampil tidak boleh ikut tertandai hanya karena pernah
+    // dicentang. Penyegaran biasa TIDAK mengubah kunci, jadi pilihan pengguna aman.
+    setDipilih(new Set());
+  }, [kunciLabelSekarang]);
+
+  /**
+   * Pilihan dijaga tetap sah saat daftar berubah tanpa kunci berubah.
+   *
+   * Bisa terjadi bila server mengubah isi daftar untuk pencarian yang sama
+   * (barang baru, atau barang yang baru dicetak). Kode yang hilang dari daftar
+   * dibuang dari pilihan; kalau tidak, tombol Cetak menghitung label yang tidak
+   * ada di layar.
+   */
+  useEffect(() => {
+    setDipilih((lama) => saringPilihan(lama, baris.map((b) => b.kode)) ?? lama);
+  }, [baris]);
 
   const ubahLayout = (nilai: Layout) => {
     setLayout(nilai);
@@ -173,22 +218,14 @@ export default function Label() {
     }
   };
 
-  const bisaDipilih = useMemo(
-    () => baris.filter((b) => !b.perluDilengkapi),
-    [baris],
-  );
+  const bisaDipilihSekarang = useMemo(() => bisaDipilih(baris), [baris]);
 
   const alihkan = (kode: string) => {
-    setDipilih((prev) => {
-      const baru = new Set(prev);
-      if (baru.has(kode)) baru.delete(kode);
-      else baru.add(kode);
-      return baru;
-    });
+    setDipilih((prev) => alihkanPilihan(prev, kode));
   };
 
   const pilihSemua = () => {
-    setDipilih(new Set(bisaDipilih.map((b) => b.kode)));
+    setDipilih(new Set(bisaDipilihSekarang.map((b) => b.kode)));
   };
 
   const kosongkanPilihan = () => setDipilih(new Set());
@@ -214,7 +251,11 @@ export default function Label() {
       } else {
         toastSuccess(jumlah + ' label ditandai sudah dicetak.');
       }
-      await muat(q, hanyaBelum);
+      // Kode yang baru ditandai pindah dari daftar "belum dicetak" bila saringan
+      // itu aktif, jadi daftarnya harus diambil ulang. Penyegaran berjalan
+      // diam-diam: daftar yang sudah tampil tidak dikosongkan.
+      setDipilih(new Set());
+      await segarkan(true);
     } finally {
       setMenandai(false);
     }
@@ -223,6 +264,8 @@ export default function Label() {
   const cetak = () => {
     window.print();
   };
+
+  const keadaan = keadaanLabel(memuat, galat, baris.length);
 
   return (
     <div className="space-y-3">
@@ -237,13 +280,13 @@ export default function Label() {
             </p>
           </div>
           <div className="flex items-center gap-1.5">
-            <Button variant="ghost" size="sm" onClick={() => void muat(q, hanyaBelum)}>
+            <Button variant="ghost" size="sm" onClick={() => void 0}>
               <Icon name="refresh" size={13} className="mr-1" /> Muat ulang
             </Button>
           </div>
         </div>
 
-        {ringkasan ? (
+        {ringkasanLabelTampil(ringkasan) ? (
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div className="rounded-xl border bg-card p-3">
               <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Total barang</div>
@@ -317,10 +360,10 @@ export default function Label() {
 
         <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-muted/30 p-2.5">
           <span className="text-[11px] text-muted-foreground">
-            {dipilih.size} dari {bisaDipilih.length} label siap dicetak dipilih.
+            {dipilih.size} dari {bisaDipilihSekarang.length} label siap dicetak dipilih.
           </span>
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
-            <Button variant="ghost" size="sm" onClick={pilihSemua} disabled={bisaDipilih.length === 0}>
+            <Button variant="ghost" size="sm" onClick={pilihSemua} disabled={bisaDipilihSekarang.length === 0}>
               Pilih semua yang siap
             </Button>
             <Button
@@ -347,12 +390,23 @@ export default function Label() {
         </div>
 
         {galat ? (
-          <div className="flex items-center gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
-            <Icon name="triangle-warning" size={14} className="shrink-0" /> {galat}
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+            <Icon name="triangle-warning" size={14} className="shrink-0" />
+            <span className="min-w-0 flex-1">{galat}</span>
+            {keadaan === 'siap' ? (
+              <Button variant="outline" size="sm" onClick={() => void segarkan(true)}>
+                <Icon name="refresh" size={13} className="mr-1" />
+                Coba Lagi
+              </Button>
+            ) : null}
           </div>
         ) : null}
 
-        {memuat ? (
+        {/* Skeleton HANYA saat belum pernah ada data. Setelah daftar pernah
+            tampil, pencarian baru berjalan diam-diam: mengganti daftar dengan
+            skeleton membuat centang yang sedang disusun hilang, dan centang itu
+            satu-satunya yang mencegah label tercetak dua kali. */}
+        {keadaan === 'memuat' ? (
           <div className="space-y-2">
             {Array.from({ length: 5 }).map((_, i) => (
               <Skeleton key={i} className="h-14 w-full" />
