@@ -113,7 +113,7 @@ const TERLARANG = [
 // tidak diperiksa karena bisa muncul sah saat tombol memang nonaktif; `void 0`
 // di dalam arrow function tidak punya arti lain selain "tidak melakukan apa pun".
 const PENANGAN_MATI = {
-  pola: /on[A-Z][A-Za-z]*\s*=\s*\{\s*\(\s*\)\s*=>\s*(?:void\s+0|undefined|null)\s*\}/,
+  pola: /on[A-Z][A-Za-z]*\s*=\s*\{\s*\(\s*\)\s*=>\s*(?:void\s+0|undefined|null|\{\s*\})\s*\}/,
   alasan: 'tombol dengan penangan klik yang tidak melakukan apa pun',
 };
 
@@ -318,7 +318,8 @@ tes('penjaga penangan mati benar-benar menangkap dan tidak menuduh kode sah', ()
     '<Button onClick={() => void 0}>Muat ulang</Button>',
     '<Button onClick={() => undefined}>Muat ulang</Button>',
     '<Button onClick={() => null}>Muat ulang</Button>',
-    '<Button onClick={() => void 0}>',
+    '<Button onClick={() => {}}>Muat ulang</Button>',
+    '<Button onClick={() => { }}>Muat ulang</Button>',
   ];
   for (const contoh of mati) {
     assert.ok(PENANGAN_MATI.pola.test(siapkan(contoh)), 'penangan mati TIDAK tertangkap: ' + contoh);
