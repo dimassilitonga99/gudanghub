@@ -1784,7 +1784,12 @@ export function PanelLama() {
               <Icon name="refresh" size={16} className={takesLoading ? 'mr-2 animate-spin' : 'mr-2'} /> Muat Ulang
             </Button>
           </div>
-          <StoreTakeList items={takes} loading={takesLoading} showBranch />
+          {/* Skeleton HANYA sebelum data pertama tiba. `takesLoading` juga
+              menyala saat tombol Muat Ulang ditekan, dan mengganti daftar yang
+              sudah tampil dengan skeleton membuat pengguna kehilangan posisi
+              gulir serta mengira datanya hilang. Spinner pada tombol sudah cukup
+              memberi tahu bahwa permintaan berjalan. */}
+          <StoreTakeList items={takes} loading={takesLoading && takes.length === 0} showBranch />
         </div>
       )}
 
