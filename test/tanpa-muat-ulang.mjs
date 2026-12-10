@@ -5,13 +5,41 @@
 // posisi gulir, dan tab aktif - persis seperti menekan F5. Tidak ada tes lain
 // yang bisa menangkapnya karena hasil akhirnya benar.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const akar = resolve(here, '..');
 const DIR_PAGES = join(akar, 'src/pages');
+// Komponen dan modul ikut dipindai, bukan hanya halaman.
+//
+// Dulu penjaga ini hanya membaca `src/pages`, sehingga
+// `src/components/store-take.tsx` - komponen yang dipasang di dalam halaman
+// Order - bisa menyalakan skeleton setiap kali menyimpan barang TANPA
+// ketahuan. Cacatnya sama persis dengan yang dijaga di sini; tempatnya saja
+// yang berbeda. Memindai seluruh `src` menutup celah itu.
+const DIR_SRC = join(akar, 'src');
+
+/**
+ * Kecualian per BERKAS dan per POLA untuk komponen/modul di luar halaman.
+ *
+ * Dua entri di bawah ini sah dan tidak akan berubah:
+ * - `ErrorBoundary.tsx`: `reload()` adalah jalan keluar terakhir setelah React
+ *   menyerah merender. Tidak ada layar yang bisa diselamatkan lagi.
+ * - `pwa.ts`: `reload()` dijalankan saat service worker BARU mengambil alih.
+ *   Tanpa itu, halaman tetap memakai aset lama yang sudah tidak ada.
+ */
+const KECUALIAN_KOMPONEN = {
+  'components/ErrorBoundary.tsx': {
+    boleh: ['reload'],
+    alasan: 'Jalan keluar terakhir setelah React menyerah merender. Tidak ada layar yang bisa diselamatkan.',
+  },
+  'lib/pwa.ts': {
+    boleh: ['reload'],
+    alasan: 'Dipanggil saat service worker baru mengambil alih; tanpa itu halaman memakai aset lama yang sudah tidak ada.',
+  },
+};
 
 // TIDAK ADA LAGI DAFTAR KECUALIAN SEMENTARA.
 //
@@ -175,21 +203,48 @@ const tes = (nama, fn) => {
 const berkas = readdirSync(DIR_PAGES).filter((f) => f.endsWith('.tsx'));
 const bolehUntuk = (nama) => KECUALIAN_TETAP[nama]?.boleh ?? [];
 
+/**
+ * Semua berkas di `src/` yang memakai pola terlarang, beserta nama relatifnya.
+ *
+ * Hanya berkas halaman yang memakai nama polos (mis. `Picker.tsx`) supaya
+ * `KECUALIAN_TETAP` tetap bisa dibaca; berkas lain memakai jalur relatif
+ * terhadap `src/` (mis. `components/store-take.tsx`).
+ */
+const cariPelanggar = () => {
+  const pelanggar = [];
+  const telusuri = (dir, awalan) => {
+    for (const entri of readdirSync(dir, { withFileTypes: true })) {
+      const jalur = join(dir, entri.name);
+      const relatif = awalan ? awalan + '/' + entri.name : entri.name;
+      if (entri.isDirectory()) {
+        telusuri(jalur, relatif);
+        continue;
+      }
+      if (!/\.(tsx|ts)$/.test(entri.name)) continue;
+      const halaman = awalan === 'pages' && entri.name.endsWith('.tsx');
+      const nama = halaman ? entri.name : relatif;
+      const kecualian = halaman ? KECUALIAN_TETAP[nama] : KECUALIAN_KOMPONEN[relatif];
+      const boleh = kecualian?.boleh ?? [];
+      const isi = siapkan(readFileSync(jalur, 'utf8'));
+      for (const t of TERLARANG) {
+        if (boleh.includes(t.id)) continue;
+        if (t.pola.test(isi)) pelanggar.push(nama + ': ' + t.alasan);
+      }
+    }
+  };
+  telusuri(DIR_SRC, '');
+  return pelanggar;
+};
+
 console.log('\nPENJAGA MUAT ULANG');
 
-tes('TIDAK ADA halaman yang memakai pola muat ulang', () => {
-  // Penjaga utama. Tanpa daftar kecualian sementara, setiap halaman diperiksa -
-  // jadi tidak ada tempat menaruh nama berkas agar tes hijau.
-  const pelanggar = [];
-  for (const nama of berkas) {
-    const isi = siapkan(readFileSync(join(DIR_PAGES, nama), 'utf8'));
-    const boleh = bolehUntuk(nama);
-    for (const t of TERLARANG) {
-      if (boleh.includes(t.id)) continue;
-      if (t.pola.test(isi)) pelanggar.push(nama + ': ' + t.alasan);
-    }
-  }
-  assert.deepEqual(pelanggar, [], 'halaman berikut memakai pola muat ulang:\n  ' + pelanggar.join('\n  '));
+tes('TIDAK ADA berkas di src/ yang memakai pola muat ulang', () => {
+  // Penjaga utama. Tanpa daftar kecualian sementara, SETIAP berkas di src/
+  // diperiksa - jadi tidak ada tempat menaruh nama berkas agar tes hijau.
+  // Memindai seluruh src/ (bukan hanya src/pages) menutup celah komponen yang
+  // dipasang di dalam halaman.
+  const pelanggar = cariPelanggar();
+  assert.deepEqual(pelanggar, [], 'berkas berikut memakai pola muat ulang:\n  ' + pelanggar.join('\n  '));
 });
 
 tes('mekanisme daftar kecualian sementara SUDAH DIHAPUS dari berkas ini', () => {
@@ -232,6 +287,34 @@ tes('setiap kecualian menunjuk berkas yang ada', () => {
   for (const nama of Object.keys(KECUALIAN_TETAP)) {
     assert.ok(berkas.includes(nama), 'berkas tidak ditemukan: ' + nama);
   }
+  for (const relatif of Object.keys(KECUALIAN_KOMPONEN)) {
+    assert.ok(existsSync(join(DIR_SRC, relatif)), 'berkas komponen tidak ditemukan: ' + relatif);
+  }
+});
+
+tes('kecualian komponen benar-benar memakai pola yang dikecualikan', () => {
+  // Kecualian yang basi memberi izin pada berkas yang isinya sudah berubah -
+  // lebih berbahaya daripada tidak ada kecualian sama sekali.
+  for (const [relatif, { boleh, alasan }] of Object.entries(KECUALIAN_KOMPONEN)) {
+    const isi = siapkan(readFileSync(join(DIR_SRC, relatif), 'utf8'));
+    for (const id of boleh) {
+      const t = TERLARANG.find((x) => x.id === id);
+      assert.ok(t, 'id pola tidak dikenal di kecualian ' + relatif + ': ' + id);
+      assert.ok(t.pola.test(isi), 'kecualian basi, hapus izin ' + id + ' untuk ' + relatif);
+    }
+    assert.ok(boleh.length > 0, 'kecualian tanpa pola yang dibenarkan: ' + relatif);
+    assert.ok(alasan.length > 40, 'alasan kecualian terlalu pendek untuk ' + relatif);
+  }
+});
+
+tes('penjaga benar-benar memindai komponen, bukan hanya halaman', () => {
+  // Penjaga terhadap "penjaga yang menyempit": kalau pemindaian dikembalikan ke
+  // src/pages saja, cacat di komponen lolos lagi tanpa satu pun tes merah.
+  const isiTes = readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  assert.ok(
+    isiTes.includes('telusuri(DIR_SRC') && isiTes.includes("join(akar, 'src')"),
+    'penjaga wajib memindai seluruh src/, bukan hanya src/pages',
+  );
 });
 
 if (gagal === 0) {

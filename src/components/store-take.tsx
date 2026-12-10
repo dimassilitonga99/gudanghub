@@ -106,13 +106,15 @@ export function StoreTakeTab({
   const [tujuan, setTujuan] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [history, setHistory] = useState<StoreTake[]>([]);
-  const [loading, setLoading] = useState(true);
+  // `memuatAwal` hanya benar sebelum data PERTAMA tiba. Dulu ada `loading` yang
+  // dinyalakan setiap `load()`, sehingga mencatat satu barang pengambilan
+  // mengganti seluruh riwayat dengan skeleton - persis seperti menekan F5.
+  const [memuatAwal, setMemuatAwal] = useState(true);
 
   const load = useCallback(async () => {
-    setLoading(true);
     const r = await storeTakes.getAllFast((fresh) => setHistory((fresh.data as StoreTake[]) || []));
     if (r.status === 'ok') setHistory((r.data as StoreTake[]) || []);
-    setLoading(false);
+    setMemuatAwal(false);
   }, []);
 
   useEffect(() => {
@@ -275,7 +277,7 @@ export function StoreTakeTab({
 
       <div>
         <h3 className="mb-3 font-display text-lg font-bold">Riwayat Ambil Barang</h3>
-        <StoreTakeList items={history} loading={loading} />
+        <StoreTakeList items={history} loading={memuatAwal} />
       </div>
     </div>
   );
