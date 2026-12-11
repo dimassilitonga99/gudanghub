@@ -16,7 +16,7 @@
 // Jalankan: node test/pengiriman-peramban.mjs
 import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 let lulus = 0;
@@ -998,6 +998,10 @@ try {
 } finally {
   await peramban.close();
   await server.close();
+  // Direktori sementara WAJIB dihapus, termasuk saat tes gagal di tengah.
+  // Tanpa ini setiap kali tes dijalankan meninggalkan satu direktori berisi
+  // berkas stub, dan repo menumpuk ratusan direktori tanpa ada yang menyadari.
+  rmSync(dirUji, { recursive: true, force: true });
 }
 
 console.log('');
