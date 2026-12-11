@@ -274,9 +274,16 @@ export default function Laporan() {
     // Laporan. Sebelumnya halaman ini mengurutkan sendiri dengan `tb - ta`,
     // yang membuang order bertanggal rusak ke dasar tanpa jejak - aturan yang
     // berbeda dari halaman lain untuk pertanyaan yang sama.
+    //
+    // Kunci `nota` di sini memakai ORDER_ID, BUKAN NOMOR_ORDER. Di database,
+    // `orders.nomor` hanyalah nomor urut harian per cabang - isinya "01",
+    // "02", "03" dan berulang di tiap cabang, jadi bukan pengenal. Kolom yang
+    // ditampilkan tabel ini adalah Order ID, dan mengurutkan berdasarkan medan
+    // yang tidak terlihat menghasilkan urutan yang tidak bisa dijelaskan
+    // pengguna: dua baris "01" bertukar tempat tanpa alasan yang tampak.
     return urutkan(filtered, bilah.kunciUrut, bilah.arah, {
       tanggal: (o: Order) => String(o.TANGGAL_ORDER ?? ''),
-      nota: (o: Order) => String(o.NOMOR_ORDER ?? o.ORDER_ID ?? ''),
+      nota: (o: Order) => String(o.ORDER_ID ?? ''),
       cabang: (o: Order) => String(o.ID_CABANG ?? ''),
     });
   }, [filtered, bilah.kunciUrut, bilah.arah]);

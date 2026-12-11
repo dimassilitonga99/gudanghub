@@ -492,6 +492,47 @@ try {
     await h.close();
   });
 
+  await tes('bilah bersama: urutkan No Nota memakai ORDER_ID yang TERLIHAT di tabel', async () => {
+    // `orders.nomor` hanya nomor urut harian per cabang ("01", "02", "03") dan
+    // berulang di tiap cabang - bukan pengenal. Kolom yang ditampilkan tabel
+    // adalah Order ID. Mengurutkan berdasarkan NOMOR_ORDER membuat dua baris
+    // "01" bertukar tempat tanpa alasan yang tampak bagi pengguna, dan tidak
+    // ada tes berbasis berkas yang bisa menangkapnya.
+    const h = await buka({
+      daftar: [
+        // NOMOR_ORDER sengaja BERLAWANAN dengan ORDER_ID: kalau kode mengurutkan
+        // berdasarkan nomor, hasilnya justru terbalik dari yang diharapkan.
+        order({ ORDER_ID: 'ORD-BBB', NOMOR_ORDER: '01', TANGGAL_ORDER: '01-12-2026 10:00:00' }),
+        order({ ORDER_ID: 'ORD-AAA', NOMOR_ORDER: '09', TANGGAL_ORDER: '01-12-2026 10:00:00' }),
+      ],
+    });
+    await h.getByRole('combobox', { name: 'Urutkan' }).click();
+    await h.waitForTimeout(400);
+    await h.getByRole('option', { name: 'No Nota' }).first().click();
+    await h.waitForTimeout(500);
+    const urutanId = () =>
+      h.evaluate(() =>
+        [...document.querySelectorAll('table tbody tr')]
+          .map((tr) => (tr.innerText.match(/ORD-[A-Z]+/) || [''])[0])
+          .filter(Boolean),
+      );
+    // Bawaan arah = turun, jadi ORDER_ID terbesar lebih dulu.
+    const turun = await urutanId();
+    if (turun[0] !== 'ORD-BBB') {
+      throw new Error(
+        'urut No Nota harus memakai ORDER_ID (turun: ORD-BBB lebih dulu), dapat: ' +
+          JSON.stringify(turun),
+      );
+    }
+    await h.getByRole('button', { name: /Urutan menurun/i }).click();
+    await h.waitForTimeout(500);
+    const naik = await urutanId();
+    if (naik[0] !== 'ORD-AAA') {
+      throw new Error('urut No Nota menaik harus ORD-AAA lebih dulu, dapat: ' + JSON.stringify(naik));
+    }
+    await h.close();
+  });
+
   await tes('bilah bersama: filter cabang menyaring dan TIDAK ada kontrol cabang kedua', async () => {
     // Dua kontrol cabang untuk satu daftar bisa menampilkan dua nilai berbeda.
     // Yang diperiksa: hanya ada SATU kontrol cabang, dan ia benar-benar bekerja.
