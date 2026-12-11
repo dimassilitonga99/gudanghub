@@ -53,3 +53,65 @@ export function keadaanLaporan(
 export function headerSudahSiap(adaData: boolean): boolean {
   return adaData === true;
 }
+
+// ---------------------------------------------------------------------------
+// Pencarian
+// ---------------------------------------------------------------------------
+
+/** Bentuk minimal satu order yang bisa dicari. Semua medan opsional. */
+export interface OrderBisaDicari {
+  readonly ORDER_ID?: unknown;
+  readonly NOMOR_ORDER?: unknown;
+  readonly ID_CABANG?: unknown;
+  readonly STATUS?: unknown;
+  readonly DETAIL?: unknown;
+}
+
+/**
+ * Gabungan semua teks yang boleh dicocokkan dari satu order, dalam huruf kecil.
+ *
+ * Kenapa satu fungsi: tanpa ini, tiap tempat yang perlu mencari akan menuliskan
+ * daftar medannya sendiri, dan medan yang lupa dicantumkan membuat order
+ * tertentu TIDAK PERNAH ketemu - tanpa pesan apa pun. Pengguna menyimpulkan
+ * datanya hilang, bukan bahwa pencariannya tidak lengkap.
+ *
+ * `DETAIL` ikut dicari karena pertanyaan yang paling sering muncul adalah
+ * "order mana yang memuat barang ini?" - dan jawabannya tidak ada di medan
+ * order mana pun.
+ */
+export function teksCariOrder(order: OrderBisaDicari | null | undefined): string {
+  if (!order || typeof order !== 'object') return '';
+  const bagian: string[] = [
+    String(order.ORDER_ID ?? ''),
+    String(order.NOMOR_ORDER ?? ''),
+    String(order.ID_CABANG ?? ''),
+    String(order.STATUS ?? ''),
+  ];
+  const detail = order.DETAIL;
+  if (Array.isArray(detail)) {
+    for (const d of detail) {
+      if (!d || typeof d !== 'object') continue;
+      const item = d as { NAMA_BARANG?: unknown; KODE_BARANG?: unknown };
+      bagian.push(String(item.NAMA_BARANG ?? ''), String(item.KODE_BARANG ?? ''));
+    }
+  }
+  return bagian.join(' ').toLowerCase();
+}
+
+/**
+ * Saring daftar order dengan kata kunci.
+ *
+ * Kata kunci kosong (atau berisi spasi saja) mengembalikan SALINAN seluruh
+ * daftar. Mengembalikan daftar kosong untuk kata kunci kosong akan membuat
+ * laporan tampak tidak punya data sama sekali saat kotak pencarian dibuka lalu
+ * dikosongkan kembali.
+ */
+export function saringOrder<T extends OrderBisaDicari>(
+  daftar: readonly T[] | null | undefined,
+  cari: string | null | undefined,
+): T[] {
+  const semua = Array.isArray(daftar) ? daftar : [];
+  const q = typeof cari === 'string' ? cari.trim().toLowerCase() : '';
+  if (!q) return semua.slice();
+  return semua.filter((o) => teksCariOrder(o).includes(q));
+}

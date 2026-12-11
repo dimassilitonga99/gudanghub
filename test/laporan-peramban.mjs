@@ -414,6 +414,104 @@ try {
     }
     await h.close();
   });
+
+  await tes('bilah bersama: pencarian benar-benar menyaring baris tabel', async () => {
+    // WIRING, bukan logika: `saringOrder()` sudah diuji di Node. Yang belum
+    // terbukti adalah apakah kotak pencarian benar-benar tersambung ke daftar.
+    // Tanpa tes ini, kotak yang nilainya tersimpan tetapi tidak pernah dipakai
+    // akan lolos semua asersi berbasis berkas.
+    const h = await buka({
+      daftar: [
+        order(),
+        order({
+          ORDER_ID: 'ORD-B',
+          DETAIL: [{ KODE_BARANG: 'M1', NAMA_BARANG: 'Meja Kerja', QTY: 1, ITEM_STATUS: 'APPROVED' }],
+        }),
+      ],
+    });
+    const semua = await barisTabel(h);
+    if (!semua.some((b) => b.includes('ORD-A')) || !semua.some((b) => b.includes('ORD-B'))) {
+      throw new Error('kedua order harus tampil sebelum mencari: ' + JSON.stringify(semua));
+    }
+    await h.getByPlaceholder(/Cari order/i).fill('meja');
+    await h.waitForTimeout(500);
+    const sesudah = await barisTabel(h);
+    if (sesudah.some((b) => b.includes('ORD-A'))) {
+      throw new Error('order tanpa barang "meja" masih tampil: ' + JSON.stringify(sesudah));
+    }
+    if (!sesudah.some((b) => b.includes('ORD-B'))) {
+      throw new Error('order dengan barang "meja" tidak tampil: ' + JSON.stringify(sesudah));
+    }
+    // Dikosongkan lagi: SEMUA baris harus kembali. Tanpa ini, mutan yang
+    // mengembalikan daftar kosong untuk kata kunci kosong akan lolos.
+    await h.getByPlaceholder(/Cari order/i).fill('');
+    await h.waitForTimeout(500);
+    const kembali = await barisTabel(h);
+    if (kembali.length !== semua.length) {
+      throw new Error('mengosongkan pencarian tidak memulihkan daftar: ' + JSON.stringify(kembali));
+    }
+    await h.close();
+  });
+
+  await tes('bilah bersama: arah urutan benar-benar membalik urutan tabel', async () => {
+    // `urutkan()` sudah diuji di Node; yang diuji di sini WIRING-nya: apakah
+    // tombol arah benar-benar mengubah urutan yang terlihat. Tanpa tes ini,
+    // tombol yang hanya mengganti label "Naik/Turun" tanpa menyentuh daftar
+    // akan lolos semua asersi berbasis berkas.
+    const h = await buka({
+      daftar: [
+        order({ ORDER_ID: 'ORD-LAMA', TANGGAL_ORDER: '2026-12-01T10:00:00Z' }),
+        order({ ORDER_ID: 'ORD-BARU', TANGGAL_ORDER: '2026-12-09T10:00:00Z' }),
+      ],
+    });
+    const urutanId = () =>
+      h.evaluate(() =>
+        [...document.querySelectorAll('table tbody tr')]
+          .map((tr) => (tr.innerText.match(/ORD-[A-Z]+/) || [''])[0])
+          .filter(Boolean),
+      );
+    // Bawaan: tanggal menurun - yang terbaru di atas.
+    const bawaan = await urutanId();
+    if (bawaan[0] !== 'ORD-BARU') {
+      throw new Error('bawaan harus tanggal menurun, dapat: ' + JSON.stringify(bawaan));
+    }
+    await h.getByRole('button', { name: /Urutan menurun/i }).click();
+    await h.waitForTimeout(500);
+    const dibalik = await urutanId();
+    if (dibalik[0] !== 'ORD-LAMA') {
+      throw new Error('menekan arah tidak membalik urutan: ' + JSON.stringify(dibalik));
+    }
+    await h.close();
+  });
+
+  await tes('bilah bersama: filter cabang menyaring dan TIDAK ada kontrol cabang kedua', async () => {
+    // Dua kontrol cabang untuk satu daftar bisa menampilkan dua nilai berbeda.
+    // Yang diperiksa: hanya ada SATU kontrol cabang, dan ia benar-benar bekerja.
+    const h = await buka({
+      daftar: [order(), order({ ORDER_ID: 'ORD-B', ID_CABANG: 'CB001' })],
+    });
+    const jumlahKontrol = await h.evaluate(() => {
+      const label = [...document.querySelectorAll('label')].filter(
+        (l) => l.textContent.trim() === 'Cabang',
+      );
+      return label.length;
+    });
+    if (jumlahKontrol !== 1) {
+      throw new Error('kontrol cabang harus TEPAT satu, ditemukan ' + jumlahKontrol);
+    }
+    await h.getByRole('combobox', { name: 'Cabang' }).click();
+    await h.waitForTimeout(400);
+    await h.getByRole('option', { name: 'Cabang Satu' }).first().click();
+    await h.waitForTimeout(600);
+    const baris = await barisTabel(h);
+    if (baris.some((b) => b.includes('ORD-A'))) {
+      throw new Error('order cabang lain masih tampil: ' + JSON.stringify(baris));
+    }
+    if (!baris.some((b) => b.includes('ORD-B'))) {
+      throw new Error('order cabang terpilih tidak tampil: ' + JSON.stringify(baris));
+    }
+    await h.close();
+  });
 } finally {
   await peramban.close().catch(() => {});
   await server.close().catch(() => {});

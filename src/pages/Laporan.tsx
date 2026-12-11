@@ -8,10 +8,12 @@ import { STATUS_PENGIRIMAN, LABEL_STATUS, TAHAP_TAB, perluTindakan, type StatusP
 import { formatRupiah, formatWita, parseAnyDate, cn, cabangMilikSaya, witaDayRange, todayWita } from '@/lib/utils';
 import { KUNCI } from '@/lib/data-cache';
 import { useResource } from '@/lib/use-resource';
-import { keadaanLaporan, headerSudahSiap } from '@/lib/laporan';
+import { keadaanLaporan, headerSudahSiap, saringOrder } from '@/lib/laporan';
+import { BILAH_BAWAAN, urutkan, type NilaiBilah } from '@/lib/tampilan';
 import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import { BilahTampilan } from '@/components/tampilan/bilah-tampilan';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 interface DetailItem {
@@ -89,7 +91,11 @@ function formatDateOnly(value: string | undefined | null): string {
 export default function Laporan() {
   const { session, isAdmin } = useAuth();
   const cabangMap = useCabangMap();
-  const [filterCabang, setFilterCabang] = useState('');
+  // Satu bilah tampilan bersama (spec 4.9). `bilah.cabang` MENGGANTIKAN
+  // `filterCabang` yang dulu berdiri sendiri: dua kontrol cabang untuk satu
+  // daftar adalah dua sumber kebenaran, dan pengguna bisa melihat dua nilai
+  // berbeda di layar yang sama.
+  const [bilah, setBilah] = useState<NilaiBilah>(BILAH_BAWAAN);
   const [filterPeriod, setFilterPeriod] = useState('all');
   const [filterStatus, setFilterStatus] = useState('');
   const [filterFrom, setFilterFrom] = useState('');
@@ -120,8 +126,10 @@ export default function Laporan() {
       const milik = cabangMilikSaya(session);
       list = list.filter((o) => milik.includes(String(o.ID_CABANG || '').toUpperCase()));
     }
-    if (filterCabang) {
-      list = list.filter((o) => String(o.ID_CABANG || '').toUpperCase() === filterCabang);
+    // `semua` adalah nilai "tanpa saringan" di bilah bersama. Nilai itu BUKAN
+    // kode cabang yang sah, jadi ia tidak boleh dibandingkan dengan id cabang.
+    if (bilah.cabang && bilah.cabang !== 'semua') {
+      list = list.filter((o) => String(o.ID_CABANG || '').toUpperCase() === bilah.cabang);
     }
     if (filterStatus) {
       list = list.filter((o) => String(o.STATUS || '').toUpperCase() === filterStatus);
@@ -166,8 +174,33 @@ export default function Laporan() {
         return t >= fromMs && t <= toMs;
       });
     }
-    return list;
-  }, [ordersList, filterCabang, filterStatus, filterPeriod, filterFrom, filterTo, isAdmin, session]);
+    // Pencarian paling akhir: ia harus melihat baris yang SUDAH lolos saringan
+    // lain, supaya jumlah yang ditampilkan cocok dengan yang terlihat.
+    return saringOrder(list, bilah.cari);
+  }, [
+    ordersList,
+    bilah.cabang,
+    bilah.cari,
+    filterStatus,
+    filterPeriod,
+    filterFrom,
+    filterTo,
+    isAdmin,
+    session,
+  ]);
+
+  /**
+   * Pilihan cabang untuk bilah: hanya cabang yang BENAR-BENAR muncul di daftar.
+   * Pilihan yang tidak menghasilkan satu baris pun hanya menuntun pengguna ke
+   * layar kosong. Untuk akun cabang, server sudah membatasi daftarnya.
+   */
+  const opsiCabang = useMemo(() => {
+    const terlihat = new Set(ordersList.map((o) => String(o.ID_CABANG || '').toUpperCase()));
+    return Object.entries(cabangMap)
+      .filter(([id]) => terlihat.has(String(id).toUpperCase()))
+      .map(([id, info]) => ({ id, nama: info?.nama || id }))
+      .sort((a, b) => a.nama.localeCompare(b.nama));
+  }, [ordersList, cabangMap]);
 
   const setRange = (from: string, to: string) => {
     setFilterFrom(from);
@@ -232,12 +265,16 @@ export default function Laporan() {
   }, [filtered, isAdmin, session, cabangMap]);
 
   const sorted = useMemo(() => {
-    return [...filtered].sort((a, b) => {
-      const ta = parseAnyDate(a.TANGGAL_ORDER ?? '')?.getTime() ?? 0;
-      const tb = parseAnyDate(b.TANGGAL_ORDER ?? '')?.getTime() ?? 0;
-      return tb - ta;
+    // Urutan memakai `urutkan()` bersama: satu aturan untuk Pengiriman dan
+    // Laporan. Sebelumnya halaman ini mengurutkan sendiri dengan `tb - ta`,
+    // yang membuang order bertanggal rusak ke dasar tanpa jejak - aturan yang
+    // berbeda dari halaman lain untuk pertanyaan yang sama.
+    return urutkan(filtered, bilah.kunciUrut, bilah.arah, {
+      tanggal: (o: Order) => String(o.TANGGAL_ORDER ?? ''),
+      nota: (o: Order) => String(o.NOMOR_ORDER ?? o.ORDER_ID ?? ''),
+      cabang: (o: Order) => String(o.ID_CABANG ?? ''),
     });
-  }, [filtered]);
+  }, [filtered, bilah.kunciUrut, bilah.arah]);
 
   const printReport = () => {
     setPrintedAt(new Date());
@@ -250,7 +287,7 @@ export default function Laporan() {
   // dari halaman pertama dan tidak melihat tabel kosong.
   useEffect(() => {
     setVisibleRows(SETTINGS.itemsPerPage);
-  }, [filterCabang, filterStatus, filterPeriod, filterFrom, filterTo]);
+  }, [bilah.cabang, bilah.cari, bilah.kunciUrut, bilah.arah, filterStatus, filterPeriod, filterFrom, filterTo]);
 
   const shownRows = useMemo(() => sorted.slice(0, visibleRows), [sorted, visibleRows]);
 
@@ -309,37 +346,31 @@ export default function Laporan() {
         </div>
       </Card>
 
+      {/* Bilah tampilan BERSAMA (spec 4.9), komponen yang sama dengan halaman
+          Pengiriman. Yang dipakai di sini: cari, urutkan, arah, dan cabang.
+
+          `tanpaMode`: halaman ini merender TABEL, bukan kelompok. Pemilih mode
+          pengelompokan di sini hanya akan menawarkan sesuatu yang tidak bisa
+          ditampilkan halaman ini - kontrol yang selalu tidak berefek. Cara
+          melihat berkelompok sudah disediakan halaman Pengiriman.
+
+          Kontrol Cabang yang dulu berdiri sendiri DIHAPUS, bukan dibiarkan
+          berdampingan: dua kontrol cabang untuk satu daftar bisa menampilkan
+          dua nilai berbeda di layar yang sama, dan pengguna tidak punya cara
+          tahu mana yang berlaku. */}
+      <div className="print:hidden">
+        <BilahTampilan
+          nilai={bilah}
+          onUbah={(perubahan) => setBilah((lama) => ({ ...lama, ...perubahan }))}
+          cabang={opsiCabang}
+          tanpaMode
+          placeholderCari="Cari order, cabang, status, atau barang"
+        />
+      </div>
+
       {/* Filter */}
       <div className="space-y-3 rounded-xl border border-border bg-card p-4 print:hidden">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div>
-          <label className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-            <Icon name="shop" size={12} />
-            Cabang
-          </label>
-          {isAdmin ? (
-            <Select value={filterCabang} onValueChange={setFilterCabang}>
-              <SelectTrigger>
-                <SelectValue placeholder="Semua Cabang" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="">Semua Cabang</SelectItem>
-                {Object.entries(cabangMap).map(([id, info]) => (
-                  <SelectItem key={id} value={id}>
-                    {id} — {info.nama}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : (
-            // Akun cabang/picker tidak boleh memilih cabang lain — tampilkan
-            // cabangnya saja, tanpa dropdown yang menyesatkan.
-            <div className="flex h-9 items-center gap-1.5 rounded-md border border-input bg-muted/40 px-2 text-sm font-semibold">
-              <Icon name="shop" size={13} />
-              {cabangMilikSaya(session).join(', ') || '-'}
-            </div>
-          )}
-        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
             <Icon name="clock" size={12} />

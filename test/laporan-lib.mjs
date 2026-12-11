@@ -107,6 +107,35 @@ tes('Laporan.tsx memakai aturan bersama, bukan menyalin logikanya', () => {
   }
 });
 
+tes('Laporan.tsx memakai bilah tampilan BERSAMA dan urutan bersama', () => {
+  const halaman = readFileSync(resolve(akar, 'src/pages/Laporan.tsx'), 'utf8');
+  assert.ok(
+    halaman.includes("from '@/components/tampilan/bilah-tampilan'"),
+    'halaman harus memakai komponen bilah bersama, bukan membuat kontrol sendiri',
+  );
+  assert.ok(halaman.includes('<BilahTampilan'), 'komponen bilah tidak dirender');
+  assert.ok(halaman.includes('saringOrder(list, bilah.cari)'), 'pencarian tidak memakai fungsi bersama');
+  assert.ok(
+    halaman.includes('urutkan(filtered, bilah.kunciUrut, bilah.arah'),
+    'urutan tidak memakai fungsi bersama',
+  );
+});
+
+tes('Laporan.tsx TIDAK punya kontrol cabang kedua', () => {
+  // Dua kontrol cabang untuk satu daftar bisa menampilkan dua nilai berbeda di
+  // layar yang sama, dan pengguna tidak punya cara tahu mana yang berlaku.
+  // Cabang sekarang HANYA lewat bilah bersama.
+  const halaman = readFileSync(resolve(akar, 'src/pages/Laporan.tsx'), 'utf8');
+  assert.ok(
+    !halaman.includes('setFilterCabang'),
+    'state filterCabang berdiri sendiri harus sudah dihapus',
+  );
+  assert.ok(
+    !halaman.includes('value={filterCabang}'),
+    'dropdown cabang berdiri sendiri harus sudah dihapus',
+  );
+});
+
 tes('Laporan.tsx tidak lagi memegang state pemuatan sendiri', () => {
   const halaman = readFileSync(resolve(akar, 'src/pages/Laporan.tsx'), 'utf8');
   for (const terlarang of ['setLoading(', 'const loadData', 'setLoadError(', 'setOrdersList(']) {
@@ -119,6 +148,85 @@ tes('Laporan.tsx membaca lewat useResource dengan kunci daftar laporan', () => {
   assert.ok(halaman.includes('= useResource<Order[]>('));
   assert.ok(halaman.includes('KUNCI.laporanDaftar'));
   assert.ok(halaman.includes('void segarkan(true)'));
+});
+
+console.log('\nPENCARIAN ORDER');
+
+const ord = (ubahan = {}) => ({
+  ORDER_ID: 'ORD-A',
+  NOMOR_ORDER: 'NT-001',
+  ID_CABANG: 'CB004',
+  STATUS: 'SHIPPED',
+  DETAIL: [{ NAMA_BARANG: 'Kursi Lipat', KODE_BARANG: 'BK-1' }],
+  ...ubahan,
+});
+
+tes('kata kunci kosong mengembalikan SELURUH daftar, bukan kosong', () => {
+  // Mengembalikan daftar kosong di sini membuat laporan tampak tidak punya data
+  // begitu kotak pencarian dibuka lalu dikosongkan kembali.
+  const daftar = [ord(), ord({ ORDER_ID: 'ORD-B' })];
+  assert.equal(m.saringOrder(daftar, '').length, 2);
+  assert.equal(m.saringOrder(daftar, '   ').length, 2);
+  assert.equal(m.saringOrder(daftar, null).length, 2);
+  assert.equal(m.saringOrder(daftar, undefined).length, 2);
+});
+
+tes('kata kunci kosong mengembalikan SALINAN, bukan larik yang sama', () => {
+  // Kalau larik asli dikembalikan, pemanggil yang mengurutkannya mengubah data
+  // di cache - dan halaman lain melihat urutan yang tidak pernah ia minta.
+  const daftar = [ord()];
+  const hasil = m.saringOrder(daftar, '');
+  assert.notEqual(hasil, daftar);
+  assert.deepEqual(hasil, daftar);
+});
+
+tes('mencari nomor order, nomor nota, cabang, dan status', () => {
+  const daftar = [ord(), ord({ ORDER_ID: 'ORD-B', NOMOR_ORDER: 'NT-002', ID_CABANG: 'CB001', STATUS: 'PENDING' })];
+  assert.deepEqual(m.saringOrder(daftar, 'ord-a').map((o) => o.ORDER_ID), ['ORD-A']);
+  assert.deepEqual(m.saringOrder(daftar, 'NT-002').map((o) => o.ORDER_ID), ['ORD-B']);
+  assert.deepEqual(m.saringOrder(daftar, 'cb001').map((o) => o.ORDER_ID), ['ORD-B']);
+  assert.deepEqual(m.saringOrder(daftar, 'pending').map((o) => o.ORDER_ID), ['ORD-B']);
+});
+
+tes('mencari NAMA BARANG di dalam DETAIL', () => {
+  // Pertanyaan yang paling sering muncul: "order mana yang memuat barang ini?"
+  // Jawabannya tidak ada di medan order mana pun.
+  const daftar = [
+    ord(),
+    ord({ ORDER_ID: 'ORD-B', DETAIL: [{ NAMA_BARANG: 'Meja Kerja', KODE_BARANG: 'MK-9' }] }),
+  ];
+  assert.deepEqual(m.saringOrder(daftar, 'meja').map((o) => o.ORDER_ID), ['ORD-B']);
+  assert.deepEqual(m.saringOrder(daftar, 'BK-1').map((o) => o.ORDER_ID), ['ORD-A']);
+});
+
+tes('pencarian tidak membedakan huruf besar-kecil dan mengabaikan spasi tepi', () => {
+  const daftar = [ord()];
+  assert.equal(m.saringOrder(daftar, 'KURSI').length, 1);
+  assert.equal(m.saringOrder(daftar, '  kursi  ').length, 1);
+});
+
+tes('DETAIL yang bukan larik atau berisi sampah tidak menjatuhkan pencarian', () => {
+  const daftar = [
+    ord({ DETAIL: 'bukan larik' }),
+    ord({ ORDER_ID: 'ORD-B', DETAIL: [null, 42, { NAMA_BARANG: 'Lemari' }] }),
+  ];
+  assert.deepEqual(m.saringOrder(daftar, 'lemari').map((o) => o.ORDER_ID), ['ORD-B']);
+  assert.equal(m.saringOrder(daftar, 'ord-a').length, 1);
+});
+
+tes('daftar bukan larik diperlakukan sebagai kosong', () => {
+  assert.deepEqual(m.saringOrder(null, 'x'), []);
+  assert.deepEqual(m.saringOrder(undefined, 'x'), []);
+  assert.deepEqual(m.saringOrder('bukan larik', 'x'), []);
+});
+
+tes('teksCariOrder memuat SEMUA medan yang bisa dicari', () => {
+  // Penjaga cakupan: medan yang lupa dicantumkan membuat order tertentu tidak
+  // pernah ketemu, dan pengguna menyimpulkan datanya hilang.
+  const teks = m.teksCariOrder(ord());
+  for (const bagian of ['ord-a', 'nt-001', 'cb004', 'shipped', 'kursi lipat', 'bk-1']) {
+    assert.ok(teks.includes(bagian), 'teks cari harus memuat ' + bagian + ', dapat: ' + teks);
+  }
 });
 
 console.log(
