@@ -128,8 +128,13 @@ export default function Laporan() {
     }
     // `semua` adalah nilai "tanpa saringan" di bilah bersama. Nilai itu BUKAN
     // kode cabang yang sah, jadi ia tidak boleh dibandingkan dengan id cabang.
+    //
+    // Kedua sisi di-uppercase, sama seperti di Pengiriman: kalau hanya satu
+    // sisi, nilai yang tersimpan dengan huruf berbeda membuat daftar kosong
+    // tanpa pesan apa pun - pengguna menyimpulkan datanya hilang.
     if (bilah.cabang && bilah.cabang !== 'semua') {
-      list = list.filter((o) => String(o.ID_CABANG || '').toUpperCase() === bilah.cabang);
+      const dicari = bilah.cabang.toUpperCase();
+      list = list.filter((o) => String(o.ID_CABANG || '').toUpperCase() === dicari);
     }
     if (filterStatus) {
       list = list.filter((o) => String(o.STATUS || '').toUpperCase() === filterStatus);
