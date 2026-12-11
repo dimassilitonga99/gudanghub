@@ -88,20 +88,56 @@ const BULAN_PENDEK = [
   'Des',
 ];
 
-/** Kunci `YYYY-MM-DD` dari string tanggal, atau '' bila bentuknya tidak sah. */
+/**
+ * Kunci `YYYY-MM-DD` dari string tanggal, atau '' bila bentuknya tidak sah.
+ *
+ * DUA bentuk diterima, dan keduanya nyata di aplikasi ini:
+ *
+ * 1. `YYYY-MM-DD` (ISO, dengan atau tanpa jam) - bentuk `getPengiriman`.
+ * 2. `DD-MM-YYYY` (dengan atau tanpa jam) - bentuk `getOrders`, yang dipakai
+ *    halaman Laporan. Kolom `orders.tanggal` dikembalikan apa adanya dari
+ *    database, dan isinya memang `08-12-2026 08:39:48`.
+ *
+ * Bentuk kedua ditambahkan setelah cacat nyata: halaman Laporan memakai
+ * `urutkan()` bersama, dan sebelum ini SETIAP barisnya menghasilkan kunci
+ * kosong. Akibatnya tombol Naik/Turun tidak berefek sama sekali di produksi -
+ * tetapi tesnya hijau, karena fixture tes memakai ISO sementara data aslinya
+ * tidak. Fixture yang tidak menyerupai data nyata adalah cacat tersendiri.
+ *
+ * `Date.parse` tetap TIDAK dipakai: ia menerima "2026", "December 8", dan
+ * berbagai bentuk lain yang akan lolos sebagai tanggal sah. Dua pola di bawah
+ * sempit dengan sengaja, dan rentang bulan/hari tetap diperiksa.
+ */
 export function kunciTanggal(nilai: unknown): string {
   const s = typeof nilai === 'string' ? nilai.trim() : '';
-  // Bentuk yang diterima: ISO penuh ("2026-12-08T...") atau tanggal saja.
-  // `Date.parse` menerima terlalu banyak hal ("2026", "December 8") sehingga
-  // tidak dipakai: nilai aneh akan lolos sebagai tanggal sah.
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
-  if (!m) return '';
-  const th = Number(m[1]);
-  const bl = Number(m[2]);
-  const hr = Number(m[3]);
-  if (!Number.isFinite(th) || !Number.isFinite(bl) || !Number.isFinite(hr)) return '';
-  if (bl < 1 || bl > 12 || hr < 1 || hr > 31) return '';
-  return m[1] + '-' + m[2] + '-' + m[3];
+  if (!s) return '';
+
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (iso) {
+    const th = Number(iso[1]);
+    const bl = Number(iso[2]);
+    const hr = Number(iso[3]);
+    if (!Number.isFinite(th) || !Number.isFinite(bl) || !Number.isFinite(hr)) return '';
+    if (bl < 1 || bl > 12 || hr < 1 || hr > 31) return '';
+    return iso[1] + '-' + iso[2] + '-' + iso[3];
+  }
+
+  // `DD-MM-YYYY` - bentuk `orders.tanggal` dari `getOrders`. Hanya diterima
+  // bila pemisahnya tanda hubung DAN tahunnya empat digit, supaya
+  // "08/12/2026" (yang arti hari/bulannya ambigu) tidak ikut ditebak.
+  const dmy = /^(\d{1,2})-(\d{1,2})-(\d{4})(?!\d)/.exec(s);
+  if (dmy) {
+    const hr = Number(dmy[1]);
+    const bl = Number(dmy[2]);
+    const th = Number(dmy[3]);
+    if (!Number.isFinite(th) || !Number.isFinite(bl) || !Number.isFinite(hr)) return '';
+    if (bl < 1 || bl > 12 || hr < 1 || hr > 31) return '';
+    return (
+      String(th).padStart(4, '0') + '-' + String(bl).padStart(2, '0') + '-' + String(hr).padStart(2, '0')
+    );
+  }
+
+  return '';
 }
 
 function judulTanggal(kunci: string): string {

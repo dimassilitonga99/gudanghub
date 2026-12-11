@@ -176,12 +176,20 @@ const peramban = await chromium.launch({ headless: true });
 
 const SESI_ADMIN = { username: 'admin', nama: 'Admin Pusat', role: 'admin', peran: 'admin' };
 
-/** Satu order dengan bentuk yang sama seperti `getOrders`. */
+/**
+ * Satu order dengan bentuk yang sama seperti `getOrders`.
+ *
+ * `TANGGAL_ORDER` sengaja memakai bentuk `DD-MM-YYYY HH:mm:ss`, BUKAN ISO:
+ * itulah yang benar-benar dikembalikan `getOrders` (`orders.tanggal` dibaca
+ * apa adanya dari database). Fixture ISO pernah menyembunyikan cacat nyata -
+ * `kunciTanggal()` tidak mengenali bentuk ini, sehingga tombol Naik/Turun di
+ * halaman Laporan tidak berefek di produksi sementara tesnya hijau.
+ */
 const order = (ubahan = {}) => ({
   ORDER_ID: 'ORD-A',
   ID_CABANG: 'CB004',
   STATUS: 'SHIPPED',
-  TANGGAL_ORDER: '2026-12-09T10:00:00Z',
+  TANGGAL_ORDER: '09-12-2026 10:00:00',
   DETAIL: [
     { KODE_BARANG: 'K1', NAMA_BARANG: 'Kursi', QTY: 2, HARGA_SATUAN: 100000, ITEM_STATUS: 'APPROVED' },
   ],
@@ -460,8 +468,8 @@ try {
     // akan lolos semua asersi berbasis berkas.
     const h = await buka({
       daftar: [
-        order({ ORDER_ID: 'ORD-LAMA', TANGGAL_ORDER: '2026-12-01T10:00:00Z' }),
-        order({ ORDER_ID: 'ORD-BARU', TANGGAL_ORDER: '2026-12-09T10:00:00Z' }),
+        order({ ORDER_ID: 'ORD-LAMA', TANGGAL_ORDER: '01-12-2026 10:00:00' }),
+        order({ ORDER_ID: 'ORD-BARU', TANGGAL_ORDER: '09-12-2026 10:00:00' }),
       ],
     });
     const urutanId = () =>

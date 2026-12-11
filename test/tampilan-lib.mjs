@@ -58,9 +58,20 @@ tes('modeSah menolak nilai asing, tidak menebak ke runtut', () => {
 // ---------------------------------------------------------------------------
 // kunciTanggal: bentuk, bukan Date.parse
 // ---------------------------------------------------------------------------
-tes('kunciTanggal hanya menerima BENTUK YYYY-MM-DD', () => {
+tes('kunciTanggal menerima DUA bentuk nyata: ISO dan DD-MM-YYYY', () => {
+  // Bentuk ISO: dari `getPengiriman`.
   assert.equal(m.kunciTanggal('2026-12-08'), '2026-12-08');
   assert.equal(m.kunciTanggal('2026-12-08T03:00:00Z'), '2026-12-08');
+
+  // Bentuk DD-MM-YYYY: dari `getOrders`, yang dipakai halaman Laporan.
+  // `orders.tanggal` dikembalikan apa adanya dari database dan isinya memang
+  // seperti ini. Sebelum bentuk ini dikenali, SETIAP baris Laporan mendapat
+  // kunci kosong sehingga tombol Naik/Turun tidak berefek - dan tesnya hijau
+  // karena fixture-nya memakai ISO.
+  assert.equal(m.kunciTanggal('08-12-2026 08:39:48'), '2026-12-08');
+  assert.equal(m.kunciTanggal('8-12-2026'), '2026-12-08');
+  assert.equal(m.kunciTanggal('01-06-2026 10:00:00'), '2026-06-01');
+
   for (const asing of [
     '2026',
     'Desember 8 2026',
@@ -68,6 +79,8 @@ tes('kunciTanggal hanya menerima BENTUK YYYY-MM-DD', () => {
     '2026-13-01',
     '2026-00-10',
     '2026-12-32',
+    '32-12-2026',
+    '08-13-2026',
     '',
     null,
     0,
@@ -75,6 +88,37 @@ tes('kunciTanggal hanya menerima BENTUK YYYY-MM-DD', () => {
   ]) {
     assert.equal(m.kunciTanggal(asing), '', 'tanggal asing diterima: ' + JSON.stringify(asing));
   }
+});
+
+tes('urutkan dengan tanggal bentuk NYATA (DD-MM-YYYY) benar-benar mengurutkan', () => {
+  // Penjaga cacat yang pernah lolos: `urutkan` diuji hanya dengan ISO,
+  // sementara data produksi berbentuk DD-MM-YYYY. Hasilnya tombol Naik/Turun
+  // di halaman Laporan tidak berefek dan tidak ada tes yang menangkapnya.
+  const data = [
+    { tanggal: '01-06-2026 10:00:00', nota: 'A', item: '', cabang: 'CB001' },
+    { tanggal: '01-01-2026 08:00:00', nota: 'B', item: '', cabang: 'CB001' },
+    { tanggal: '01-12-2025 08:00:00', nota: 'C', item: '', cabang: 'CB001' },
+  ];
+  assert.deepEqual(
+    m.urutkan(data, 'tanggal', 'turun', akses).map((x) => x.nota),
+    ['A', 'B', 'C'],
+  );
+  assert.deepEqual(
+    m.urutkan(data, 'tanggal', 'naik', akses).map((x) => x.nota),
+    ['C', 'B', 'A'],
+  );
+});
+
+tes('per-tanggal mengelompokkan tanggal bentuk NYATA (DD-MM-YYYY)', () => {
+  const data = [
+    { tanggal: '08-12-2026 08:39:48', nota: 'A', item: '', cabang: 'CB001' },
+    { tanggal: '08-12-2026 15:22:12', nota: 'B', item: '', cabang: 'CB001' },
+    { tanggal: '07-12-2026 15:22:12', nota: 'C', item: '', cabang: 'CB001' },
+  ];
+  const k = m.kelompokkan(data, 'per-tanggal', akses);
+  assert.deepEqual(k.map((x) => x.kunci), ['2026-12-08', '2026-12-07']);
+  assert.equal(k[0].baris.length, 2, 'dua baris di tanggal yang sama harus sekelompok');
+  assert.equal(k[0].judul, '08 Des 2026');
 });
 
 // ---------------------------------------------------------------------------
