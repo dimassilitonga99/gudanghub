@@ -691,6 +691,7 @@ export default function Pengiriman() {
                   <>
                     <DaftarKelompok
                       kelompok={tampil}
+                      kunciBaris={(b) => b.kunciBaris}
                       renderBaris={(b) => (
                         <KartuPengiriman
                           key={b.kunciBaris}

@@ -16,6 +16,7 @@
 // sumber kebenaran di `lib/tampilan.ts`.
 import { useState, type ReactNode } from 'react';
 import { Icon } from '@/components/ui/icon';
+import { TransisiBaris, TransisiDaftar } from '@/components/ui/transisi';
 import { cn } from '@/lib/utils';
 import type { KelompokTampil } from '@/lib/tampilan';
 
@@ -24,9 +25,24 @@ export interface KelompokProps<T> {
   readonly renderBaris: (baris: T, indeks: number) => ReactNode;
   /** Kunci kelompok yang mulai terlipat. */
   readonly mulaiTerlipat?: readonly string[];
+  /**
+   * Kunci unik per baris, dipakai animasi masuk/keluar.
+   *
+   * WAJIB diserahkan pemanggil: hanya pemanggil yang tahu apa yang membuat dua
+   * baris berbeda (id order, atau id order + id barang pada mode Per Item).
+   * Mengarang kunci dari indeks berarti baris TIDAK beranimasi saat isinya
+   * berubah - indeksnya tetap sama - dan beranimasi salah saat baris lain
+   * disisipkan di atasnya.
+   */
+  readonly kunciBaris: (baris: T, indeks: number) => string;
 }
 
-export function DaftarKelompok<T>({ kelompok, renderBaris, mulaiTerlipat }: KelompokProps<T>) {
+export function DaftarKelompok<T>({
+  kelompok,
+  renderBaris,
+  mulaiTerlipat,
+  kunciBaris,
+}: KelompokProps<T>) {
   const [terlipat, setTerlipat] = useState<ReadonlySet<string>>(
     () => new Set(Array.isArray(mulaiTerlipat) ? mulaiTerlipat : []),
   );
@@ -70,8 +86,21 @@ export function DaftarKelompok<T>({ kelompok, renderBaris, mulaiTerlipat }: Kelo
               </span>
             </div>
             {!lipat && (
+              // `div` pembungkus HARUS di LUAR `TransisiDaftar`. Kalau ia berada
+              // di antara `AnimatePresence` dan baris-barisnya, yang dilihat
+              // `AnimatePresence` hanyalah SATU anak tetap yang tidak pernah
+              // berganti - dan `initial={false}` lalu menekan animasi masuk
+              // SELURUH keturunannya. Akibatnya tidak ada animasi masuk sama
+              // sekali; itu terbukti hanya lewat pengukuran `transform` di
+              // peramban, bukan dari membaca kode.
               <div className="space-y-2">
-                {k.baris.map((b, i) => renderBaris(b, i))}
+                <TransisiDaftar>
+                  {k.baris.map((b, i) => (
+                    <TransisiBaris key={kunciBaris(b, i)} kunci={kunciBaris(b, i)}>
+                      {renderBaris(b, i)}
+                    </TransisiBaris>
+                  ))}
+                </TransisiDaftar>
               </div>
             )}
           </section>
