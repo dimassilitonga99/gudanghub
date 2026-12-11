@@ -63,6 +63,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { BilahTampilan } from '@/components/tampilan/bilah-tampilan';
+import { PengaturanAksi } from '@/components/tampilan/pengaturan-aksi';
 import { DaftarKelompok } from '@/components/tampilan/kelompok';
 import { KartuPengiriman } from '@/components/pengiriman/kartu-pengiriman';
 
@@ -156,6 +157,8 @@ export default function Pengiriman() {
    * data lebih dulu.
    */
   const bilahDisentuhRef = useRef(false);
+  const [bukaAturAksi, setBukaAturAksi] = useState(false);
+  const [sedangSimpanPref, setSedangSimpanPref] = useState(false);
 
   /**
    * Terapkan preferensi server ke state halaman.
@@ -198,32 +201,63 @@ export default function Pengiriman() {
   }, [terapkanPreferensi]);
 
   /**
-   * Simpan preferensi bilah ke server, lalu pakai RESPONS sebagai sumber
-   * kebenaran.
+   * Satu-satunya jalur simpan preferensi tampilan.
    *
-   * Nilai yang dikirim bisa berbeda dari yang tersimpan (server mengosongkan
-   * filter cabang untuk peran terbatas, misalnya). Memakai nilai kiriman berarti
-   * layar menampilkan saringan yang tidak pernah disetujui server.
+   * Seluruh medan dikirim SEKALIGUS pada setiap penyimpanan, bukan hanya yang
+   * berubah. Alasannya: PATCH menimpa objek utuh, jadi penyimpanan yang hanya
+   * membawa sebagian medan akan mengosongkan medan lain. Itu bukan teori -
+   * `simpanBilah` dan panel tombol aksi menyentuh medan yang berbeda, dan dua
+   * jalur terpisah akan saling menghapus suntingan satu sama lain.
+   *
+   * Respons server dipakai sebagai sumber kebenaran, karena nilai yang
+   * tersimpan bisa berbeda dari yang dikirim (server mengosongkan filter cabang
+   * untuk peran terbatas, misalnya).
    */
-  const simpanBilah = useCallback(
-    async (baru: NilaiBilah) => {
-      const r = await apiTampilan.simpanPreferensi({
-        ...preferensiDariBilah(baru),
-        aksiTersembunyi: Array.isArray(prefAksi.aksiTersembunyi)
-          ? (prefAksi.aksiTersembunyi as string[])
-          : [],
-        aksiUrutan: Array.isArray(prefAksi.aksiUrutan) ? (prefAksi.aksiUrutan as string[]) : [],
-      });
-      if (r.status !== 'ok') {
-        // Pilihan yang terlihat tetapi tidak tersimpan akan hilang saat halaman
-        // dibuka lagi, dan pengguna mengira aplikasinya rusak. Karena itu
-        // kegagalannya diberitahukan, bukan ditelan.
-        toastError(r.message || 'Preferensi tampilan gagal disimpan.');
-        return;
+  const simpanPreferensi = useCallback(
+    async (perubahan: {
+      bilah?: NilaiBilah;
+      aksiTersembunyi?: string[];
+      aksiUrutan?: string[];
+    }) => {
+      const bilahBaru = perubahan.bilah ?? bilah;
+      const aksi = preferensiAksiDari(prefAksi);
+      setSedangSimpanPref(true);
+      try {
+        const r = await apiTampilan.simpanPreferensi({
+          ...preferensiDariBilah(bilahBaru),
+          // Medan yang TIDAK diubah memakai nilai yang tersimpan. PATCH menimpa
+          // objek utuh, jadi `?? []` di sini akan menghapus suntingan pengguna
+          // pada medan lain setiap kali ia mengubah satu hal.
+          aksiTersembunyi: perubahan.aksiTersembunyi ?? aksi.aksiTersembunyi ?? [],
+          aksiUrutan: perubahan.aksiUrutan ?? aksi.aksiUrutan ?? [],
+        });
+        if (r.status !== 'ok') {
+          // Pilihan yang terlihat tetapi tidak tersimpan akan hilang saat
+          // halaman dibuka lagi, dan pengguna mengira aplikasinya rusak.
+          toastError(r.message || 'Preferensi tampilan gagal disimpan.');
+          return;
+        }
+        terapkanPreferensi((r.data ?? {}) as PreferensiTampilanServer, true);
+      } catch (e) {
+        // Jaringan putus BUKAN penolakan server. Tanpa cabang ini, kegagalannya
+        // hilang tanpa jejak dan pengguna mengira sudah tersimpan.
+        toastError(e instanceof Error ? e.message : 'Preferensi tampilan gagal disimpan.');
+      } finally {
+        setSedangSimpanPref(false);
       }
-      terapkanPreferensi((r.data ?? {}) as PreferensiTampilanServer, true);
     },
-    [prefAksi, terapkanPreferensi],
+    [bilah, prefAksi, terapkanPreferensi],
+  );
+
+  const simpanBilah = useCallback(
+    (baru: NilaiBilah) => simpanPreferensi({ bilah: baru }),
+    [simpanPreferensi],
+  );
+
+  const simpanAksi = useCallback(
+    (nilai: { aksiTersembunyi: string[]; aksiUrutan: string[] }) =>
+      simpanPreferensi({ aksiTersembunyi: nilai.aksiTersembunyi, aksiUrutan: nilai.aksiUrutan }),
+    [simpanPreferensi],
   );
   // Jumlah baris yang diminta tampil. Bertambah 200 per klik "Tampilkan lagi";
   // tidak ada paginasi server, jadi daftar tetap satu sumber dan pengelompokan
@@ -552,6 +586,37 @@ export default function Pengiriman() {
         cabang={opsiCabang}
         placeholderCari="Cari order, cabang, surat jalan, supir, barang"
       />
+
+      {/* Tombol pengaturan aksi. Diletakkan tepat di bawah bilah karena ia
+          mengatur hal yang sama jenisnya: cara daftar ini dilihat. Tanpa
+          tombol ini, preferensi tombol hanya bisa diubah lewat API langsung -
+          fitur yang hanya bisa dipakai lewat curl bukan fitur. */}
+      <div className="flex justify-end">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => setBukaAturAksi((lama) => !lama)}
+          aria-expanded={bukaAturAksi}
+        >
+          <Icon name="settings" size={14} className="mr-1.5" />
+          {bukaAturAksi ? 'Tutup pengaturan tombol' : 'Atur tombol aksi'}
+        </Button>
+      </div>
+
+      {bukaAturAksi ? (
+        <Card>
+          <CardContent className="pt-4">
+            <PengaturanAksi
+              preferensi={prefAksi}
+              menyimpan={sedangSimpanPref}
+              onTutup={() => setBukaAturAksi(false)}
+              onSimpan={(nilai) => {
+                void simpanAksi(nilai);
+              }}
+            />
+          </CardContent>
+        </Card>
+      ) : null}
 
       {/* Skeleton HANYA bila memang belum ada data. Selama penyegaran di atas
           daftar yang sudah tampil, tab dan daftar tetap dirender - lihat

@@ -275,7 +275,14 @@ async function buka(opsi = {}) {
       // Perilaku khusus dinyatakan sebagai DATA lalu dirakit DI DALAM halaman.
       window.__API__ = {};
       for (const [kunci, nilai] of Object.entries(api || {})) {
-        if (nilai && typeof nilai === 'object' && nilai.tunda) {
+        if (nilai && typeof nilai === 'object' && nilai.gagal) {
+          // Kegagalan jaringan dinyatakan sebagai DATA, bukan fungsi: fungsi
+          // tidak bisa menyeberang batas Playwright dan berubah menjadi
+          // `undefined` tanpa galat - yang lalu jatuh ke jawaban sukses bawaan
+          // dan membuat tes "kegagalan diberitahukan" menguji kebalikannya.
+          const pesan = String(nilai.gagal);
+          window.__API__[kunci] = () => Promise.reject(new Error(pesan));
+        } else if (nilai && typeof nilai === 'object' && nilai.tunda) {
           const isi = nilai.jawaban;
           const jeda = nilai.tunda;
           window.__API__[kunci] = () =>
@@ -779,6 +786,148 @@ try {
     );
     if (!tombol.includes('Batalkan Dokumen')) {
       throw new Error('menyembunyikan aksi wajib ikut menghapus aksi lain: ' + JSON.stringify(tombol));
+    }
+    await h.close();
+  });
+
+  await tes('panel pengaturan aksi: terbuka, memuat SELURUH aksi termasuk yang tersembunyi', async () => {
+    // Tanpa panel ini, preferensi tombol hanya bisa diubah lewat API langsung.
+    // Daftar yang hanya memuat aksi tampil membuat aksi yang pernah
+    // disembunyikan hilang dari layar dan tak bisa dipulihkan.
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap([kirim()], [barang()]),
+        getPreferensiTampilan: {
+          status: 'ok',
+          data: { mode: 'runtut', aksiTersembunyi: ['terbitkan'], aksiSah: [], aksiWajib: [] },
+        },
+      },
+    });
+    await h.getByRole('button', { name: /Atur tombol aksi/ }).first().click();
+    await h.waitForTimeout(400);
+    const baris = await h.evaluate(() =>
+      [...document.querySelectorAll('[data-aksi-urutan]')].map((d) =>
+        d.getAttribute('data-aksi-urutan'),
+      ),
+    );
+    if (baris.length !== 10) {
+      throw new Error('panel tidak memuat seluruh aksi: ' + JSON.stringify(baris));
+    }
+    if (!baris.includes('terbitkan')) {
+      throw new Error('aksi yang tersembunyi hilang dari panel: ' + JSON.stringify(baris));
+    }
+    await h.close();
+  });
+
+  await tes('panel pengaturan aksi: tombol sembunyi aksi WAJIB dimatikan', async () => {
+    // Server tetap menolak, tetapi tombol yang bisa ditekan lalu ditolak
+    // membuat pengguna kehilangan kepercayaan pada seluruh layar.
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap([kirim()], [barang()]),
+        getPreferensiTampilan: { status: 'ok', data: { mode: 'runtut', aksiSah: [], aksiWajib: [] } },
+      },
+    });
+    await h.getByRole('button', { name: /Atur tombol aksi/ }).first().click();
+    await h.waitForTimeout(400);
+    const mati = await h.evaluate(() => {
+      const hasil = {};
+      for (const id of ['putuskan', 'periksa', 'terbitkan']) {
+        const baris = document.querySelector('[data-aksi-urutan="' + id + '"]');
+        if (!baris) continue;
+        const tombol = [...baris.querySelectorAll('button')].find((b) =>
+          /Sembunyikan|Tampilkan/.test(b.getAttribute('aria-label') || ''),
+        );
+        hasil[id] = tombol ? tombol.disabled : null;
+      }
+      return hasil;
+    });
+    if (mati.putuskan !== true) throw new Error('tombol sembunyi `putuskan` tidak dimatikan');
+    if (mati.periksa !== true) throw new Error('tombol sembunyi `periksa` tidak dimatikan');
+    // Kendali NEGATIF: aksi yang tidak wajib memang bisa disembunyikan.
+    if (mati.terbitkan !== false) throw new Error('tombol sembunyi `terbitkan` ikut dimatikan');
+    await h.close();
+  });
+
+  await tes('panel pengaturan aksi: menyimpan MENGIRIM aksiTersembunyi ke server', async () => {
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap([kirim()], [barang()]),
+        getPreferensiTampilan: { status: 'ok', data: { mode: 'runtut', aksiSah: [], aksiWajib: [] } },
+      },
+    });
+    await h.getByRole('button', { name: /Atur tombol aksi/ }).first().click();
+    await h.waitForTimeout(400);
+    await h.getByRole('button', { name: 'Sembunyikan Terbitkan Dokumen' }).first().click();
+    await h.waitForTimeout(200);
+    await h.getByRole('button', { name: /Simpan pengaturan/ }).first().click();
+    await h.waitForTimeout(600);
+    const simpan = (await panggilan(h)).filter((x) => x.action === 'simpanPreferensiTampilan');
+    if (simpan.length === 0) throw new Error('menyimpan panel tidak mengirim preferensi');
+    const terakhir = simpan[simpan.length - 1].data;
+    if (!Array.isArray(terakhir.aksiTersembunyi) || !terakhir.aksiTersembunyi.includes('terbitkan')) {
+      throw new Error('aksiTersembunyi tidak terkirim: ' + JSON.stringify(terakhir));
+    }
+    if (!Array.isArray(terakhir.aksiUrutan) || terakhir.aksiUrutan.length !== 10) {
+      throw new Error('aksiUrutan tidak terkirim utuh: ' + JSON.stringify(terakhir.aksiUrutan));
+    }
+    await h.close();
+  });
+
+  await tes('menyimpan BILAH tidak menghapus aksiTersembunyi yang tersimpan', async () => {
+    // PATCH menimpa objek utuh. Dua jalur simpan terpisah akan saling
+    // menghapus: mengubah mode akan mengosongkan tombol yang disembunyikan,
+    // dan pengguna tidak akan tahu sampai ia membuka halaman lagi.
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap([kirim()], [barang()]),
+        getPreferensiTampilan: {
+          status: 'ok',
+          data: {
+            mode: 'runtut',
+            aksiTersembunyi: ['terbitkan'],
+            aksiUrutan: ['siapkan'],
+            aksiSah: [],
+            aksiWajib: [],
+          },
+        },
+      },
+    });
+    await pilihMode(h, 'per-tanggal');
+    await h.waitForTimeout(600);
+    const simpan = (await panggilan(h)).filter((x) => x.action === 'simpanPreferensiTampilan');
+    if (simpan.length === 0) throw new Error('perubahan mode tidak disimpan');
+    const terakhir = simpan[simpan.length - 1].data;
+    if (!Array.isArray(terakhir.aksiTersembunyi) || !terakhir.aksiTersembunyi.includes('terbitkan')) {
+      throw new Error('aksiTersembunyi terhapus saat menyimpan bilah: ' + JSON.stringify(terakhir));
+    }
+    if (terakhir.mode !== 'per-tanggal') {
+      throw new Error('mode tidak terkirim: ' + JSON.stringify(terakhir.mode));
+    }
+    // `aksiUrutan` juga diperiksa: PATCH menimpa objek utuh, jadi keduanya bisa
+    // terhapus dengan cara yang sama, dan tes yang hanya memeriksa satu medan
+    // membiarkan yang lain lolos.
+    if (!Array.isArray(terakhir.aksiUrutan) || !terakhir.aksiUrutan.includes('siapkan')) {
+      throw new Error('aksiUrutan terhapus saat menyimpan bilah: ' + JSON.stringify(terakhir));
+    }
+    await h.close();
+  });
+
+  await tes('preferensi tampilan: kegagalan JARINGAN saat menyimpan diberitahukan', async () => {
+    // Jaringan putus bukan penolakan server. Tanpa cabang `catch`, kegagalannya
+    // hilang tanpa jejak dan pengguna mengira pilihannya sudah tersimpan.
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap([kirim()], [barang()]),
+        getPreferensiTampilan: { status: 'ok', data: { mode: 'runtut', aksiSah: [], aksiWajib: [] } },
+        simpanPreferensiTampilan: { gagal: 'jaringan putus' },
+      },
+    });
+    await pilihMode(h, 'per-bulan');
+    await h.waitForTimeout(600);
+    const toast = await h.evaluate(() => window.__TOAST__ || []);
+    if (!toast.some((t) => String(t).includes('jaringan putus'))) {
+      throw new Error('kegagalan jaringan tidak diberitahukan: ' + JSON.stringify(toast));
     }
     await h.close();
   });

@@ -370,6 +370,22 @@ export const AKSI_SAH: readonly DefinisiAksi[] = [
 export const ID_AKSI_SAH: readonly string[] = AKSI_SAH.map((a) => a.id);
 export const ID_AKSI_WAJIB: readonly string[] = AKSI_SAH.filter((a) => a.wajib).map((a) => a.id);
 
+/**
+ * Apakah sebuah aksi boleh disembunyikan pengguna.
+ *
+ * Dipakai untuk DUA hal sekaligus: mematikan tombolnya, dan menolak
+ * perubahannya. Dua pemeriksaan terpisah untuk satu aturan adalah cacat yang
+ * berulang di proyek ini - yang satu bisa berubah tanpa yang lain, dan penjaga
+ * yang tidak terjangkau (tombolnya sudah mati) tidak pernah bisa dibuktikan.
+ *
+ * Fungsi murni supaya bisa diuji dengan masukan sintetis: peramban tidak bisa
+ * mengklik tombol yang mati, jadi penjaga di dalam pengendali klik tidak akan
+ * pernah tereksekusi lewat UI.
+ */
+export function bolehSembunyikanAksi(id: string): boolean {
+  return !ID_AKSI_WAJIB.includes(id);
+}
+
 // ---------------------------------------------------------------------------
 // Bilah tampilan: nilai, bawaan, dan pemetaan dari preferensi server
 // ---------------------------------------------------------------------------
@@ -507,10 +523,17 @@ export interface PreferensiAksi {
   readonly aksiUrutan?: readonly string[];
 }
 
-/** Ambil bagian preferensi yang mengatur tombol aksi, dengan tipe yang aman. */
-export function preferensiAksiDari(
-  pref: PreferensiTampilanServer | null | undefined,
-): PreferensiAksi {
+/**
+ * Ambil bagian preferensi yang mengatur tombol aksi, dengan tipe yang aman.
+ *
+ * Hasilnya larik BIASA (bukan `readonly`): nilai ini dipakai sebagai muatan
+ * PATCH, dan `readonly string[]` tidak bisa dipakai membangun badan permintaan
+ * tanpa pemaksaan tipe di setiap pemanggil.
+ */
+export function preferensiAksiDari(pref: PreferensiTampilanServer | null | undefined): {
+  aksiTersembunyi: string[];
+  aksiUrutan: string[];
+} {
   const p = pref && typeof pref === 'object' ? pref : {};
   const teks = (nilai: unknown): string[] =>
     Array.isArray(nilai) ? nilai.filter((x): x is string => typeof x === 'string') : [];
@@ -518,6 +541,22 @@ export function preferensiAksiDari(
     aksiTersembunyi: teks(p.aksiTersembunyi),
     aksiUrutan: teks(p.aksiUrutan),
   };
+}
+
+/**
+ * Seluruh id aksi dalam urutan yang berlaku, TERMASUK yang disembunyikan.
+ *
+ * Dipakai panel pengaturan, yang harus menampilkan aksi tersembunyi supaya bisa
+ * ditampilkan kembali. `susunAksi()` tidak bisa dipakai untuk itu: ia membuang
+ * yang tersembunyi, sehingga aksi yang pernah disembunyikan hilang dari panel
+ * dan tidak akan pernah bisa dipulihkan lewat layar.
+ */
+export function urutanAksiLengkap(
+  pref: PreferensiTampilanServer | PreferensiAksi | null | undefined,
+): string[] {
+  const { aksiUrutan } = preferensiAksiDari(pref as PreferensiTampilanServer);
+  const diminta = (aksiUrutan ?? []).filter((id) => ID_AKSI_SAH.includes(id));
+  return [...new Set([...diminta, ...ID_AKSI_SAH])];
 }
 
 /**

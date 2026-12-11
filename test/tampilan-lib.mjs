@@ -766,6 +766,56 @@ tes('preferensiAksiDari: masukan asing menjadi larik kosong', () => {
   }
 });
 
+tes('bolehSembunyikanAksi: aksi wajib TIDAK boleh, sisanya boleh', () => {
+  // Penjaga ini dipakai untuk mematikan tombol DAN menolak perubahan. Di
+  // peramban ia tidak bisa dibuktikan: tombol yang mati tidak bisa diklik, jadi
+  // pengendali kliknya tidak pernah berjalan. Karena itu diuji di sini dengan
+  // masukan sintetis.
+  assert.deepEqual([...m.ID_AKSI_WAJIB].sort(), ['periksa', 'putuskan'], 'daftar wajib berubah');
+  for (const id of m.ID_AKSI_WAJIB) {
+    assert.equal(m.bolehSembunyikanAksi(id), false, 'aksi wajib ' + id + ' bisa disembunyikan');
+  }
+  // Kendali NEGATIF: aksi yang tidak wajib memang boleh.
+  for (const id of m.ID_AKSI_SAH.filter((x) => !m.ID_AKSI_WAJIB.includes(x))) {
+    assert.equal(m.bolehSembunyikanAksi(id), true, 'aksi ' + id + ' tidak bisa disembunyikan');
+  }
+  // Id asing tidak dianggap wajib - server yang menolaknya, bukan penjaga ini.
+  assert.equal(m.bolehSembunyikanAksi('hapus-semua'), true);
+});
+
+tes('urutanAksiLengkap: aksi TERSEMBUNYI tetap ada di daftar pengaturan', () => {
+  // Cacat yang dijaga: panel yang hanya menampilkan aksi tampil membuat aksi
+  // yang pernah disembunyikan hilang dari layar, dan tidak akan pernah bisa
+  // dipulihkan lewat UI. Server tetap menyimpannya, tetapi pengguna tidak punya
+  // jalan mengembalikannya.
+  const hasil = m.urutanAksiLengkap({ aksiTersembunyi: ['terbitkan'], aksiUrutan: [] });
+  assert.ok(hasil.includes('terbitkan'), 'aksi tersembunyi hilang dari panel pengaturan');
+  // Kendali positif: seluruh id sah ikut, tidak ada yang terlewat.
+  assert.deepEqual([...hasil].sort(), [...m.ID_AKSI_SAH].sort());
+});
+
+tes('urutanAksiLengkap: urutan pilihan pengguna dipakai lebih dulu', () => {
+  const hasil = m.urutanAksiLengkap({ aksiUrutan: ['buka-kembali', 'lapor-stok'] });
+  assert.equal(hasil[0], 'buka-kembali');
+  assert.equal(hasil[1], 'lapor-stok');
+  // Sisanya tetap ada, tanpa duplikat.
+  assert.equal(hasil.length, m.ID_AKSI_SAH.length);
+  assert.equal(new Set(hasil).size, hasil.length, 'ada id ganda di daftar pengaturan');
+});
+
+tes('urutanAksiLengkap: id asing di urutan diabaikan', () => {
+  const hasil = m.urutanAksiLengkap({ aksiUrutan: ['hapus-semua', 'terbitkan'] });
+  assert.ok(!hasil.includes('hapus-semua'));
+  assert.equal(hasil[0], 'terbitkan');
+});
+
+tes('urutanAksiLengkap: masukan asing tetap menghasilkan daftar penuh', () => {
+  for (const asing of [null, undefined, 'x', 0, [], { aksiUrutan: 'x' }]) {
+    const hasil = m.urutanAksiLengkap(asing);
+    assert.deepEqual([...hasil].sort(), [...m.ID_AKSI_SAH].sort(), 'masukan ' + JSON.stringify(asing));
+  }
+});
+
 tes('preferensiAksiDari + susunAksi: preferensi tersembunyi benar-benar menyembunyikan', () => {
   const tersedia = m.aksiTersedia('APPROVED', 'admin');
   assert.ok(tersedia.includes('siapkan'), 'kendali positif gagal: siapkan tidak tersedia');
