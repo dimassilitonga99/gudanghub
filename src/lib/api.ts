@@ -814,8 +814,13 @@ const bersihkanCachePengiriman = () => {
 };
 
 export const pengiriman = {
-  daftar(tahap?: string): Promise<ApiResult> {
-    return callApi('getPengiriman', tahap ? { tahap } : {}, {
+  daftar(tahap?: string, bentuk?: string): Promise<ApiResult> {
+    const muatan: Record<string, string> = {};
+    if (tahap) muatan.tahap = tahap;
+    // `bentuk` diteruskan apa adanya; API yang memutuskan bentuk mana yang sah
+    // dan menjawab bentuk lama untuk nilai yang tidak dikenal.
+    if (bentuk) muatan.bentuk = bentuk;
+    return callApi('getPengiriman', muatan, {
       dedupe: false,
       cache: false,
       timeout: 30000,

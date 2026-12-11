@@ -126,6 +126,14 @@ const appShell = readFileSync(
   'utf8',
 );
 
+// Menu TIDAK lagi ditulis di AppShell: satu definisi tinggal di
+// `src/lib/menu.ts` dan diuji lewat NILAI, bukan cocok-teks JSX. Tes lama di
+// bawah dulu mencari `/to: ROUTES.rekap/` di AppShell - pola itu tidak akan
+// pernah cocok lagi, dan asersi "tidak ada menu yang diperiksa" adalah
+// kegagalan yang benar: tes yang tidak memeriksa apa pun lebih buruk daripada
+// tidak ada tes.
+const menuMod = await loadTsModule(resolve(here, '../src/lib/menu.ts'), 'menu.mjs');
+
 tes('RoleBadge punya label dan warna untuk checker', () => {
   assert.match(appShell, /checker:\s*'Checker'/);
   assert.match(appShell, /checker:\s*'bg-warning/);
@@ -134,36 +142,57 @@ tes('RoleBadge punya label dan warna untuk checker', () => {
 tes('peran diambil dari sesi, bukan ditebak dari flag boolean', () => {
   // Dulu: isAdmin ? 'admin' : isPicker ? 'picker' : 'cabang'
   // Pola itu membuat checker jatuh ke 'cabang'.
-  assert.match(appShell, /const role = session\?\.role \|\| 'cabang'/);
+  //
+  // Nilai bawaan '' (bukan 'cabang'): peran asing harus menghasilkan menu
+  // KOSONG. Dulu bawaannya 'cabang', sehingga sesi yang belum siap sempat
+  // menampilkan menu cabang.
+  assert.match(appShell, /const role = session\?\.role \|\| ''/);
   assert.doesNotMatch(appShell, /isPicker \? 'picker' : 'cabang'/);
+  assert.doesNotMatch(appShell, /session\?\.role \|\| 'cabang'/, 'peran asing jatuh ke cabang');
 });
 
-tes('setiap menu menunjuk rute yang benar-benar terdaftar', () => {
-  // Menu yang menunjuk rute tak terdaftar akan memantul ke landing.
-  const menu = [...appShell.matchAll(/to: ROUTES\.(\w+)/g)].map((m) => m[1]);
-  assert.ok(menu.length > 0, 'tidak ada menu yang diperiksa');
-  for (const r of new Set(menu)) {
-    assert.ok(r in ruteDiizinkan, 'menu menunjuk ROUTES.' + r + ' yang tidak terdaftar di App.tsx');
+tes('AppShell merender menu dari `menuUntukPeran`, bukan daftar tulis tangan', () => {
+  // Kalau daftar menu ditulis ulang di JSX, `lib/menu.ts` menjadi sumber
+  // kebenaran KEDUA dan tes menu tidak lagi menjaga apa yang tampil.
+  assert.match(appShell, /menuUntukPeran\(role\)/);
+  assert.doesNotMatch(appShell, /to: ROUTES\./, 'menu masih ditulis langsung di AppShell');
+});
+
+tes('setiap menu menunjuk rute yang benar-benar terdaftar di App.tsx', () => {
+  const semua = [];
+  for (const peran of SEMUA_PERAN) {
+    for (const item of menuMod.itemMenuUntukPeran(peran)) semua.push(item.to);
+  }
+  assert.ok(semua.length > 0, 'tidak ada menu yang diperiksa');
+  for (const to of new Set(semua)) {
+    // `to` berupa path jadi, bukan nama kunci ROUTES. Cocokkan dengan nilai
+    // rute yang diizinkan: kunci -> path lewat config.
+    const kunci = Object.keys(config.ROUTES).find((k) => config.ROUTES[k] === to);
+    assert.ok(kunci, 'menu menunjuk rute yang tidak ada di ROUTES: ' + to);
+    assert.ok(kunci in ruteDiizinkan, 'menu menunjuk ROUTES.' + kunci + ' yang tidak terdaftar di App.tsx');
   }
 });
 
 tes('menu Rekap hanya muncul untuk admin', () => {
   // Rekap memuat angka keuangan seluruh cabang. Menu yang terlihat tetapi
   // ditolak server hanya membuat admin mengira fiturnya rusak.
-  const baris = appShell
-    .split('\n')
-    .find((l) => l.includes('ROUTES.rekap'));
-  assert.ok(baris, 'menu Rekap tidak ada di AppShell');
-  assert.match(baris, /roles: \['admin'\]/, 'menu Rekap harus khusus admin');
+  for (const peran of SEMUA_PERAN) {
+    const punya = menuMod
+      .itemMenuUntukPeran(peran)
+      .some((i) => i.to === config.ROUTES.rekap);
+    assert.equal(punya, peran === 'admin', 'menu Rekap salah untuk peran ' + peran);
+  }
 });
 
 tes('menu Label Barcode muncul untuk admin dan picker', () => {
   // Picker yang mencetak label di gudang; admin yang memutuskan sumbernya.
-  const baris = appShell
-    .split('\n')
-    .find((l) => l.includes('ROUTES.label'));
-  assert.ok(baris, 'menu Label tidak ada di AppShell');
-  assert.match(baris, /roles: \['admin', 'picker'\]/);
+  for (const peran of SEMUA_PERAN) {
+    const punya = menuMod
+      .itemMenuUntukPeran(peran)
+      .some((i) => i.to === config.ROUTES.label);
+    const harus = peran === 'admin' || peran === 'picker';
+    assert.equal(punya, harus, 'menu Label salah untuk peran ' + peran);
+  }
 });
 
 tes('halaman rekap dan label hanya bisa dibuka peran yang mengizinkannya', () => {
@@ -171,12 +200,35 @@ tes('halaman rekap dan label hanya bisa dibuka peran yang mengizinkannya', () =>
   assert.deepEqual(ruteDiizinkan.label, ['admin', 'picker'], '/label untuk admin dan picker');
 });
 
+tes('menu yang tampil untuk satu peran SELALU boleh dibuka peran itu', () => {
+  // Menu yang menunjuk rute terlarang menghasilkan pantulan balik ke halaman
+  // awal setiap kali diklik. Ini yang membuat pengguna mengira aplikasinya
+  // rusak, dan tidak ketahuan dari typecheck.
+  for (const peran of SEMUA_PERAN) {
+    for (const item of menuMod.itemMenuUntukPeran(peran)) {
+      const kunci = Object.keys(config.ROUTES).find((k) => config.ROUTES[k] === item.to);
+      assert.ok(kunci, 'rute tidak dikenal: ' + item.to);
+      const izin = ruteDiizinkan[kunci] || [];
+      assert.ok(
+        izin.includes(peran),
+        'peran ' + peran + ' melihat menu ' + item.label + ' tetapi rute ' + item.to + ' menolaknya',
+      );
+    }
+  }
+});
+
 tes('setiap ikon menu ada di font', () => {
   const font = readFileSync(
     resolve(here, '../node_modules/@flaticon/flaticon-uicons/css/all/all.rounded.css'),
     'utf8',
   );
-  const nama = [...appShell.matchAll(/<Icon name="([a-z0-9-]+)"/g)].map((m) => m[1]);
+  const nama = [];
+  for (const peran of SEMUA_PERAN) {
+    for (const item of menuMod.itemMenuUntukPeran(peran)) nama.push(item.ikon);
+  }
+  // Ikon yang dipakai langsung di AppShell (topbar dan tombol sidebar) juga
+  // diperiksa: nama yang tidak ada di font hanya tampil sebagai kotak kosong.
+  for (const m of appShell.matchAll(/<Icon name="([a-z0-9-]+)"/g)) nama.push(m[1]);
   assert.ok(nama.length > 0, 'tidak ada ikon yang diperiksa');
   for (const n of new Set(nama)) {
     assert.ok(font.includes('.fi-sr-' + n + ':before'), 'ikon tidak ada di font: ' + n);

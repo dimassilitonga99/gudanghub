@@ -1,0 +1,662 @@
+// Uji WIRING halaman Pengiriman di PERAMBAN SUNGGUHAN.
+//
+// `test/tampilan-lib.mjs` menguji aturan murninya (mode, pengelompokan,
+// pencarian, pemotongan) tetapi TIDAK BISA melihat wiring: bilah yang tidak
+// terpasang, mode yang tidak mengubah daftar, tombol "Tampilkan lagi" yang
+// tidak menambah apa pun, atau `bentuk=lengkap` yang tidak pernah diminta.
+// Semua itu mempertahankan teks dan lolos asersi berbasis berkas.
+//
+// Halaman dijalankan lewat Vite dev server dengan modul API/Auth/cabang-store/
+// dialog/sonner DIGANTI stub, sehingga tidak ada permintaan jaringan sungguhan.
+//
+// Setiap tes membuka KONTEKS PERAMBAN BARU: `localStorage` dipakai bersama
+// seluruh halaman dalam satu konteks, jadi cache data bocor antar tes dan
+// urutan tes menjadi tersembunyi ketergantungannya.
+//
+// Jalankan: node test/pengiriman-peramban.mjs
+import { chromium } from 'playwright-core';
+import { createServer } from 'vite';
+import { writeFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+let lulus = 0;
+let gagal = 0;
+const tes = async (nama, fn) => {
+  try {
+    await fn();
+    lulus++;
+    console.log('  ok  ' + nama);
+  } catch (e) {
+    gagal++;
+    console.error('  GAGAL  ' + nama);
+    console.error('         ' + (e && e.message ? e.message : String(e)));
+    process.exitCode = 1;
+  }
+};
+
+const akar = process.cwd();
+const dirUji = join(akar, `.tmp-uji-pengiriman-${process.pid}`);
+
+function siapkanBerkas() {
+  mkdirSync(dirUji, { recursive: true });
+  const stub = (nama, isi) => {
+    const berkas = join(dirUji, nama);
+    writeFileSync(berkas, isi, 'utf8');
+    return berkas;
+  };
+
+  const STUB = {
+    '@/lib/api': stub(
+      'api.js',
+      `// Setiap jawaban DIKLONA. Stub yang mengembalikan objek yang SAMA membuat
+// identitas data tidak pernah berubah, sehingga efek yang bergantung pada
+// identitas daftar tidak pernah berjalan dan mutannya LOLOS tanpa terlihat.
+const klona = (v) => {
+  try {
+    return structuredClone(v);
+  } catch {
+    return v;
+  }
+};
+const jawab = (nama, arg) => {
+  const peta = window.__API__ || {};
+  const nilai = peta[nama];
+  if (typeof nilai === 'function') return nilai(arg);
+  if (nilai !== undefined) return Promise.resolve(klona(nilai));
+  return Promise.resolve({ status: 'ok', data: [] });
+};
+export const pengiriman = {
+  daftar: (tahap, bentuk) => {
+    (window.__PANGGILAN__ ||= []).push({ action: 'getPengiriman', tahap, bentuk });
+    return jawab('getPengiriman', { tahap, bentuk });
+  },
+  siapkan: (id) => {
+    (window.__PANGGILAN__ ||= []).push({ action: 'siapkan', id });
+    return jawab('siapkan', id);
+  },
+  setujuiRevisi: (id) => jawab('setujuiRevisi', id),
+  terbitkan: (id, data) => jawab('terbitkan', { id, data }),
+  batalDokumen: (id) => jawab('batalDokumen', id),
+};
+export const callApi = (action, payload) => jawab(action, payload);
+export const orders = { getAll: () => jawab('getOrders') };
+export const SETTINGS = { cacheDuration: 0, toastDuration: 3000, toastDurationError: 5000 };
+export const getApiBase = () => '';
+export const setApiBase = () => {};
+`,
+    ),
+    '@/context/AuthContext': stub(
+      'auth.jsx',
+      `export function useAuth() {
+  return { session: window.__SESI__ || null, login: async () => {}, logout: () => {} };
+}
+export function AuthProvider({ children }) { return children; }
+`,
+    ),
+    '@/lib/cabang-store': stub(
+      'cabang.js',
+      `const PETA = {
+  CB004: { id: 'CB004', nama: 'Cabang Empat', pic: 'Budi' },
+  CB001: { id: 'CB001', nama: 'Cabang Satu', pic: 'Ani' },
+};
+export function useCabangMap() { return PETA; }
+export function cabangById(map, id) { return (map || PETA)[String(id || '')]; }
+export function loadCabang() { return Promise.resolve(PETA); }
+`,
+    ),
+    '@/lib/dialog': stub(
+      'dialog.jsx',
+      `export function useDialog() {
+  const prompt = async () => window.__DIALOG_JAWAB__ ?? null;
+  const confirm = async () => true;
+  return { prompt, confirm, dialog: null };
+}
+`,
+    ),
+    sonner: stub(
+      'sonner.js',
+      `export const toast = Object.assign(
+  (m) => { (window.__TOAST__ ||= []).push(String(m)); },
+  {
+    success: (m) => { (window.__TOAST__ ||= []).push('ok:' + String(m)); },
+    error: (m) => { (window.__TOAST__ ||= []).push('err:' + String(m)); },
+    warning: (m) => { (window.__TOAST__ ||= []).push('warn:' + String(m)); },
+    info: () => {}, loading: () => 'id', dismiss: () => {}, message: () => {},
+  },
+);
+export const Toaster = () => null;
+`,
+    ),
+  };
+
+  writeFileSync(
+    join(dirUji, 'masuk.jsx'),
+    `import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import Pengiriman from '@/pages/Pengiriman';
+createRoot(document.getElementById('root')).render(
+  React.createElement(
+    MemoryRouter,
+    { initialEntries: ['/pengiriman'] },
+    React.createElement(
+      Routes,
+      null,
+      React.createElement(Route, { path: '/pengiriman', element: React.createElement(Pengiriman) }),
+      React.createElement(Route, { path: '/pengiriman/:id', element: React.createElement('div', null, 'HALAMAN DETAIL') }),
+    ),
+  ),
+);
+`,
+    'utf8',
+  );
+  writeFileSync(
+    join(dirUji, 'index.html'),
+    `<!doctype html><html><head><meta charset="utf-8"><title>uji pengiriman</title></head>
+<body><div id="root"></div><script type="module" src="/masuk.jsx"></script></body></html>`,
+    'utf8',
+  );
+
+  return STUB;
+}
+
+const STUB = siapkanBerkas();
+
+const server = await createServer({
+  root: dirUji,
+  configFile: false,
+  logLevel: 'silent',
+  esbuild: { jsx: 'automatic' },
+  plugins: [
+    {
+      name: 'stub-gudanghub',
+      enforce: 'pre',
+      // Vite menanyakan id relatif (`@/lib/api`) DAN jalur absolut TANPA
+      // ekstensi, karena alias `@` sudah melepasnya.
+      resolveId(id) {
+        if (STUB[id]) return STUB[id];
+        const normal = id.replace(/\\/g, '/');
+        for (const [kunci, berkas] of Object.entries(STUB)) {
+          if (!kunci.startsWith('@/')) continue;
+          const sisa = kunci.slice(2);
+          if (
+            normal.endsWith('/' + sisa) ||
+            normal.endsWith('/' + sisa + '.tsx') ||
+            normal.endsWith('/' + sisa + '.ts')
+          ) {
+            return berkas;
+          }
+        }
+        return null;
+      },
+    },
+  ],
+  resolve: { alias: { '@': join(akar, 'src') } },
+  server: { port: 0, strictPort: false, host: '127.0.0.1' },
+});
+
+await server.listen();
+const alamat = server.resolvedUrls.local[0];
+const peramban = await chromium.launch({ headless: true });
+
+const SESI_ADMIN = { username: 'admin', nama: 'Admin Pusat', role: 'admin', peran: 'admin' };
+
+/** Satu pengiriman dengan bentuk yang sama seperti `getPengiriman`. */
+const kirim = (ubahan = {}) => ({
+  id: 'ORD-A',
+  nomor: 'NO-A',
+  cabangId: 'CB004',
+  tanggal: '2026-12-08T03:00:00Z',
+  status: 'PREPARED',
+  jumlahItem: 2,
+  totalQty: 6,
+  truk: 'Colt Diesel',
+  plat: 'DD 1 XY',
+  supir: 'Budi',
+  jumlahKoli: 3,
+  nomorSj: '',
+  nomorFaktur: '',
+  revisiKe: null,
+  temuanChecker: 0,
+  ...ubahan,
+});
+
+const barang = (ubahan = {}) => ({
+  orderId: 'ORD-A',
+  orderItemId: 11,
+  nomor: 'NO-A',
+  cabangId: 'CB004',
+  tanggal: '2026-12-08T03:00:00Z',
+  status: 'PREPARED',
+  namaBarang: 'Kursi Lipat',
+  kodeBarang: 'BK-1',
+  qty: 4,
+  satuan: 'PCS',
+  stokPicker: null,
+  ...ubahan,
+});
+
+/** Jawaban `bentuk=lengkap` yang wajar. */
+const lengkap = (pengiriman, items) => ({
+  status: 'ok',
+  data: { pengiriman, items },
+});
+
+async function buka(opsi = {}) {
+  const konteks = await peramban.newContext();
+  const halaman = await konteks.newPage();
+  const tutupHalaman = halaman.close.bind(halaman);
+  halaman.close = async () => {
+    await tutupHalaman().catch(() => {});
+    await konteks.close().catch(() => {});
+  };
+  const galatHalaman = [];
+  halaman.on('pageerror', (e) => galatHalaman.push(e.message));
+  await halaman.addInitScript(
+    ({ sesi, api, tunda }) => {
+      window.__SESI__ = sesi;
+      // FUNGSI TIDAK BISA menyeberang batas Playwright: nilai yang dikirim ke
+      // `addInitScript` diserialkan dan fungsi menjadi hilang TANPA galat.
+      // Perilaku khusus dinyatakan sebagai DATA lalu dirakit DI DALAM halaman.
+      window.__API__ = {};
+      for (const [kunci, nilai] of Object.entries(api || {})) {
+        if (nilai && typeof nilai === 'object' && nilai.tunda) {
+          const isi = nilai.jawaban;
+          const jeda = nilai.tunda;
+          window.__API__[kunci] = () =>
+            new Promise((r) => setTimeout(() => r(isi), jeda));
+        } else {
+          window.__API__[kunci] = nilai;
+        }
+      }
+      if (tunda) {
+        const asli = window.__API__.getPengiriman;
+        window.__API__.getPengiriman = () =>
+          new Promise((r) => setTimeout(() => r(asli), tunda));
+      }
+    },
+    {
+      sesi: opsi.sesi === undefined ? SESI_ADMIN : opsi.sesi,
+      api: opsi.api || { getPengiriman: lengkap([kirim()], [barang()]) },
+      tunda: opsi.tunda || 0,
+    },
+  );
+  // `networkidle` TIDAK PERNAH tercapai: Vite memegang WebSocket HMR.
+  await halaman.goto(alamat, { waitUntil: 'domcontentloaded' });
+  try {
+    await halaman.waitForSelector('h1', { timeout: 20000 });
+  } catch {
+    if (galatHalaman.length) throw new Error('halaman gagal dimuat: ' + galatHalaman.join('; '));
+    throw new Error('halaman tidak pernah merender h1');
+  }
+  if (opsi.tunggu !== false) await halaman.waitForTimeout(opsi.jeda ?? 700);
+  // Tab awal halaman adalah `Perlu Tindakan`, yang HANYA memuat status yang
+  // menunggu keputusan. Data uji berstatus `PREPARED` ada di tab `Sedang
+  // Diproses`; tanpa berpindah tab, daftar tampak kosong dan setiap asersi
+  // tentang isi berubah menjadi asersi tentang layar kosong yang selalu lolos.
+  if (opsi.pilihTab !== false) {
+    const tab = halaman.getByRole('tab', { name: /Sedang Diproses/ }).first();
+    if ((await tab.count()) > 0) {
+      await tab.click().catch(() => {});
+      await halaman.waitForTimeout(300);
+    }
+  }
+  halaman.__galat = galatHalaman;
+  return halaman;
+}
+
+const panggilan = (h) => h.evaluate(() => window.__PANGGILAN__ || []);
+const badan = (h) => h.evaluate(() => document.body.innerText.replace(/\s+/g, ' '));
+/** Judul kelompok yang tampil, berurutan. */
+const judulKelompok = (h) =>
+  h.evaluate(() =>
+    [...document.querySelectorAll('section > div > button[aria-expanded]')].map((b) =>
+      b.innerText.replace(/\s+/g, ' ').trim(),
+    ),
+  );
+/** Nomor order yang tampil sebagai tautan kartu, berurutan. */
+const nomorKartu = (h) =>
+  h.evaluate(() =>
+    [...document.querySelectorAll('button.truncate.font-semibold')]
+      .map((b) => b.innerText.replace(/\s+/g, ' ').trim())
+      .filter(Boolean),
+  );
+
+try {
+  console.log('\nPERAMBAN PENGIRIMAN: RENDER DAN MODE TAMPILAN');
+
+  await tes('halaman benar-benar dirender di peramban tanpa galat', async () => {
+    const h = await buka();
+    const judul = await h.locator('h1').innerText();
+    if (!judul.includes('Pengiriman')) throw new Error('judul tidak tampil: ' + judul);
+    if (h.__galat.length) throw new Error('galat halaman: ' + h.__galat.join('; '));
+    await h.close();
+  });
+
+  await tes('pengiriman dari server benar-benar tampil di kartu', async () => {
+    const h = await buka();
+    const nomor = await nomorKartu(h);
+    if (!nomor.some((n) => n.includes('NO-A'))) {
+      throw new Error('pengiriman tidak tampil: ' + JSON.stringify(nomor));
+    }
+    await h.close();
+  });
+
+  await tes('halaman MEMINTA bentuk=lengkap - tanpa itu mode Per Item kosong', async () => {
+    // Cacat yang dijaga: tanpa `bentuk=lengkap`, server menjawab larik tanpa
+    // `items`, dan mode Per Item menampilkan pengiriman tanpa barang - terlihat
+    // seperti barangnya tidak ada, tanpa satu pun pesan galat.
+    const h = await buka();
+    const p = await panggilan(h);
+    const daftar = p.filter((x) => x.action === 'getPengiriman');
+    if (daftar.length === 0) throw new Error('getPengiriman tidak pernah dipanggil');
+    if (daftar[0].bentuk !== 'lengkap') {
+      throw new Error('bentuk yang diminta: ' + JSON.stringify(daftar[0].bentuk));
+    }
+    await h.close();
+  });
+
+  await tes('mode Runtut: satu kelompok berisi semua baris', async () => {
+    const h = await buka();
+    const judul = await judulKelompok(h);
+    if (judul.length !== 1) throw new Error('kelompok runtut: ' + JSON.stringify(judul));
+    await h.close();
+  });
+
+  await tes('mode Per Tanggal: kelompok berjudul tanggal', async () => {
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap(
+          [
+            kirim({ id: 'ORD-A', nomor: 'NO-A', tanggal: '2026-12-08T03:00:00Z' }),
+            kirim({
+              id: 'ORD-B',
+              nomor: 'NO-B',
+              tanggal: '2026-12-01T03:00:00Z',
+              status: 'PREPARED',
+            }),
+          ],
+          [barang(), barang({ orderId: 'ORD-B', orderItemId: 12, nomor: 'NO-B' })],
+        ),
+      },
+    });
+    await pilihMode(h, 'per-tanggal');
+    const judul = await judulKelompok(h);
+    if (!judul.some((j) => j.includes('08 Des 2026'))) {
+      throw new Error('kelompok tanggal tidak ada: ' + JSON.stringify(judul));
+    }
+    if (!judul.some((j) => j.includes('01 Des 2026'))) {
+      throw new Error('kelompok tanggal kedua tidak ada: ' + JSON.stringify(judul));
+    }
+    await h.close();
+  });
+
+  await tes('mode Per Bulan: kelompok berjudul bulan', async () => {
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap(
+          [
+            kirim({ id: 'ORD-A', nomor: 'NO-A', tanggal: '2026-12-08T03:00:00Z' }),
+            kirim({ id: 'ORD-B', nomor: 'NO-B', tanggal: '2026-11-02T03:00:00Z' }),
+          ],
+          [barang(), barang({ orderId: 'ORD-B', orderItemId: 12, nomor: 'NO-B' })],
+        ),
+      },
+    });
+    await pilihMode(h, 'per-bulan');
+    const judul = await judulKelompok(h);
+    if (!judul.some((j) => j.includes('Desember 2026'))) {
+      throw new Error('kelompok bulan Desember tidak ada: ' + JSON.stringify(judul));
+    }
+    if (!judul.some((j) => j.includes('November 2026'))) {
+      throw new Error('kelompok bulan November tidak ada: ' + JSON.stringify(judul));
+    }
+    await h.close();
+  });
+
+  await tes('mode Per No Nota: kelompok berjudul nomor nota', async () => {
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap(
+          [
+            kirim({ id: 'ORD-A', nomor: 'NO-A' }),
+            kirim({ id: 'ORD-B', nomor: 'NO-B' }),
+          ],
+          [barang(), barang({ orderId: 'ORD-B', orderItemId: 12, nomor: 'NO-B' })],
+        ),
+      },
+    });
+    await pilihMode(h, 'per-nota');
+    const judul = await judulKelompok(h);
+    if (!judul.some((j) => j.includes('NO-A')) || !judul.some((j) => j.includes('NO-B'))) {
+      throw new Error('kelompok nota tidak lengkap: ' + JSON.stringify(judul));
+    }
+    await h.close();
+  });
+
+  await tes('mode Per Item: NAMA BARANG tampil DI DALAM KARTU', async () => {
+    // Inti permintaan "satu daftar banyak cara melihat": baris barang harus
+    // benar-benar terlihat di kartunya.
+    //
+    // Asersi WAJIB berlingkup kartu. Versi pertama memeriksa `document.body`,
+    // dan mutan yang membuang nama barang dari kartu tetap LOLOS karena nama
+    // itu masih muncul sebagai JUDUL KELOMPOK - asersi dipenuhi sumber lain.
+    const h = await buka();
+    await pilihMode(h, 'per-item');
+    const kartu = await h.evaluate(() =>
+      [...document.querySelectorAll('button.truncate.font-semibold')].map((b) => {
+        const isi = b.closest('[class*="p-4"]');
+        return isi ? isi.innerText.replace(/\s+/g, ' ') : '';
+      }),
+    );
+    if (kartu.length === 0) throw new Error('tidak ada kartu yang bisa diperiksa');
+    if (!kartu.some((k) => k.includes('Kursi Lipat'))) {
+      throw new Error('nama barang tidak tampil DI DALAM kartu: ' + JSON.stringify(kartu));
+    }
+    await h.close();
+  });
+
+  await tes('mode Per Item: pencarian NAMA BARANG menemukan barisnya', async () => {
+    // Cacat yang dijaga: menyaring ORDER lebih dulu membuat pencarian nama
+    // barang SELALU kosong, karena nama barang tidak ada di baris pengiriman.
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap(
+          [kirim()],
+          [
+            barang({ orderItemId: 11, namaBarang: 'Kursi Lipat' }),
+            barang({ orderItemId: 12, namaBarang: 'Meja Lipat', kodeBarang: 'BK-2' }),
+          ],
+        ),
+      },
+    });
+    await pilihMode(h, 'per-item');
+    await isiCari(h, 'meja');
+    const teks = await badan(h);
+    if (!teks.includes('Meja Lipat')) throw new Error('baris Meja hilang saat dicari');
+    if (teks.includes('Kursi Lipat')) throw new Error('baris Kursi ikut tampil padahal tidak cocok');
+    await h.close();
+  });
+
+  await tes('mode Per Item: pengiriman tanpa barang TETAP tampil', async () => {
+    // Server yang belum diperbarui menjawab larik tanpa `items`. Kalau baris
+    // tanpa barang dibuang, seluruh layar kosong dan pengguna mengira datanya
+    // tidak ada.
+    const h = await buka({
+      api: { getPengiriman: { status: 'ok', data: [kirim()] } },
+    });
+    await pilihMode(h, 'per-item');
+    const nomor = await nomorKartu(h);
+    if (!nomor.some((n) => n.includes('NO-A'))) {
+      throw new Error('pengiriman lenyap saat items kosong: ' + JSON.stringify(nomor));
+    }
+    await h.close();
+  });
+
+  await tes('bilah pencarian menyaring daftar', async () => {
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap(
+          [kirim({ id: 'ORD-A', nomor: 'NO-ALFA' }), kirim({ id: 'ORD-B', nomor: 'NO-BETA' })],
+          [
+            barang({ orderId: 'ORD-A', orderItemId: 11, nomor: 'NO-ALFA' }),
+            barang({ orderId: 'ORD-B', orderItemId: 12, nomor: 'NO-BETA' }),
+          ],
+        ),
+      },
+    });
+    await isiCari(h, 'BETA');
+    const nomor = await nomorKartu(h);
+    if (nomor.some((n) => n.includes('NO-ALFA'))) throw new Error('baris tidak cocok masih tampil');
+    if (!nomor.some((n) => n.includes('NO-BETA'))) throw new Error('baris cocok hilang');
+    await h.close();
+  });
+
+  await tes('penyaring cabang mempersempit daftar', async () => {
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap(
+          [
+            kirim({ id: 'ORD-A', nomor: 'NO-A', cabangId: 'CB004' }),
+            kirim({ id: 'ORD-B', nomor: 'NO-B', cabangId: 'CB001' }),
+          ],
+          [
+            barang({ orderId: 'ORD-A', orderItemId: 11, nomor: 'NO-A', cabangId: 'CB004' }),
+            barang({ orderId: 'ORD-B', orderItemId: 12, nomor: 'NO-B', cabangId: 'CB001' }),
+          ],
+        ),
+      },
+    });
+    await pilih(h, 'bilah-cabang', 'Cabang Satu');
+    const nomor = await nomorKartu(h);
+    if (nomor.some((n) => n.includes('NO-A'))) throw new Error('cabang lain masih tampil');
+    if (!nomor.some((n) => n.includes('NO-B'))) throw new Error('baris cabang terpilih hilang');
+    await h.close();
+  });
+
+  await tes('tombol Tampilkan lagi benar-benar menambah baris', async () => {
+    // Batas tampil 200 per klik. Tanpa tes ini, tombol yang tidak memanggil
+    // apa pun tetap lolos semua asersi teks.
+    const banyak = Array.from({ length: 230 }, (_, i) =>
+      kirim({ id: 'ORD-' + i, nomor: 'NO-' + i }),
+    );
+    const h = await buka({ api: { getPengiriman: lengkap(banyak, []) } });
+    const awal = (await nomorKartu(h)).length;
+    if (awal !== 200) throw new Error('batas awal salah: ' + awal);
+    const tombol = h.getByRole('button', { name: /Tampilkan 30 lagi/ });
+    if ((await tombol.count()) === 0) throw new Error('tombol "Tampilkan lagi" tidak ada');
+    await tombol.first().click();
+    await h.waitForTimeout(400);
+    const sesudah = (await nomorKartu(h)).length;
+    if (sesudah !== 230) throw new Error('baris setelah klik: ' + sesudah);
+    await h.close();
+  });
+
+  await tes('skeleton TAMPIL selama muat pertama, lalu hilang setelah data tiba', async () => {
+    // Pasangan untuk H7: tanpa tes ini, halaman yang tidak pernah menampilkan
+    // penanda muat tampak "bersih" padahal pengguna melihat layar kosong tanpa
+    // penjelasan selama permintaan berjalan.
+    const h = await buka({ tunda: 1500, tunggu: false });
+    await h.waitForSelector('h1', { timeout: 20000 });
+    await h.waitForTimeout(300);
+    const saatMemuat = await h.evaluate(
+      () => document.querySelectorAll('.animate-pulse').length,
+    );
+    if (saatMemuat === 0) throw new Error('skeleton tidak tampil saat muat pertama');
+    await h.waitForTimeout(2200);
+    const setelah = await h.evaluate(() => document.querySelectorAll('.animate-pulse').length);
+    if (setelah !== 0) throw new Error('skeleton masih tampil setelah data tiba: ' + setelah);
+    await h.close();
+  });
+
+  await tes('tanpa data: pesan "tidak ada order", bukan skeleton selamanya', async () => {
+    const h = await buka({ api: { getPengiriman: lengkap([], []) } });
+    const teks = await badan(h);
+    if (!teks.includes('Tidak ada order di tahap ini')) {
+      throw new Error('pesan kosong tidak tampil: ' + teks.slice(0, 200));
+    }
+    const skeleton = await h.evaluate(() => document.querySelectorAll('.animate-pulse').length);
+    if (skeleton !== 0) throw new Error('skeleton masih tampil setelah data kosong tiba');
+    await h.close();
+  });
+
+  await tes('galat saat muat pertama tampil sebagai galat, BUKAN "tidak ada data"', async () => {
+    // Nilai asing tidak boleh jatuh ke pernyataan definitif. "Tidak ada order"
+    // saat server galat membuat pengguna mengira memang tidak ada pekerjaan.
+    const h = await buka({
+      api: { getPengiriman: { status: 'error', message: 'jaringan putus' } },
+    });
+    const teks = await badan(h);
+    if (!teks.includes('jaringan putus')) throw new Error('pesan galat tidak tampil');
+    await h.close();
+  });
+
+  await tes('daftar LAMA tetap tampil saat penyegaran gagal', async () => {
+    const h = await buka({
+      api: { getPengiriman: lengkap([kirim()], [barang()]) },
+    });
+    // Ganti jawaban menjadi galat, lalu picu penyegaran seperti tab kembali aktif.
+    await h.evaluate(() => {
+      window.__API__.getPengiriman = { status: 'error', message: 'jaringan putus' };
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await h.waitForTimeout(1200);
+    const nomor = await nomorKartu(h);
+    if (!nomor.some((n) => n.includes('NO-A'))) {
+      throw new Error('data lama ikut hilang saat penyegaran gagal');
+    }
+    if (!(await badan(h)).includes('jaringan putus')) throw new Error('galat tidak diberitahukan');
+    await h.close();
+  });
+
+  await tes('kartu tetap bisa diklik untuk membuka detail (tanpa muat ulang penuh)', async () => {
+    const h = await buka();
+    await h.getByRole('button', { name: 'NO-A' }).first().click();
+    await h.waitForSelector('text=HALAMAN DETAIL', { timeout: 10000 });
+    await h.close();
+  });
+} finally {
+  await peramban.close();
+  await server.close();
+}
+
+console.log('');
+if (gagal === 0) console.log('SEMUA ' + lulus + ' TES PERAMBAN PENGIRIMAN LULUS');
+else console.log('SELESAI: ' + lulus + ' lulus, ' + gagal + ' GAGAL');
+
+/**
+ * Pindah tab tahap. Tab awal halaman adalah Perlu Tindakan, yang hanya
+ * memuat status yang menunggu keputusan. Data uji berstatus PREPARED ada di
+ * tab Sedang Diproses - tanpa memilih tab, daftar tampak kosong dan seluruh
+ * asersi tentang isi menjadi asersi tentang layar kosong.
+ */
+async function pilihTab(halaman, label) {
+  await halaman.getByRole('tab', { name: new RegExp(label) }).first().click();
+  await halaman.waitForTimeout(300);
+}
+
+/** Pilih nilai pada Select Radix berdasarkan id trigger. */
+async function pilih(halaman, id, nilai) {
+  await halaman.click('#' + id);
+  await halaman.waitForTimeout(200);
+  await halaman.getByRole('option', { name: nilai, exact: true }).first().click();
+  await halaman.waitForTimeout(300);
+}
+
+/** Pilih mode tampilan lewat label yang terlihat (bukan id internal). */
+async function pilihMode(halaman, mode) {
+  const LABEL = {
+    runtut: 'Runtut',
+    'per-tanggal': 'Per Tanggal',
+    'per-nota': 'Per No Nota',
+    'per-item': 'Per Item',
+    'per-bulan': 'Per Bulan',
+  };
+  await pilih(halaman, 'bilah-mode', LABEL[mode]);
+}
+
+async function isiCari(halaman, teks) {
+  await halaman.fill('#bilah-cari', teks);
+  // `fill()` + klik tanpa jeda membuat React belum ter-flush.
+  await halaman.waitForTimeout(250);
+}

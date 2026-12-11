@@ -1,0 +1,631 @@
+// test/tampilan-lib.mjs
+//
+// Tes perilaku `src/lib/tampilan.ts`. Semua asersi menguji NILAI KEMBALIAN,
+// bukan teks berkas.
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { loadTsModule } from './helpers/load-ts.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const akar = resolve(here, '..');
+
+const berkasModul = process.env.TAMPILAN_MODUL || resolve(akar, 'src/lib/tampilan.ts');
+const m = await loadTsModule(berkasModul, 'tampilan.mjs');
+
+let lulus = 0;
+let gagal = 0;
+const tes = (nama, fn) => {
+  try {
+    fn();
+    lulus++;
+    console.log('  ok  ' + nama);
+  } catch (e) {
+    gagal++;
+    console.log('  GAGAL  ' + nama + '\n        ' + (e && e.message));
+  }
+};
+
+const akses = {
+  tanggal: (b) => b.tanggal,
+  nota: (b) => b.nota,
+  item: (b) => b.item,
+  cabang: (b) => b.cabang,
+};
+
+const DATA = [
+  { tanggal: '2026-12-08T03:00:00Z', nota: 'SJ-B', item: 'Kursi', cabang: 'CB004' },
+  { tanggal: '2026-12-01T03:00:00Z', nota: 'SJ-A', item: 'Meja', cabang: 'CB001' },
+  { tanggal: '2026-12-08T05:00:00Z', nota: 'SJ-B', item: 'Kursi', cabang: 'CB004' },
+  { tanggal: '2026-11-15T03:00:00Z', nota: 'SJ-C', item: 'Lemari', cabang: 'CB004' },
+];
+
+// ---------------------------------------------------------------------------
+// MODE_TAMPIL: satu definisi
+// ---------------------------------------------------------------------------
+tes('MODE_TAMPIL memuat lima mode yang dituntut spec', () => {
+  const ids = m.MODE_TAMPIL.map((x) => x.id);
+  assert.deepEqual(ids, ['runtut', 'per-tanggal', 'per-nota', 'per-item', 'per-bulan']);
+});
+
+tes('modeSah menolak nilai asing, tidak menebak ke runtut', () => {
+  assert.equal(m.modeSah('per-tanggal'), 'per-tanggal');
+  for (const asing of ['', 'ngawur', 'RUNTUT', ' runtut', null, undefined, 0, {}, []]) {
+    assert.equal(m.modeSah(asing), null, 'mode asing diterima: ' + JSON.stringify(asing));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// kunciTanggal: bentuk, bukan Date.parse
+// ---------------------------------------------------------------------------
+tes('kunciTanggal hanya menerima BENTUK YYYY-MM-DD', () => {
+  assert.equal(m.kunciTanggal('2026-12-08'), '2026-12-08');
+  assert.equal(m.kunciTanggal('2026-12-08T03:00:00Z'), '2026-12-08');
+  for (const asing of [
+    '2026',
+    'Desember 8 2026',
+    '08/12/2026',
+    '2026-13-01',
+    '2026-00-10',
+    '2026-12-32',
+    '',
+    null,
+    0,
+    {},
+  ]) {
+    assert.equal(m.kunciTanggal(asing), '', 'tanggal asing diterima: ' + JSON.stringify(asing));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// runtut
+// ---------------------------------------------------------------------------
+tes('runtut mengembalikan TEPAT satu kelompok berisi semua baris', () => {
+  const k = m.kelompokkan(DATA, 'runtut', akses);
+  assert.equal(k.length, 1);
+  assert.equal(k[0].baris.length, DATA.length);
+});
+
+tes('runtut tidak membuang baris bertanggal rusak', () => {
+  const data = [...DATA, { tanggal: 'ngawur', nota: 'X', item: 'Y', cabang: 'CB001' }];
+  const k = m.kelompokkan(data, 'runtut', akses);
+  assert.equal(k[0].baris.length, data.length);
+});
+
+// ---------------------------------------------------------------------------
+// per-tanggal
+// ---------------------------------------------------------------------------
+tes('per-tanggal mengelompokkan per YYYY-MM-DD dan mengurutkan terbaru dulu', () => {
+  const k = m.kelompokkan(DATA, 'per-tanggal', akses);
+  assert.deepEqual(k.map((x) => x.kunci), ['2026-12-08', '2026-12-01', '2026-11-15']);
+  assert.equal(k[0].baris.length, 2, 'dua baris di tanggal yang sama harus sekelompok');
+});
+
+tes('per-tanggal memformat judul "08 Des 2026"', () => {
+  const k = m.kelompokkan(DATA, 'per-tanggal', akses);
+  assert.equal(k[0].judul, '08 Des 2026');
+});
+
+tes('per-tanggal menaruh tanggal rusak di kelompok tanpa-tanggal, TIDAK dibuang', () => {
+  const data = [...DATA, { tanggal: 'ngawur', nota: 'X', item: 'Y', cabang: 'CB001' }];
+  const k = m.kelompokkan(data, 'per-tanggal', akses);
+  const tanpa = k.find((x) => x.kunci === 'tanpa-tanggal');
+  assert.ok(tanpa, 'kelompok tanpa-tanggal tidak ada - barisnya HILANG');
+  assert.equal(tanpa.baris.length, 1);
+  assert.equal(tanpa.judul, 'Tanggal tidak diketahui');
+  assert.equal(k[k.length - 1].kunci, 'tanpa-tanggal');
+});
+
+// ---------------------------------------------------------------------------
+// per-bulan
+// ---------------------------------------------------------------------------
+tes('per-bulan mengelompokkan per YYYY-MM dengan judul bulan penuh', () => {
+  const k = m.kelompokkan(DATA, 'per-bulan', akses);
+  assert.deepEqual(k.map((x) => x.kunci), ['2026-12', '2026-11']);
+  assert.equal(k[0].judul, 'Desember 2026');
+  assert.equal(k[1].judul, 'November 2026');
+  assert.equal(k[0].baris.length, 3);
+});
+
+// ---------------------------------------------------------------------------
+// per-nota
+// ---------------------------------------------------------------------------
+tes('per-nota mengumpulkan baris dari nota yang sama', () => {
+  const k = m.kelompokkan(DATA, 'per-nota', akses);
+  const b = k.find((x) => x.kunci === 'SJ-B');
+  assert.ok(b);
+  assert.equal(b.baris.length, 2);
+  assert.equal(b.judul, 'SJ-B');
+});
+
+tes('per-nota tidak membuang nota kosong', () => {
+  const data = [...DATA, { tanggal: '2026-12-08', nota: '', item: 'Y', cabang: 'CB001' }];
+  const k = m.kelompokkan(data, 'per-nota', akses);
+  const kosong = k.find((x) => x.kunci === 'tanpa-tanggal');
+  assert.ok(kosong, 'nota kosong HILANG');
+  assert.equal(kosong.baris.length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// per-item
+// ---------------------------------------------------------------------------
+tes('per-item mengelompokkan per nama barang, urut nama menaik', () => {
+  const k = m.kelompokkan(DATA, 'per-item', akses);
+  assert.deepEqual(k.map((x) => x.judul), ['Kursi', 'Lemari', 'Meja']);
+  const kursi = k.find((x) => x.judul === 'Kursi');
+  assert.equal(kursi.baris.length, 2, 'baris tetap terpisah, bukan digabung');
+});
+
+// ---------------------------------------------------------------------------
+// Tidak pernah ada kelompok kosong
+// ---------------------------------------------------------------------------
+tes('tidak pernah mengembalikan kelompok kosong, untuk mode apa pun', () => {
+  for (const mode of ['runtut', 'per-tanggal', 'per-nota', 'per-item', 'per-bulan']) {
+    for (const k of m.kelompokkan(DATA, mode, akses)) {
+      assert.ok(k.baris.length > 0, 'mode ' + mode + ' menghasilkan kelompok kosong ' + k.kunci);
+    }
+  }
+});
+
+tes('daftar kosong menghasilkan daftar kelompok kosong', () => {
+  for (const mode of ['runtut', 'per-tanggal', 'per-nota', 'per-item', 'per-bulan']) {
+    assert.deepEqual(m.kelompokkan([], mode, akses), []);
+  }
+});
+
+tes('masukan bukan larik tidak menjatuhkan fungsi', () => {
+  for (const asing of [null, undefined, {}, 'x', 0]) {
+    assert.deepEqual(m.kelompokkan(asing, 'per-tanggal', akses), []);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// urutkan
+// ---------------------------------------------------------------------------
+tes('urutkan tanggal turun dan naik', () => {
+  const turun = m.urutkan(DATA, 'tanggal', 'turun', akses);
+  assert.equal(turun[0].tanggal.slice(0, 10), '2026-12-08');
+  const naik = m.urutkan(DATA, 'tanggal', 'naik', akses);
+  assert.equal(naik[0].tanggal.slice(0, 10), '2026-11-15');
+});
+
+tes('urutkan kunci/arah asing mengembalikan urutan ASLI, tidak menebak', () => {
+  for (const kunci of ['ngawur', '', null]) {
+    for (const arah of ['ngawur', '', null]) {
+      const h = m.urutkan(DATA, kunci, arah, akses);
+      assert.deepEqual(h.map((x) => x.nota), DATA.map((x) => x.nota));
+    }
+  }
+});
+
+tes('urutkan menaruh nilai kosong di akhir, apa pun arahnya', () => {
+  const data = [...DATA, { tanggal: 'ngawur', nota: 'Z', item: 'Q', cabang: '' }];
+  for (const arah of ['naik', 'turun']) {
+    const h = m.urutkan(data, 'tanggal', arah, akses);
+    assert.equal(h[h.length - 1].nota, 'Z', 'baris tanpa tanggal tidak di akhir (' + arah + ')');
+  }
+});
+
+tes('urutkan tidak mengubah larik masukan', () => {
+  const asli = DATA.map((x) => x.nota);
+  m.urutkan(DATA, 'nota', 'naik', akses);
+  assert.deepEqual(DATA.map((x) => x.nota), asli);
+});
+
+// ---------------------------------------------------------------------------
+// potongTampil
+// ---------------------------------------------------------------------------
+tes('potongTampil batas 200 memotong kelompok sebagian tanpa membuangnya', () => {
+  const banyak = Array.from({ length: 500 }, (_, i) => ({
+    tanggal: '2026-12-08',
+    nota: 'SJ-' + i,
+    item: 'X',
+    cabang: 'CB004',
+  }));
+  const k = m.kelompokkan(banyak, 'per-tanggal', akses);
+  const h = m.potongTampil(k, 200);
+  assert.equal(h.total, 500);
+  assert.equal(h.sisa, 300);
+  const tampilBaris = h.tampil.reduce((n, x) => n + x.baris.length, 0);
+  assert.equal(tampilBaris, 200);
+  assert.equal(h.tampil.length, 1);
+});
+
+tes('potongTampil tidak mengembalikan judul kelompok kosong', () => {
+  const k = [
+    { kunci: 'a', judul: 'A', baris: [1, 2] },
+    { kunci: 'b', judul: 'B', baris: [3, 4] },
+    { kunci: 'c', judul: 'C', baris: [5, 6] },
+  ];
+  const h = m.potongTampil(k, 3);
+  for (const x of h.tampil) {
+    assert.ok(x.baris.length > 0, 'kelompok kosong ikut dikembalikan: ' + x.kunci);
+  }
+  assert.equal(h.sisa, 3);
+});
+
+tes('potongTampil batas rusak jatuh ke BATAS_TAMPIL_AWAL, BUKAN daftar kosong', () => {
+  const k = [{ kunci: 'a', judul: 'A', baris: Array.from({ length: 300 }, (_, i) => i) }];
+  for (const batas of [0, -5, Number.NaN, Infinity, -Infinity, null, undefined, '200', {}]) {
+    const h = m.potongTampil(k, batas);
+    const tampilBaris = h.tampil.reduce((n, x) => n + x.baris.length, 0);
+    assert.equal(
+      tampilBaris,
+      m.BATAS_TAMPIL_AWAL,
+      'batas ' + JSON.stringify(batas) + ' tidak jatuh ke bawaan',
+    );
+  }
+});
+
+tes('potongTampil sisa tidak pernah negatif', () => {
+  const k = [{ kunci: 'a', judul: 'A', baris: [1, 2, 3] }];
+  const h = m.potongTampil(k, 10);
+  assert.equal(h.sisa, 0);
+  assert.ok(h.sisa >= 0);
+});
+
+tes('potongTampil: batas besar mengembalikan semua', () => {
+  const k = [{ kunci: 'a', judul: 'A', baris: [1, 2, 3] }];
+  const h = m.potongTampil(k, 1000);
+  assert.equal(h.tampil.length, 1);
+  assert.equal(h.tampil[0].baris.length, 3);
+  assert.equal(h.sisa, 0);
+});
+
+// ---------------------------------------------------------------------------
+// AKSI_SAH & susunAksi
+// ---------------------------------------------------------------------------
+tes('AKSI_SAH memuat sepuluh id yang dituntut spec', () => {
+  assert.deepEqual(m.ID_AKSI_SAH, [
+    'lapor-stok',
+    'putuskan',
+    'setujui-revisi',
+    'siapkan',
+    'terbitkan',
+    'batal-dokumen',
+    'periksa',
+    'berangkat',
+    'pulihkan-qr',
+    'buka-kembali',
+  ]);
+});
+
+tes('putuskan dan periksa adalah tombol WAJIB', () => {
+  assert.deepEqual(m.ID_AKSI_WAJIB, ['putuskan', 'periksa']);
+});
+
+tes('susunAksi: tombol WAJIB tetap ada walau diminta disembunyikan', () => {
+  const hasil = m.susunAksi(['putuskan', 'periksa', 'siapkan'], {
+    aksiTersembunyi: ['putuskan', 'periksa', 'siapkan'],
+  });
+  assert.deepEqual(hasil, ['putuskan', 'periksa']);
+});
+
+tes('susunAksi: id tak dikenal diabaikan', () => {
+  const hasil = m.susunAksi(['siapkan', 'aksi-karangan'], { aksiTersembunyi: ['aksi-karangan'] });
+  assert.deepEqual(hasil, ['siapkan']);
+});
+
+tes('susunAksi: urutan diminta dipakai, sisanya ikut AKSI_SAH', () => {
+  const hasil = m.susunAksi(['terbitkan', 'siapkan', 'batal-dokumen'], {
+    aksiUrutan: ['terbitkan'],
+  });
+  assert.deepEqual(hasil, ['terbitkan', 'siapkan', 'batal-dokumen']);
+});
+
+tes('susunAksi: tombol yang tidak disebut di aksiUrutan TIDAK hilang', () => {
+  const hasil = m.susunAksi(['siapkan', 'terbitkan'], { aksiUrutan: ['terbitkan'] });
+  assert.deepEqual(hasil, ['terbitkan', 'siapkan']);
+});
+
+tes('susunAksi: aksiUrutan bukan larik diabaikan seluruhnya', () => {
+  for (const asing of [null, 'terbitkan', 0, {}]) {
+    const hasil = m.susunAksi(['siapkan', 'terbitkan'], { aksiUrutan: asing });
+    assert.deepEqual(hasil, ['siapkan', 'terbitkan']);
+  }
+});
+
+tes('susunAksi: preferensi kosong/null mengembalikan urutan AKSI_SAH', () => {
+  for (const pref of [null, undefined, {}]) {
+    const hasil = m.susunAksi(['terbitkan', 'siapkan'], pref);
+    assert.deepEqual(hasil, ['siapkan', 'terbitkan']);
+  }
+});
+
+tes('susunAksi: tersedia bukan larik menghasilkan daftar kosong', () => {
+  for (const asing of [null, undefined, 'siapkan', 0, {}]) {
+    assert.deepEqual(m.susunAksi(asing, null), []);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// barisUntukTampilan
+// ---------------------------------------------------------------------------
+const PENGIRIMAN = [
+  {
+    id: 'ORD-A',
+    nomor: 'NO-A',
+    cabangId: 'CB004',
+    tanggal: '2026-12-08T03:00:00Z',
+    status: 'ISSUED',
+  },
+  {
+    id: 'ORD-B',
+    nomor: 'NO-B',
+    cabangId: 'CB001',
+    tanggal: '2026-12-01T03:00:00Z',
+    status: 'PREPARED',
+  },
+];
+
+const ITEMS = [
+  {
+    orderId: 'ORD-A',
+    orderItemId: 11,
+    nomor: 'NO-A',
+    cabangId: 'CB004',
+    tanggal: '2026-12-08T03:00:00Z',
+    status: 'ISSUED',
+    namaBarang: 'Kursi Lipat',
+    kodeBarang: 'BK-1',
+    qty: 4,
+    satuan: 'PCS',
+    stokPicker: null,
+  },
+  {
+    orderId: 'ORD-A',
+    orderItemId: 12,
+    nomor: 'NO-A',
+    cabangId: 'CB004',
+    tanggal: '2026-12-08T03:00:00Z',
+    status: 'ISSUED',
+    namaBarang: 'Meja Lipat',
+    kodeBarang: 'BK-2',
+    qty: 2,
+    satuan: 'UNIT',
+    stokPicker: null,
+  },
+  {
+    orderId: 'ORD-B',
+    orderItemId: 13,
+    nomor: 'NO-B',
+    cabangId: 'CB001',
+    tanggal: '2026-12-01T03:00:00Z',
+    status: 'PREPARED',
+    namaBarang: 'Kursi Lipat',
+    kodeBarang: 'BK-1',
+    qty: 9,
+    satuan: 'PCS',
+    stokPicker: null,
+  },
+];
+
+tes('mode selain per-item: satu baris per pengiriman, urutan masuk dipertahankan', () => {
+  for (const mode of ['runtut', 'per-tanggal', 'per-nota', 'per-bulan']) {
+    const h = m.barisUntukTampilan(PENGIRIMAN, ITEMS, mode);
+    assert.equal(h.length, PENGIRIMAN.length, 'mode ' + mode + ' salah jumlah baris');
+    assert.deepEqual(h.map((x) => x.induk.id), ['ORD-A', 'ORD-B']);
+    for (const b of h) {
+      assert.equal(b.barang, null, 'mode ' + mode + ' tidak boleh mengisi barang');
+      assert.equal(b.namaItem, '');
+    }
+  }
+});
+
+tes('mode per-item: satu baris per BARANG', () => {
+  const h = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
+  assert.equal(h.length, 3);
+  assert.deepEqual(h.map((x) => x.barang.orderItemId), [11, 12, 13]);
+});
+
+tes('mode per-item: kunciBaris UNIK untuk setiap barang', () => {
+  const h = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
+  const kunci = h.map((x) => x.kunciBaris);
+  assert.equal(new Set(kunci).size, kunci.length, 'kunciBaris bertabrakan: ' + kunci.join(', '));
+});
+
+tes('mode per-item: namaItem dipakai untuk pengelompokan', () => {
+  const h = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
+  assert.equal(h[0].namaItem, 'Kursi Lipat');
+  assert.equal(h[1].namaItem, 'Meja Lipat');
+});
+
+tes('mode per-item: pengiriman tanpa barang TETAP tampil, tidak lenyap', () => {
+  const h = m.barisUntukTampilan(PENGIRIMAN, [], 'per-item');
+  assert.equal(h.length, PENGIRIMAN.length, 'pengiriman lenyap saat items kosong');
+  for (const b of h) {
+    assert.equal(b.barang, null);
+    assert.ok(b.kunciBaris, 'baris tanpa kunci');
+  }
+});
+
+tes('mode per-item: items bukan larik diperlakukan sebagai kosong', () => {
+  for (const asing of [null, undefined, {}, 'x', 0]) {
+    const h = m.barisUntukTampilan(PENGIRIMAN, asing, 'per-item');
+    assert.equal(
+      h.length,
+      PENGIRIMAN.length,
+      'items asing ' + JSON.stringify(asing) + ' menghilangkan baris',
+    );
+  }
+});
+
+tes('mode per-item: baris yatim (order tidak ada) DIBUANG', () => {
+  const yatim = [
+    ...ITEMS,
+    {
+      orderId: 'ORD-TIDAK-ADA',
+      orderItemId: 99,
+      nomor: 'X',
+      cabangId: 'CB999',
+      tanggal: '2026-12-08',
+      status: 'ISSUED',
+      namaBarang: 'Hantu',
+      kodeBarang: 'H',
+      qty: 1,
+      satuan: 'PCS',
+      stokPicker: null,
+    },
+  ];
+  const h = m.barisUntukTampilan(PENGIRIMAN, yatim, 'per-item');
+  assert.ok(
+    !h.some((x) => x.barang && x.barang.orderItemId === 99),
+    'baris yatim ikut tampil tanpa induk',
+  );
+  assert.equal(h.length, 3);
+});
+
+tes('barisUntukTampilan: masukan bukan larik tidak menjatuhkan fungsi', () => {
+  for (const asing of [null, undefined, {}, 'x', 0]) {
+    assert.deepEqual(m.barisUntukTampilan(asing, ITEMS, 'runtut'), []);
+    assert.deepEqual(m.barisUntukTampilan(asing, ITEMS, 'per-item'), []);
+  }
+});
+
+tes('per-item + kelompokkan: kelompok per nama barang dari namaItem', () => {
+  const baris = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
+  const aksesItem = {
+    tanggal: (b) => b.induk.tanggal,
+    nota: (b) => b.induk.nomor,
+    item: (b) => b.namaItem,
+  };
+  const k = m.kelompokkan(baris, 'per-item', aksesItem);
+  assert.deepEqual(k.map((x) => x.judul), ['Kursi Lipat', 'Meja Lipat']);
+  assert.equal(k[0].baris.length, 2, 'dua baris Kursi harus sekelompok');
+});
+
+// ---------------------------------------------------------------------------
+// saringBarisTampil
+// ---------------------------------------------------------------------------
+tes('saringBarisTampil: kata kosong TIDAK menyaring', () => {
+  const baris = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
+  for (const kosong of ['', '   ', null, undefined]) {
+    assert.equal(
+      m.saringBarisTampil(baris, kosong).length,
+      baris.length,
+      'kata kosong ' + JSON.stringify(kosong) + ' mengosongkan daftar',
+    );
+  }
+});
+
+tes('saringBarisTampil mode Per Item: mencari NAMA BARANG, bukan hanya nomor', () => {
+  // Cacat yang dijaga: versi pertama menyaring ORDER lebih dulu. Karena nama
+  // barang tidak ada di baris pengiriman, pencarian "meja" selalu kosong dan
+  // pengguna menyimpulkan barangnya tidak ada.
+  const baris = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
+  const hasil = m.saringBarisTampil(baris, 'meja');
+  assert.equal(hasil.length, 1, 'pencarian nama barang tidak menemukan apa pun');
+  assert.equal(hasil[0].barang.orderItemId, 12);
+});
+
+tes('saringBarisTampil mode Per Item: mencari KODE BARANG', () => {
+  const baris = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
+  const hasil = m.saringBarisTampil(baris, 'bk-2');
+  assert.equal(hasil.length, 1);
+  assert.equal(hasil[0].barang.orderItemId, 12);
+});
+
+tes('saringBarisTampil: nomor order tetap menemukan semua barangnya', () => {
+  const baris = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
+  const hasil = m.saringBarisTampil(baris, 'no-a');
+  assert.equal(hasil.length, 2, 'nomor order harus menemukan dua barangnya');
+});
+
+tes('saringBarisTampil: tanpa beda huruf besar-kecil', () => {
+  const baris = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
+  assert.equal(m.saringBarisTampil(baris, 'KURSI').length, 2);
+  assert.equal(m.saringBarisTampil(baris, 'kursi').length, 2);
+  // Nomor order juga harus ditemukan walau diketik HURUF BESAR: kata kunci
+  // dihuruf-kecilkan, jadi sisi data WAJIB ikut dihuruf-kecilkan. Tanpa itu
+  // pencarian dari ponsel (yang sering mengapitalkan huruf pertama) kosong.
+  assert.equal(m.saringBarisTampil(baris, 'NO-A').length, 2, 'nomor order huruf besar tidak ditemukan');
+  assert.equal(m.saringBarisTampil(baris, 'No-B').length, 1);
+  // Tiap field induk diuji SENDIRI-SENDIRI: satu field yang lupa
+  // dihuruf-kecilkan tidak tertutup oleh field lain yang cocok kebetulan.
+  assert.equal(m.saringBarisTampil(baris, 'ORD-A').length, 2, 'id order huruf besar tidak ditemukan');
+  assert.equal(m.saringBarisTampil(baris, 'CB004').length, 2, 'cabang huruf besar tidak ditemukan');
+});
+
+tes('saringBarisTampil: surat jalan dan supir ikut dicari, tanpa beda huruf', () => {
+  const pengiriman = [
+    {
+      id: 'ORD-X',
+      nomor: 'NO-X',
+      cabangId: 'CB009',
+      tanggal: '2026-12-08',
+      status: 'ISSUED',
+      nomorSj: 'SJ-20261208-CB009',
+      supir: 'Budi Santoso',
+    },
+  ];
+  const baris = m.barisUntukTampilan(pengiriman, [], 'runtut');
+  assert.equal(m.saringBarisTampil(baris, 'sj-2026').length, 1, 'surat jalan tidak dicari');
+  assert.equal(m.saringBarisTampil(baris, 'SJ-2026').length, 1, 'surat jalan huruf besar tidak ditemukan');
+  assert.equal(m.saringBarisTampil(baris, 'budi').length, 1, 'supir tidak dicari');
+  assert.equal(m.saringBarisTampil(baris, 'BUDI').length, 1, 'supir huruf besar tidak ditemukan');
+});
+
+tes('saringBarisTampil: kata yang tidak ada menghasilkan daftar kosong', () => {
+  const baris = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
+  assert.deepEqual(m.saringBarisTampil(baris, 'zzzz-tidak-ada'), []);
+});
+
+tes('saringBarisTampil: mode non per-item tetap mencari lewat induk', () => {
+  const baris = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'runtut');
+  assert.equal(m.saringBarisTampil(baris, 'no-b').length, 1);
+  // Baris tanpa barang tidak boleh cocok lewat nama barang.
+  assert.deepEqual(m.saringBarisTampil(baris, 'meja'), []);
+});
+
+tes('saringBarisTampil: masukan bukan larik tidak menjatuhkan fungsi', () => {
+  for (const asing of [null, undefined, {}, 'x', 0]) {
+    assert.deepEqual(m.saringBarisTampil(asing, 'a'), []);
+  }
+});
+
+tes('saringBarisTampil tidak mengubah larik masukan', () => {
+  const baris = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
+  const sebelum = baris.length;
+  m.saringBarisTampil(baris, 'meja');
+  assert.equal(baris.length, sebelum);
+});
+
+// ---------------------------------------------------------------------------
+// normalDaftar
+// ---------------------------------------------------------------------------
+tes('normalDaftar: bentuk LAMA (larik) tetap terbaca, items kosong', () => {
+  const h = m.normalDaftar(PENGIRIMAN);
+  assert.equal(h.pengiriman.length, PENGIRIMAN.length);
+  assert.deepEqual(h.items, []);
+});
+
+tes('normalDaftar: bentuk BARU diteruskan utuh', () => {
+  const h = m.normalDaftar({ pengiriman: PENGIRIMAN, items: ITEMS });
+  assert.equal(h.pengiriman.length, 2);
+  assert.equal(h.items.length, 3);
+});
+
+tes('normalDaftar: bentuk asing menjadi KOSONG, tidak menebak', () => {
+  for (const asing of [null, undefined, 'x', 0, true]) {
+    assert.deepEqual(m.normalDaftar(asing), { pengiriman: [], items: [] });
+  }
+});
+
+tes('normalDaftar: anggota bukan objek dibuang, bukan dirender sebagai baris hantu', () => {
+  const h = m.normalDaftar({ pengiriman: [null, PENGIRIMAN[0], 'x', 0], items: [null, ITEMS[0]] });
+  assert.equal(h.pengiriman.length, 1);
+  assert.equal(h.items.length, 1);
+});
+
+tes('normalDaftar: `pengiriman`/`items` bukan larik menjadi kosong', () => {
+  const h = m.normalDaftar({ pengiriman: 'x', items: {} });
+  assert.deepEqual(h.pengiriman, []);
+  assert.deepEqual(h.items, []);
+});
+
+console.log(
+  gagal === 0
+    ? '\nSEMUA ' + lulus + ' TES LULUS'
+    : '\nSELESAI: ' + lulus + ' lulus, ' + gagal + ' GAGAL',
+);
+if (gagal > 0) process.exitCode = 1;
