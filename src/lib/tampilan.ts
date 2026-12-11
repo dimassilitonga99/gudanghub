@@ -360,7 +360,7 @@ export const AKSI_SAH: readonly DefinisiAksi[] = [
   // tombol yang sah hilang dari layar tanpa pesan apa pun.
   { id: 'siapkan', label: 'Siapkan Barang', status: ['APPROVED'], roles: ['admin', 'picker'], wajib: false },
   { id: 'terbitkan', label: 'Terbitkan Dokumen', status: ['PREPARED'], roles: ['admin'], wajib: false },
-  { id: 'batal-dokumen', label: 'Batalkan Dokumen', status: ['ISSUED', 'CHECKED'], roles: ['admin'], wajib: false },
+  { id: 'batal-dokumen', label: 'Batalkan Dokumen', status: ['ISSUED'], roles: ['admin'], wajib: false },
   { id: 'periksa', label: 'Periksa Fisik', status: ['ISSUED'], roles: ['checker', 'admin'], wajib: true },
   { id: 'berangkat', label: 'Catat Berangkat', status: ['CHECKED'], roles: ['admin'], wajib: false },
   { id: 'pulihkan-qr', label: 'Pulihkan QR', status: ['SHIPPED'], roles: ['admin'], wajib: false },

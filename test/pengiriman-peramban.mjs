@@ -282,6 +282,31 @@ async function buka(opsi = {}) {
           // dan membuat tes "kegagalan diberitahukan" menguji kebalikannya.
           const pesan = String(nilai.gagal);
           window.__API__[kunci] = () => Promise.reject(new Error(pesan));
+        } else if (nilai && typeof nilai === 'object' && Array.isArray(nilai.tundaPerPanggilan)) {
+          // Jeda BERBEDA per panggilan: `[0, 1500]` berarti panggilan pertama
+          // langsung, panggilan kedua dan seterusnya lambat. Diperlukan untuk
+          // menguji jendela antara penolakan server dan selesainya penyegaran:
+          // kalau muat pertama juga lambat, tab tidak bisa diklik sebelum data
+          // tiba, dan kalau penyegaran juga cepat, penyegaran itu menutupi
+          // gulung balik yang hilang sehingga tesnya lolos tanpa menguji apa pun.
+          const isi = nilai.jawaban;
+          const daftar = nilai.tundaPerPanggilan.slice();
+          let ke = 0;
+          window.__API__[kunci] = () => {
+            const jeda = daftar[Math.min(ke, daftar.length - 1)];
+            ke++;
+            return new Promise((r) =>
+              setTimeout(() => {
+                let salinan = isi;
+                try {
+                  salinan = structuredClone(isi);
+                } catch {
+                  salinan = isi;
+                }
+                r(salinan);
+              }, jeda),
+            );
+          };
         } else if (nilai && typeof nilai === 'object' && nilai.tunda) {
           const isi = nilai.jawaban;
           const jeda = nilai.tunda;
@@ -928,6 +953,86 @@ try {
     const toast = await h.evaluate(() => window.__TOAST__ || []);
     if (!toast.some((t) => String(t).includes('jaringan putus'))) {
       throw new Error('kegagalan jaringan tidak diberitahukan: ' + JSON.stringify(toast));
+    }
+    await h.close();
+  });
+
+  await tes('aksi optimistis: baris pindah tab SEKETIKA sebelum server menjawab', async () => {
+    // Inti Fase D. Status tujuan TIDAK ditebak di halaman: ia dibaca dari tabel
+    // murni `TRANSISI_OPTIMIS`. Yang dibuktikan di sini bahwa tambalan itu
+    // benar-benar dipasang dan benar-benar memindahkan baris ke tab TUJUAN.
+    //
+    // `batal-dokumen` dipakai, bukan `siapkan`: APPROVED dan PREPARED berada di
+    // tab yang SAMA (Sedang Diproses), jadi perpindahannya tidak akan terlihat.
+    // ISSUED ada di tab Siap Kirim, PREPARED di Sedang Diproses - perpindahan
+    // antar-tab itulah yang bisa diamati.
+    //
+    // Server sengaja ditahan 1500 ms: tanpa tambalan, baris masih di tab lama
+    // saat kita memeriksa, jadi tes ini gagal bila tambalannya hilang.
+    const h = await buka({
+      tab: 'Siap Kirim',
+      api: {
+        getPengiriman: lengkap([kirim({ status: 'ISSUED' })], []),
+        batalDokumen: { tunda: 1500, jawaban: { status: 'ok', data: {} } },
+        getPreferensiTampilan: { status: 'ok', data: { mode: 'runtut', aksiSah: [], aksiWajib: [] } },
+      },
+    });
+    await h.evaluate(() => {
+      window.__DIALOG_JAWAB__ = 'Salah cabang tujuan, harus ke Cabang B';
+    });
+    await h.waitForTimeout(500);
+    if (!(await badan(h)).includes('NO-A')) throw new Error('baris tidak tampil di tab awal');
+
+    await h.getByRole('button', { name: /Batalkan Dokumen/ }).first().click();
+    // Jauh lebih pendek dari 1500 ms: yang diperiksa adalah tampilan SEBELUM
+    // server menjawab.
+    await h.waitForTimeout(300);
+    if ((await badan(h)).includes('NO-A')) {
+      throw new Error('baris TIDAK pindah tab sebelum server menjawab - tambalan optimistis hilang');
+    }
+    await h.waitForTimeout(1800);
+    await h.close();
+  });
+
+  await tes('aksi optimistis: server MENOLAK -> baris kembali ke tab asal', async () => {
+    // Gulung balik adalah separuh dari janji optimisme. Tanpa ini, penolakan
+    // server meninggalkan baris di tab yang salah sampai penyegaran selesai -
+    // dan pengguna mengira pekerjaannya tersimpan.
+    //
+    // Penyegaran sengaja dibuat LAMBAT (1500 ms) dan pemeriksaan dilakukan
+    // SEBELUM ia selesai. Tanpa itu, penyegaran yang memulihkan baris menutupi
+    // gulung balik yang hilang: hasil akhirnya sama, jadi tesnya lolos padahal
+    // tambalannya tidak pernah digulung. Yang membedakan keduanya adalah
+    // JENDELA antara penolakan dan penyegaran selesai.
+    const h = await buka({
+      tab: 'Siap Kirim',
+      api: {
+        // Muat PERTAMA langsung (tab bisa diklik), penyegaran sesudah aksi
+        // lambat 1500 ms - itulah jendela yang diperiksa.
+        getPengiriman: {
+          tundaPerPanggilan: [0, 1500],
+          jawaban: lengkap([kirim({ status: 'ISSUED' })], []),
+        },
+        batalDokumen: { tunda: 600, jawaban: { status: 'error', message: 'Dokumen sudah dipakai' } },
+        getPreferensiTampilan: { status: 'ok', data: { mode: 'runtut', aksiSah: [], aksiWajib: [] } },
+      },
+    });
+    await h.evaluate(() => {
+      window.__DIALOG_JAWAB__ = 'Salah cabang tujuan, harus ke Cabang B';
+    });
+    await h.waitForFunction(() => document.body.innerText.includes('NO-A'), { timeout: 15000 });
+    await h.getByRole('button', { name: /Batalkan Dokumen/ }).first().click();
+    // 600 ms penolakan + jeda kecil, JAUH sebelum penyegaran (1500 ms) selesai.
+    await h.waitForTimeout(900);
+    if (!(await badan(h)).includes('NO-A')) {
+      throw new Error(
+        'baris TIDAK kembali ke tab asal setelah server menolak (gulung balik hilang, ' +
+          'penyegaran belum selesai)',
+      );
+    }
+    const toast = await h.evaluate(() => window.__TOAST__ || []);
+    if (!toast.some((t) => String(t).includes('Dokumen sudah dipakai'))) {
+      throw new Error('alasan penolakan tidak diberitahukan: ' + JSON.stringify(toast));
     }
     await h.close();
   });

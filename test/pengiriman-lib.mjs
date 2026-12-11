@@ -7,13 +7,14 @@
 //
 // Jalankan: node test/pengiriman-lib.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { loadTsModule } from './helpers/load-ts.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const p = await loadTsModule(resolve(here, '../src/lib/pengiriman.ts'), 'pengiriman.mjs');
+const tampilan = await loadTsModule(resolve(here, '../src/lib/tampilan.ts'), 'tampilan.mjs');
 
 let lulus = 0;
 const tes = (nama, fn) => {
@@ -340,6 +341,204 @@ tes('id dicocokkan ketat, bukan lewat konversi teks', () => {
   const h = p.tambalDokumen(d, '1', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 1 });
   assert.equal(h[0].nomorSj, 'SJ-1');
   assert.equal(h[1].nomorSj, '');
+});
+
+console.log('\nTRANSISI_OPTIMIS');
+tes('setiap entri menunjuk status yang benar-benar sah', () => {
+  const kunci = Object.keys(p.TRANSISI_OPTIMIS);
+  // Kendali positif: tanpa ini, tabel kosong membuat seluruh perulangan di
+  // bawah tidak berjalan dan tesnya hijau tanpa memeriksa apa pun.
+  assert.ok(kunci.length >= 5, 'tabel hanya berisi ' + kunci.length + ' aksi');
+  for (const aksi of kunci) {
+    const aturan = p.TRANSISI_OPTIMIS[aksi];
+    assert.ok(aturan.dari.length > 0, 'aksi ' + aksi + ' tidak punya status asal');
+    for (const s of aturan.dari) {
+      assert.ok(
+        p.STATUS_PENGIRIMAN.includes(s),
+        'aksi ' + aksi + ' berangkat dari status tak dikenal: ' + s,
+      );
+    }
+    assert.ok(
+      p.STATUS_PENGIRIMAN.includes(aturan.hasil),
+      'aksi ' + aksi + ' menghasilkan status tak dikenal: ' + aturan.hasil,
+    );
+  }
+});
+
+tes('setiap aksi optimistis memang mengubah status (bukan hasil yang sama)', () => {
+  // Entri yang `hasil`-nya sama dengan status asal akan "berhasil" menambal
+  // tanpa memindahkan apa pun - dan tombolnya tampak tidak bereaksi.
+  for (const [aksi, aturan] of Object.entries(p.TRANSISI_OPTIMIS)) {
+    assert.ok(
+      !aturan.dari.includes(aturan.hasil),
+      'aksi ' + aksi + ' menghasilkan status yang sama dengan asalnya',
+    );
+  }
+});
+
+tes('statusOptimistis mengembalikan hasil untuk status asal yang sah', () => {
+  assert.equal(p.statusOptimistis('siapkan', 'APPROVED'), 'PREPARED');
+  assert.equal(p.statusOptimistis('setujui-revisi', 'REVIEW'), 'APPROVED');
+  assert.equal(p.statusOptimistis('batal-dokumen', 'ISSUED'), 'PREPARED');
+  assert.equal(p.statusOptimistis('mulai-stok', 'PENDING'), 'STOCK_CHECK');
+  assert.equal(p.statusOptimistis('review', 'STOCK_CHECK'), 'REVIEW');
+});
+
+tes('statusOptimistis mengembalikan null untuk status asal yang TIDAK sah', () => {
+  // Ini yang mencegah baris dipindah ke tab yang tidak pernah ia tinggali.
+  // `batal` hanya sah dari ISSUED: status.js server tidak punya CHECKED ->
+  // PREPARED, dan AKSI_SAH yang mencantumkan CHECKED adalah kekeliruan.
+  assert.equal(p.statusOptimistis('batal-dokumen', 'CHECKED'), null);
+  assert.equal(p.statusOptimistis('siapkan', 'ISSUED'), null);
+  assert.equal(p.statusOptimistis('review', 'PENDING'), null);
+});
+
+tes('statusOptimistis mengembalikan null untuk aksi atau status asing', () => {
+  for (const asing of ['', 'terbitkan', 'hapus-semua', 'PERIKSA']) {
+    assert.equal(p.statusOptimistis(asing, 'APPROVED'), null, 'aksi asing ' + asing);
+  }
+  for (const asing of [null, undefined, '', 'approved', ' APPROVED']) {
+    assert.equal(p.statusOptimistis('siapkan', asing), null, 'status asing ' + String(asing));
+  }
+});
+
+tes('statusSebelumOptimistis mengembalikan status YANG SEDANG DITAMPILKAN', () => {
+  // Gulung balik wajib memakai status asal yang nyata, bukan tebakan dari
+  // tabel: aksi yang sah dari dua status akan kembali ke status yang salah.
+  assert.equal(p.statusSebelumOptimistis('siapkan', 'APPROVED'), 'APPROVED');
+  assert.equal(p.statusSebelumOptimistis('setujui-revisi', 'REVIEW'), 'REVIEW');
+  assert.equal(p.statusSebelumOptimistis('batal-dokumen', 'ISSUED'), 'ISSUED');
+  assert.equal(p.statusSebelumOptimistis('batal-dokumen', 'CHECKED'), null);
+});
+
+tes('pasangan hasil dan gulung balik selalu konsisten dengan tabel', () => {
+  // Untuk setiap status asal yang sah: `statusSebelum` = asal, `statusOptimistis`
+  // = hasil. Kalau salah satu mengembalikan null sementara yang lain tidak,
+  // halaman akan menambal tanpa bisa menggulung balik.
+  for (const [aksi, aturan] of Object.entries(p.TRANSISI_OPTIMIS)) {
+    for (const asal of aturan.dari) {
+      assert.equal(p.statusSebelumOptimistis(aksi, asal), asal, aksi + ' gulung balik');
+      assert.equal(p.statusOptimistis(aksi, asal), aturan.hasil, aksi + ' hasil');
+    }
+  }
+});
+
+tes('TRANSISI_OPTIMIS TIDAK memuat aksi yang hasilnya bergantung temuan', () => {
+  // `periksa` bisa berakhir CHECKED atau REVISI_DOKUMEN. Menambalnya berarti
+  // menampilkan "lolos" padahal ada temuan, dan barang bisa berangkat atas
+  // dasar tampilan yang salah. Aksi seperti ini WAJIB disegarkan, bukan ditebak.
+  assert.equal(p.TRANSISI_OPTIMIS.periksa, undefined, 'periksa tidak boleh ditambal');
+  assert.equal(p.TRANSISI_OPTIMIS.berangkat, undefined, 'berangkat tidak ditambal');
+});
+
+tes('setiap entri TRANSISI_OPTIMIS punya padanan di TRANSISI_SAH server', () => {
+  // Dua salinan lintas repo: tabel klien dan rantai status server. Kalau klien
+  // menambal ke status yang tidak mungkin dicapai server, baris berpindah ke tab
+  // yang tidak akan pernah ia tinggali - dan pengguna melihat barang "sudah
+  // siap" padahal servernya menolak.
+  const berkasStatus = resolve(here, '../../gudanghub-api/src/lib/status.js');
+  const berkasStatus2 = resolve(here, '../../Documents/gudanghub-api/src/lib/status.js');
+  const kandidat = [berkasStatus, berkasStatus2].find((f) => {
+    try {
+      readFileSync(f);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (!kandidat) {
+    console.log('         (sisi API tidak ditemukan - kesetaraan tidak diperiksa)');
+    return;
+  }
+  const teks = readFileSync(kandidat, 'utf8');
+  const mulai = teks.indexOf('export const TRANSISI_SAH');
+  assert.ok(mulai >= 0, 'TRANSISI_SAH tidak ditemukan di status.js');
+  const blok = teks.slice(mulai, teks.indexOf('});', mulai));
+  for (const [aksi, aturan] of Object.entries(p.TRANSISI_OPTIMIS)) {
+    for (const asal of aturan.dari) {
+      const pola = new RegExp('\\b' + asal + ':\\s*Object\\.freeze\\(\\[([^\\]]*)\\]');
+      const cocok = pola.exec(blok);
+      assert.ok(cocok, 'status ' + asal + ' tidak ada di TRANSISI_SAH server');
+      const tujuan = [...cocok[1].matchAll(/'([A-Z_]+)'/g)].map((x) => x[1]);
+      assert.ok(
+        tujuan.includes(aturan.hasil),
+        'aksi ' + aksi + ': klien menambal ke ' + aturan.hasil + ' tapi server hanya mengizinkan ' +
+          asal + ' -> [' + tujuan.join(', ') + ']',
+      );
+    }
+  }
+});
+
+tes('halaman TIDAK lagi menulis pasangan status optimistis dengan tangan', () => {
+  // Sebelum tabel murni ini ada, kelima belas tempat di dua halaman menulis
+  // `tambalStatusOrder('PREPARED')` / `tambalDaftarStatus(lama, id, 'APPROVED')`
+  // sendiri-sendiri. Setiap salinan adalah tebakan yang berdiri sendiri, dan
+  // tebakan yang salah tidak menimbulkan galat - baris hanya berpindah tab
+  // lalu berkedip kembali. Penjaga ini memastikan tebakan itu tidak kembali.
+  //
+  // Daftar berkas DITURUNKAN dari isi folder `src/pages`, bukan ditulis tangan:
+  // daftar tulis tangan akan melewatkan halaman baru, dan halaman baru itulah
+  // yang paling mungkin mengulang pola lama.
+  const dirPages = resolve(here, '../src/pages');
+  const halaman = readdirSync(dirPages)
+    .filter((n) => n.endsWith('.tsx'))
+    .sort();
+  // Kendali positif: folder benar-benar terbaca.
+  assert.ok(halaman.length >= 5, 'hanya ' + halaman.length + ' halaman terbaca');
+
+  const pelanggar = [];
+  for (const nama of halaman) {
+    const isi = readFileSync(resolve(dirPages, nama), 'utf8');
+    // Panggilan tambal dengan STATUS LITERAL: itu tebakan status yang ditulis
+    // tangan. Memanggil dengan variabel (mis. `hasil` dari tabel) tetap sah.
+    if (/tambalStatusOrder\('[A-Z_]+'\)/.test(isi)) pelanggar.push(nama + ': tambalStatusOrder');
+    if (/tambalDaftarStatus\([^)]*'[A-Z_]+'\)/.test(isi)) pelanggar.push(nama + ': tambalDaftarStatus');
+  }
+  assert.deepEqual(
+    pelanggar,
+    [],
+    'halaman masih menulis status optimistis dengan tangan (pakai TRANSISI_OPTIMIS): ' +
+      pelanggar.join(', '),
+  );
+});
+
+tes('status asal TRANSISI_OPTIMIS sama dengan status tombol di AKSI_SAH', () => {
+  // Inilah penjaga yang menangkap cacat nyata: `AKSI_SAH` mencantumkan
+  // `batal-dokumen` di status ISSUED **dan CHECKED**, sementara rantai server
+  // hanya mengizinkan ISSUED -> PREPARED. Akibatnya tombol "Batalkan Dokumen"
+  // muncul di CHECKED dan SELALU ditolak server - tombol yang tidak pernah bisa
+  // berhasil, tanpa pesan apa pun saat dirender.
+  //
+  // Dua tabel ini menjawab pertanyaan yang sama ("aksi ini sah dari status
+  // apa?"). Kalau jawabannya berbeda, salah satunya bohong. `AKSI_SAH`
+  // menentukan tombolnya MUNCUL; `TRANSISI_OPTIMIS` menentukan tambalannya
+  // DIPASANG. Tombol yang muncul di status yang tidak ada di tabel transisi
+  // adalah tombol yang ditekan tanpa efek.
+  const optimis = p.TRANSISI_OPTIMIS;
+  const kunciOptimis = Object.keys(optimis);
+  assert.ok(kunciOptimis.length >= 5, 'tabel transisi hanya berisi ' + kunciOptimis.length);
+
+  const idAksi = tampilan.AKSI_SAH.map((a) => a.id);
+  assert.ok(idAksi.length >= 10, 'AKSI_SAH terbaca ' + idAksi.length + ' aksi');
+
+  const diperiksa = [];
+  for (const aksi of kunciOptimis) {
+    const definisi = tampilan.AKSI_SAH.find((a) => a.id === aksi);
+    // Aksi yang tidak punya tombol di daftar kartu (`mulai-stok`, `review`)
+    // tidak bisa dicocokkan; keduanya dipicu dari panel halaman detail.
+    if (!definisi) continue;
+    diperiksa.push(aksi);
+    assert.deepEqual(
+      [...optimis[aksi].dari].sort(),
+      [...definisi.status].sort(),
+      'aksi ' + aksi + ': TRANSISI_OPTIMIS.dari dan AKSI_SAH.status berbeda - ' +
+        'tombol bisa muncul di status yang tidak bisa ditambal',
+    );
+  }
+  // Kendali positif: tanpa ini, semua aksi bisa saja "tidak ditemukan" dan
+  // perulangan di atas tidak memeriksa apa pun.
+  assert.ok(diperiksa.length >= 3, 'hanya ' + diperiksa.length + ' aksi tercocokkan');
+  assert.ok(diperiksa.includes('batal-dokumen'), 'batal-dokumen tidak ikut diperiksa');
 });
 
 console.log('');

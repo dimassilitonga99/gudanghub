@@ -31,6 +31,85 @@ export const STATUS_PENGIRIMAN = [
 
 export type StatusPengiriman = (typeof STATUS_PENGIRIMAN)[number];
 
+/**
+ * Aksi yang hasilnya bisa ditambal optimistis, beserta status hasilnya.
+ *
+ * Kenapa tabel ini ada, padahal tiap halaman sudah menulis status tujuannya
+ * sendiri-sendiri: pasangan aksi-ke-status itu ditulis TANGAN di lima belas
+ * tempat (`tambalStatusOrder('PREPARED')`, `tambalDaftarStatus(lama, id,
+ * 'APPROVED')`, ...). Setiap salinan adalah tebakan yang berdiri sendiri, dan
+ * tebakan yang salah tidak menimbulkan galat - ia hanya memindahkan baris ke
+ * tab yang salah selama satu perjalanan jaringan, lalu berkedip kembali. Tidak
+ * ada tes yang bisa menangkapnya selama nilainya ditulis ulang di tiap tempat.
+ *
+ * `hasil` adalah SATU-SATUNYA status yang mungkin, bukan daftar. Aksi yang
+ * hasilnya bergantung pada temuan pemeriksaan (`periksa` bisa berakhir CHECKED
+ * atau REVISI_DOKUMEN) sengaja TIDAK ADA di tabel ini: menebak di sana berarti
+ * menampilkan "lolos" padahal ada temuan, dan barang bisa berangkat atas dasar
+ * tampilan yang salah. Aksi seperti itu disegarkan, bukan ditambal.
+ *
+ * `dari` mendaftar status "sebelum" yang sah. Dipakai untuk memastikan tambalan
+ * hanya dipasang saat tombolnya memang muncul di status itu - kalau tidak,
+ * `tambalOptimistis()` mengembalikan `null` dan halaman tidak menambal apa pun
+ * (penyegaran biasa yang mengisi hasil sebenarnya).
+ */
+interface AturanOptimistis {
+  readonly dari: readonly StatusPengiriman[];
+  readonly hasil: StatusPengiriman;
+}
+
+export const TRANSISI_OPTIMIS: Readonly<Record<string, AturanOptimistis>> = {
+  // Kunci = nama rute API yang sebenarnya (`POST /:orderId/<kunci>`), bukan
+  // singkatan karangan sendiri. Dengan begitu tabel ini bisa dicocokkan
+  // otomatis dengan `AKSI_SAH` (yang memakai id yang sama) dan dengan rantai
+  // status server - dua pencocokan yang mustahil dilakukan kalau kuncinya
+  // `setujui`/`batal` sementara rutenya `setujui-revisi`/`batal-dokumen`.
+  siapkan: { dari: ['APPROVED'], hasil: 'PREPARED' },
+  'setujui-revisi': { dari: ['REVIEW'], hasil: 'APPROVED' },
+  'batal-dokumen': { dari: ['ISSUED'], hasil: 'PREPARED' },
+  'mulai-stok': { dari: ['PENDING'], hasil: 'STOCK_CHECK' },
+  review: { dari: ['STOCK_CHECK'], hasil: 'REVIEW' },
+};
+
+/**
+ * Status hasil sebuah aksi optimistis, atau `null` bila aksi itu tidak boleh
+ * ditambal dari status sekarang.
+ *
+ * `null` bukan kegagalan: artinya halaman tidak menebak, dan hasil sebenarnya
+ * datang dari penyegaran. Pemanggil WAJIB memeriksa `null` sebelum menambal -
+ * memakai nilai cadangan (mis. status tujuan pertama di tabel) akan
+ * mengembalikan baris ke tab yang tidak pernah ia tinggali.
+ */
+export function statusOptimistis(
+  aksi: string,
+  dari: string | null | undefined,
+): StatusPengiriman | null {
+  const aturan = TRANSISI_OPTIMIS[aksi];
+  if (!aturan) return null;
+  if (typeof dari !== 'string') return null;
+  return aturan.dari.includes(dari as StatusPengiriman) ? aturan.hasil : null;
+}
+
+/**
+ * Status "sebelum" untuk gulung balik, atau `null` bila aksi itu tidak boleh
+ * ditambal dari status sekarang.
+ *
+ * Gulung balik memakai status AWAL yang benar-benar sedang ditampilkan, bukan
+ * status "sebelum" pertama di tabel. Aksi yang sah dari dua status (`batal`:
+ * ISSUED dan CHECKED) akan mengembalikan baris ke status yang salah kalau
+ * gulung baliknya dikarang dari tabel - dan baris itu tampak seperti tidak
+ * pernah berpindah.
+ */
+export function statusSebelumOptimistis(
+  aksi: string,
+  dari: string | null | undefined,
+): StatusPengiriman | null {
+  const aturan = TRANSISI_OPTIMIS[aksi];
+  if (!aturan) return null;
+  if (typeof dari !== 'string') return null;
+  return aturan.dari.includes(dari as StatusPengiriman) ? (dari as StatusPengiriman) : null;
+}
+
 /** Label yang dibaca petugas. Ditulis sebagai frasa kerja, bukan nama kolom. */
 export const LABEL_STATUS: Record<StatusPengiriman, string> = {
   PENDING: 'Baru Masuk',

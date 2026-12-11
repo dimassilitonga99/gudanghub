@@ -20,6 +20,8 @@ import {
   LABEL_STATUS_KOREKSI,
   WARNA_STATUS_KOREKSI,
   formatSelisih,
+  statusOptimistis,
+  statusSebelumOptimistis,
   type StatusPengiriman,
 } from '@/lib/pengiriman';
 import {
@@ -378,6 +380,34 @@ export default function PengirimanDetail() {
     [ubah],
   );
 
+  /**
+   * Pasangan `tambal`/`gulungBalik` untuk satu aksi, diambil dari tabel murni
+   * `TRANSISI_OPTIMIS`.
+   *
+   * Status "sebelum" dibaca dari status yang SEDANG ditampilkan, bukan dari
+   * tabel: aksi yang sah dari dua status (`batal`: ISSUED dan CHECKED) akan
+   * mengembalikan baris ke status yang salah kalau gulung baliknya dikarang dari
+   * tabel, dan baris itu tampak seperti tidak pernah berpindah.
+   *
+   * Bila aksi itu tidak boleh ditambal dari status sekarang (`statusOptimistis`
+   * mengembalikan null), TIDAK ada tambalan sama sekali: halaman menunggu
+   * penyegaran. Menambal dengan tebakan cadangan justru menampilkan hasil yang
+   * mungkin salah.
+   */
+  const tambalanOptimistis = useCallback(
+    (aksi: string) => {
+      const sekarang = data?.order?.status ?? null;
+      const hasil = statusOptimistis(aksi, sekarang);
+      const sebelum = statusSebelumOptimistis(aksi, sekarang);
+      if (!hasil || !sebelum) return {};
+      return {
+        tambal: () => tambalStatusOrder(hasil),
+        gulungBalik: () => tambalStatusOrder(sebelum),
+      };
+    },
+    [data, tambalStatusOrder],
+  );
+
   // Tombol "Muat ulang isian": satu-satunya jalan sah membuang isian yang belum
   // disimpan, dan hanya lewat persetujuan eksplisit pengguna. Penyegaran biasa
   // di kepala halaman TIDAK menyentuh isian.
@@ -468,12 +498,12 @@ export default function PengirimanDetail() {
       'batal',
       () => apiPengiriman.batalDokumen(orderId, isi),
       {
-        // Tombol "Batalkan Dokumen" hanya dirender saat ISSUED (JSX:
-        // `data.order.status === 'ISSUED' && bolehTerbitkan`). Rantai status di
-        // server juga hanya mengizinkan ISSUED -> PREPARED untuk pembatalan
-        // (`status.js` baris 74), jadi ISSUED satu-satunya status "sebelum".
-        tambal: () => tambalStatusOrder('PREPARED'),
-        gulungBalik: () => tambalStatusOrder('ISSUED'),
+        // Status tujuan dan status gulung balik diambil dari tabel murni
+        // `TRANSISI_OPTIMIS` (lib/pengiriman.ts), bukan ditulis ulang di sini.
+        // Sebelumnya kelima handler di halaman ini masing-masing menulis
+        // pasangannya sendiri, dan salinan yang salah tidak menimbulkan galat -
+        // baris hanya berpindah tab lalu berkedip kembali.
+        ...tambalanOptimistis('batal-dokumen'),
         sukses: 'Dokumen dibatalkan.',
       },
       efek,
@@ -639,12 +669,7 @@ export default function PengirimanDetail() {
       'siapkan',
       () => apiPengiriman.siapkan(orderId),
       {
-        // Tombol "Tandai Barang Siap" hanya dirender saat APPROVED (JSX:
-        // `data.order.status === 'APPROVED' && (peran === 'picker' ||
-        // bolehTerbitkan)`), dan `status.js` baris 67 hanya mengizinkan
-        // APPROVED -> PREPARED.
-        tambal: () => tambalStatusOrder('PREPARED'),
-        gulungBalik: () => tambalStatusOrder('APPROVED'),
+        ...tambalanOptimistis('siapkan'),
         sukses: 'Barang ditandai siap di gudang.',
       },
       efek,
@@ -688,11 +713,7 @@ export default function PengirimanDetail() {
       'mulai-stok',
       () => apiPengiriman.mulaiStok(orderId),
       {
-        // Tombol "Mulai Periksa Stok" hanya dirender saat PENDING (JSX:
-        // `data.order.status === 'PENDING' && bolehLapor`), dan `status.js`
-        // baris 63 hanya mengizinkan PENDING -> STOCK_CHECK.
-        tambal: () => tambalStatusOrder('STOCK_CHECK'),
-        gulungBalik: () => tambalStatusOrder('PENDING'),
+        ...tambalanOptimistis('mulai-stok'),
         sukses: 'Pemeriksaan stok dimulai. Isi laporan tiap baris.',
       },
       efek,
@@ -809,11 +830,7 @@ export default function PengirimanDetail() {
       'review',
       () => apiPengiriman.review(orderId, keputusan),
       {
-        // Tombol "Simpan Keputusan" hanya dirender saat STOCK_CHECK (JSX:
-        // `data.order.status === 'STOCK_CHECK' && bolehReview`), dan `status.js`
-        // baris 65 hanya mengizinkan STOCK_CHECK -> REVIEW.
-        tambal: () => tambalStatusOrder('REVIEW'),
-        gulungBalik: () => tambalStatusOrder('STOCK_CHECK'),
+        ...tambalanOptimistis('review'),
         sukses: 'Keputusan tersimpan. Order menunggu persetujuan cabang.',
       },
       efek,
@@ -828,11 +845,7 @@ export default function PengirimanDetail() {
       'setujui',
       () => apiPengiriman.setujuiRevisi(orderId),
       {
-        // Tombol "Setujui Revisi" hanya dirender saat REVIEW dan peran cabang
-        // (JSX: `data.order.status === 'REVIEW' && peran === 'cabang'`), dan
-        // `status.js` baris 66 hanya mengizinkan REVIEW -> APPROVED.
-        tambal: () => tambalStatusOrder('APPROVED'),
-        gulungBalik: () => tambalStatusOrder('REVIEW'),
+        ...tambalanOptimistis('setujui-revisi'),
         sukses: 'Revisi disetujui.',
       },
       efek,

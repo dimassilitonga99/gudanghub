@@ -29,6 +29,8 @@ import {
   TAHAP_TAB,
   tambalDokumen,
   tambalStatus,
+  statusOptimistis,
+  statusSebelumOptimistis,
   type DokumenServer,
   type StatusPengiriman,
 } from '@/lib/pengiriman';
@@ -87,6 +89,30 @@ function tambalDaftarStatus(
   return {
     pengiriman: tambalStatus(dasar.pengiriman, id, status),
     items: dasar.items,
+  };
+}
+
+/**
+ * Pasangan `tambal`/`gulungBalik` untuk satu aksi pada satu baris, diambil dari
+ * tabel murni `TRANSISI_OPTIMIS`.
+ *
+ * Status "sebelum" dibaca dari baris yang SEDANG ditampilkan, bukan dari tabel:
+ * gulung balik yang dikarang dari tabel akan mengembalikan baris ke status yang
+ * tidak pernah ia tinggali. Bila aksi itu tidak boleh ditambal dari status
+ * sekarang, TIDAK ada tambalan - halaman menunggu penyegaran.
+ */
+function tambalanBaris(
+  ubah: (fn: (lama: DaftarLengkap | undefined) => DaftarLengkap | undefined) => void,
+  id: string,
+  statusSekarang: string | null | undefined,
+  aksi: string,
+) {
+  const hasil = statusOptimistis(aksi, statusSekarang);
+  const sebelum = statusSebelumOptimistis(aksi, statusSekarang);
+  if (!hasil || !sebelum) return {};
+  return {
+    tambal: () => ubah((lama) => tambalDaftarStatus(lama, id, hasil)),
+    gulungBalik: () => ubah((lama) => tambalDaftarStatus(lama, id, sebelum)),
   };
 }
 
@@ -384,13 +410,12 @@ export default function Pengiriman() {
   // boleh ditambal - status "sebelum" yang salah akan mengembalikan baris ke tab
   // yang tidak pernah ia tinggali.
   const aksiSiapkan = async (id: string) => {
+    const baris = data?.pengiriman.find((p) => p.id === id);
     await jalankanAksi(
       'siapkan-' + id,
       () => apiPengiriman.siapkan(id),
       {
-        // Tombol "Tandai Siap" hanya dirender saat status APPROVED.
-        tambal: () => ubah((lama) => tambalDaftarStatus(lama, id, 'PREPARED')),
-        gulungBalik: () => ubah((lama) => tambalDaftarStatus(lama, id, 'APPROVED')),
+        ...tambalanBaris(ubah, id, baris?.status, 'siapkan'),
         sukses: 'Barang ditandai siap di gudang.',
       },
       efek,
@@ -398,13 +423,12 @@ export default function Pengiriman() {
   };
 
   const aksiSetujui = async (id: string) => {
+    const baris = data?.pengiriman.find((p) => p.id === id);
     await jalankanAksi(
       'setujui-' + id,
       () => apiPengiriman.setujuiRevisi(id),
       {
-        // Tombol "Setujui Revisi" hanya dirender saat status REVIEW.
-        tambal: () => ubah((lama) => tambalDaftarStatus(lama, id, 'APPROVED')),
-        gulungBalik: () => ubah((lama) => tambalDaftarStatus(lama, id, 'REVIEW')),
+        ...tambalanBaris(ubah, id, baris?.status, 'setujui-revisi'),
         sukses: 'Revisi disetujui. Order lanjut disiapkan.',
       },
       efek,
@@ -496,17 +520,12 @@ export default function Pengiriman() {
       toastError('Alasan pembatalan minimal 10 karakter.');
       return;
     }
+    const baris = data?.pengiriman.find((p) => p.id === id);
     await jalankanAksi(
       'batal-' + id,
       () => apiPengiriman.batalDokumen(id, isi),
       {
-        // Tombol "Batalkan Dokumen" hanya dirender saat status ISSUED (lihat
-        // JSX-nya: `d.status === 'ISSUED' && bolehTerbitkan`). Rantai status di
-        // server juga hanya mengizinkan ISSUED -> PREPARED untuk pembatalan
-        // (`status.js`: REVISI_DOKUMEN hanya boleh ke ISSUED), jadi ISSUED adalah
-        // satu-satunya status "sebelum" yang mungkin.
-        tambal: () => ubah((lama) => tambalDaftarStatus(lama, id, 'PREPARED')),
-        gulungBalik: () => ubah((lama) => tambalDaftarStatus(lama, id, 'ISSUED')),
+        ...tambalanBaris(ubah, id, baris?.status, 'batal-dokumen'),
         sukses: 'Dokumen dibatalkan. Order kembali ke tahap disiapkan.',
       },
       efek,
