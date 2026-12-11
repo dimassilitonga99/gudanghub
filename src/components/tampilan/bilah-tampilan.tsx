@@ -24,9 +24,9 @@ import {
 import { cn } from '@/lib/utils';
 import {
   MODE_TAMPIL,
-  type ArahUrut,
   type KunciUrut,
   type ModeTampil,
+  type NilaiBilah,
 } from '@/lib/tampilan';
 
 export interface OpsiCabang {
@@ -34,13 +34,12 @@ export interface OpsiCabang {
   readonly nama: string;
 }
 
-export interface NilaiBilahTampilan {
-  readonly mode: ModeTampil;
-  readonly kunciUrut: KunciUrut;
-  readonly arah: ArahUrut;
-  readonly cari: string;
-  readonly cabang: string;
-}
+/**
+ * Nilai bilah berasal dari lib/tampilan.ts (satu sumber), bukan didefinisikan
+ * ulang di sini: dua bentuk untuk satu nilai cepat menyimpang, dan halaman yang
+ * mengirim bentuk yang salah ke server tidak akan menimbulkan error TypeScript.
+ */
+export type NilaiBilahTampilan = NilaiBilah;
 
 export interface BilahTampilanProps {
   readonly nilai: NilaiBilahTampilan;

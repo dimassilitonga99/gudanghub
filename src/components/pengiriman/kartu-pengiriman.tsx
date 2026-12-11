@@ -64,6 +64,13 @@ export interface KartuPengirimanProps {
   readonly dokumenBaru?: DokumenServer;
   readonly bukaTerbit: boolean;
   readonly formTruk: FormTruk;
+  /**
+   * Id aksi yang boleh tampil untuk baris ini, sudah disaring status + peran +
+   * preferensi pengguna (`susunAksi`). Dihitung PEMANGGIL, bukan di sini:
+   * keputusan bercabang yang tinggal di dalam JSX tidak bisa diuji tanpa
+   * merender seluruh halaman.
+   */
+  readonly aksiTampil: readonly string[];
   readonly onUbahTruk: (perubahan: Partial<FormTruk>) => void;
   readonly onBuka: (id: string) => void;
   readonly onSiapkan: (id: string) => void;
@@ -82,6 +89,7 @@ export function KartuPengiriman({
   dokumenBaru,
   bukaTerbit,
   formTruk,
+  aksiTampil,
   onUbahTruk,
   onBuka,
   onSiapkan,
@@ -168,46 +176,69 @@ export function KartuPengiriman({
               Detail
             </Button>
 
-            {d.status === 'APPROVED' && (peran === 'picker' || bolehTerbitkan) && (
-              <Button
-                size="sm"
-                disabled={sedangProses.has('siapkan-' + id)}
-                onClick={() => onSiapkan(id)}
-              >
-                <Icon name="box" size={14} className="mr-1.5" />
-                Tandai Siap
-              </Button>
-            )}
-
-            {d.status === 'REVIEW' && peran === 'cabang' && (
-              <Button
-                size="sm"
-                disabled={sedangProses.has('setujui-' + id)}
-                onClick={() => onSetujui(id)}
-              >
-                <Icon name="check-circle" size={14} className="mr-1.5" />
-                Setujui Revisi
-              </Button>
-            )}
-
-            {d.status === 'PREPARED' && bolehTerbitkan && (
-              <Button size="sm" onClick={() => onToggleTerbit(id)}>
-                <Icon name="file" size={14} className="mr-1.5" />
-                {bukaTerbit ? 'Tutup' : 'Terbitkan Dokumen'}
-              </Button>
-            )}
-
-            {d.status === 'ISSUED' && bolehTerbitkan && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={sedangProses.has('batal-' + id)}
-                onClick={() => onBatalDokumen(id)}
-              >
-                <Icon name="circle-xmark" size={14} className="mr-1.5" />
-                Batalkan Dokumen
-              </Button>
-            )}
+            {/* Tombol aksi dirender MENURUT `aksiTampil`, sehingga urutan yang
+                dipilih pengguna di preferensi benar-benar terlihat. Peta di
+                bawah memetakan id -> elemen; id yang tidak ada di peta tidak
+                dirender sama sekali. */}
+            {aksiTampil.map((aksiId) => {
+              if (aksiId === 'siapkan') {
+                if (!(d.status === 'APPROVED' && (peran === 'picker' || bolehTerbitkan))) {
+                  return null;
+                }
+                return (
+                  <Button
+                    key={aksiId}
+                    size="sm"
+                    disabled={sedangProses.has('siapkan-' + id)}
+                    onClick={() => onSiapkan(id)}
+                  >
+                    <Icon name="box" size={14} className="mr-1.5" />
+                    Tandai Siap
+                  </Button>
+                );
+              }
+              if (aksiId === 'setujui-revisi') {
+                if (!(d.status === 'REVIEW' && peran === 'cabang')) return null;
+                return (
+                  <Button
+                    key={aksiId}
+                    size="sm"
+                    disabled={sedangProses.has('setujui-' + id)}
+                    onClick={() => onSetujui(id)}
+                  >
+                    <Icon name="check-circle" size={14} className="mr-1.5" />
+                    Setujui Revisi
+                  </Button>
+                );
+              }
+              if (aksiId === 'terbitkan') {
+                if (!(d.status === 'PREPARED' && bolehTerbitkan)) return null;
+                return (
+                  <Button key={aksiId} size="sm" onClick={() => onToggleTerbit(id)}>
+                    <Icon name="file" size={14} className="mr-1.5" />
+                    {bukaTerbit ? 'Tutup' : 'Terbitkan Dokumen'}
+                  </Button>
+                );
+              }
+              if (aksiId === 'batal-dokumen') {
+                if (!(d.status === 'ISSUED' && bolehTerbitkan)) return null;
+                return (
+                  <Button
+                    key={aksiId}
+                    variant="outline"
+                    size="sm"
+                    disabled={sedangProses.has('batal-' + id)}
+                    onClick={() => onBatalDokumen(id)}
+                  >
+                    <Icon name="circle-xmark" size={14} className="mr-1.5" />
+                    Batalkan Dokumen
+                  </Button>
+                );
+              }
+              // Aksi yang dikenal `AKSI_SAH` tetapi tidak punya tombol di kartu
+              // ini (mis. `periksa` milik halaman detail) tidak dirender.
+              return null;
+            })}
           </div>
         </div>
 

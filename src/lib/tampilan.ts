@@ -354,7 +354,11 @@ export const AKSI_SAH: readonly DefinisiAksi[] = [
   { id: 'lapor-stok', label: 'Lapor Stok', status: ['PENDING', 'STOCK_CHECK'], roles: ['picker', 'admin'], wajib: false },
   { id: 'putuskan', label: 'Putuskan Selisih', status: ['STOCK_CHECK'], roles: ['admin'], wajib: true },
   { id: 'setujui-revisi', label: 'Setujui Revisi', status: ['REVIEW'], roles: ['cabang'], wajib: false },
-  { id: 'siapkan', label: 'Siapkan Barang', status: ['APPROVED'], roles: ['admin'], wajib: false },
+  // `picker` ikut, bukan hanya admin: rute API `POST /:orderId/siapkan` membuka
+  // untuk `['picker','admin']`, dan picker-lah yang berada di gudang. Daftar
+  // peran di sini WAJIB mencerminkan rute yang sebenarnya - kalau lebih sempit,
+  // tombol yang sah hilang dari layar tanpa pesan apa pun.
+  { id: 'siapkan', label: 'Siapkan Barang', status: ['APPROVED'], roles: ['admin', 'picker'], wajib: false },
   { id: 'terbitkan', label: 'Terbitkan Dokumen', status: ['PREPARED'], roles: ['admin'], wajib: false },
   { id: 'batal-dokumen', label: 'Batalkan Dokumen', status: ['ISSUED', 'CHECKED'], roles: ['admin'], wajib: false },
   { id: 'periksa', label: 'Periksa Fisik', status: ['ISSUED'], roles: ['checker', 'admin'], wajib: true },
@@ -366,9 +370,154 @@ export const AKSI_SAH: readonly DefinisiAksi[] = [
 export const ID_AKSI_SAH: readonly string[] = AKSI_SAH.map((a) => a.id);
 export const ID_AKSI_WAJIB: readonly string[] = AKSI_SAH.filter((a) => a.wajib).map((a) => a.id);
 
+// ---------------------------------------------------------------------------
+// Bilah tampilan: nilai, bawaan, dan pemetaan dari preferensi server
+// ---------------------------------------------------------------------------
+
+/**
+ * Nilai bilah tampilan seperti yang dipakai halaman.
+ *
+ * `cari` sengaja TIDAK disimpan di server: ia kata kunci sesaat, bukan
+ * preferensi. Menyimpannya berarti pengguna membuka halaman dan mendapati
+ * daftar tersaring oleh pencarian yang ia ketik kemarin, tanpa cara tahu
+ * mengapa barisnya hilang.
+ */
+export interface NilaiBilah {
+  readonly mode: ModeTampil;
+  readonly kunciUrut: KunciUrut;
+  readonly arah: ArahUrut;
+  readonly cari: string;
+  readonly cabang: string;
+}
+
+export const BILAH_BAWAAN: NilaiBilah = Object.freeze({
+  mode: 'runtut',
+  kunciUrut: 'tanggal',
+  arah: 'turun',
+  cari: '',
+  cabang: 'semua',
+});
+
+/** Bentuk preferensi tampilan yang dikirim server (`GET /tampilan/preferensi`). */
+export interface PreferensiTampilanServer {
+  readonly mode?: unknown;
+  readonly urut?: unknown;
+  readonly arah?: unknown;
+  readonly aksiTersembunyi?: unknown;
+  readonly aksiUrutan?: unknown;
+  readonly filterCabang?: unknown;
+  /** Id cabang yang ada di master. Hanya dikirim untuk admin. */
+  readonly cabangSah?: unknown;
+  /** Cabang yang berlaku bagi peran terbatas. */
+  readonly cabangBerlaku?: unknown;
+  /** Daftar pilihan sah - dipakai bilah supaya klien tidak menyimpan salinan. */
+  readonly semuaMode?: unknown;
+  readonly aksiSah?: unknown;
+  readonly aksiWajib?: unknown;
+}
+
+/**
+ * Terjemahkan preferensi server menjadi nilai bilah.
+ *
+ * Nilai yang TIDAK DIKENAL jatuh ke bawaan SATU PER SATU, bukan seluruh objek
+ * dibuang. Alasannya: server yang lebih baru boleh menambah mode yang belum
+ * dikenal klien ini, dan pengguna tetap layak mendapat urutan serta filternya.
+ *
+ * `filterCabang` berisi lebih dari satu cabang tidak bisa diwakili satu
+ * pemilih. Dalam kasus itu bilah memakai cabang PERTAMA yang sah dan sisanya
+ * diabaikan - menampilkan "semua" akan menampilkan lebih banyak baris daripada
+ * yang dipilih pengguna, dan itu pelanggaran izin baca yang diingat.
+ */
+export function bilahDariPreferensi(
+  pref: PreferensiTampilanServer | null | undefined,
+  cabangSah?: readonly string[],
+): NilaiBilah {
+  const p = pref && typeof pref === 'object' ? pref : {};
+
+  const mode = modeSah(p.mode) ?? BILAH_BAWAAN.mode;
+
+  const urutMentah = typeof p.urut === 'string' ? p.urut.trim() : '';
+  const kunciUrut: KunciUrut = KUNCI_URUT_SAH.includes(urutMentah)
+    ? (urutMentah as KunciUrut)
+    : BILAH_BAWAAN.kunciUrut;
+
+  const arahMentah = typeof p.arah === 'string' ? p.arah.trim() : '';
+  const arah: ArahUrut = ARAH_URUT_SAH.includes(arahMentah)
+    ? (arahMentah as ArahUrut)
+    : BILAH_BAWAAN.arah;
+
+  const filter = Array.isArray(p.filterCabang)
+    ? p.filterCabang.map((x) => String(x ?? '').trim().toUpperCase()).filter(Boolean)
+    : [];
+  const sah = Array.isArray(cabangSah)
+    ? new Set(cabangSah.map((x) => String(x ?? '').trim().toUpperCase()))
+    : null;
+  const cabang =
+    filter.find((id) => (sah ? sah.has(id) : true)) ?? BILAH_BAWAAN.cabang;
+
+  return { ...BILAH_BAWAAN, mode, kunciUrut, arah, cabang };
+}
+
+/** Kebalikan dari `bilahDariPreferensi`: nilai bilah -> muatan PATCH. */
+export function preferensiDariBilah(bilah: NilaiBilah): {
+  mode: string;
+  urut: string;
+  arah: string;
+  filterCabang: string[];
+} {
+  const b = bilah && typeof bilah === 'object' ? bilah : BILAH_BAWAAN;
+  return {
+    mode: modeSah(b.mode) ?? BILAH_BAWAAN.mode,
+    urut: KUNCI_URUT_SAH.includes(String(b.kunciUrut)) ? b.kunciUrut : BILAH_BAWAAN.kunciUrut,
+    arah: ARAH_URUT_SAH.includes(String(b.arah)) ? b.arah : BILAH_BAWAAN.arah,
+    filterCabang:
+      typeof b.cabang === 'string' && b.cabang !== 'semua' ? [b.cabang.toUpperCase()] : [],
+  };
+}
+
+/**
+ * Id aksi yang BENAR-BENAR tersedia untuk satu baris.
+ *
+ * Hanya id yang lolos ketiga syarat: status baris ada di daftar status aksi itu,
+ * peran pengguna ada di daftar perannya, dan aksinya dikenal. `susunAksi` lalu
+ * menyaring lagi dengan preferensi pengguna.
+ *
+ * Dihitung di sini, bukan di dalam JSX, karena keputusan bercabang yang tinggal
+ * di JSX tidak bisa diuji tanpa merender halaman.
+ */
+export function aksiTersedia(
+  status: string,
+  peran: string,
+  tambahan?: readonly string[],
+): string[] {
+  const hasil = AKSI_SAH.filter(
+    (a) => a.status.includes(status) && a.roles.includes(peran),
+  ).map((a) => a.id);
+  // Aksi di luar tabel status/peran (mis. tombol yang hanya boleh muncul untuk
+  // admin pada satu status khusus) tetap bisa ditambahkan pemanggil.
+  for (const id of Array.isArray(tambahan) ? tambahan : []) {
+    if (ID_AKSI_SAH.includes(id) && !hasil.includes(id)) hasil.push(id);
+  }
+  return hasil;
+}
+
+
 export interface PreferensiAksi {
   readonly aksiTersembunyi?: readonly string[];
   readonly aksiUrutan?: readonly string[];
+}
+
+/** Ambil bagian preferensi yang mengatur tombol aksi, dengan tipe yang aman. */
+export function preferensiAksiDari(
+  pref: PreferensiTampilanServer | null | undefined,
+): PreferensiAksi {
+  const p = pref && typeof pref === 'object' ? pref : {};
+  const teks = (nilai: unknown): string[] =>
+    Array.isArray(nilai) ? nilai.filter((x): x is string => typeof x === 'string') : [];
+  return {
+    aksiTersembunyi: teks(p.aksiTersembunyi),
+    aksiUrutan: teks(p.aksiUrutan),
+  };
 }
 
 /**

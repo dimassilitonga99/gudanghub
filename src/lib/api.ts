@@ -1120,6 +1120,35 @@ export const dashboard = {
 };
 
 // ── rekap dan arsip ────────────────────────────────────────────────────
+// ── preferensi tampilan daftar ──────────────────────────────────────────
+//
+// Disimpan di server, bukan `localStorage`: yang diatur di sini adalah tombol
+// aksi mana yang TAMPIL, dan server wajib bisa menolak nilai yang berbahaya
+// (mis. menyembunyikan `putuskan`). Preferensi juga harus ikut dari ponsel ke
+// desktop.
+//
+// `cache: false` disengaja: preferensi yang dibaca dari cache setelah disimpan
+// akan menampilkan nilai LAMA, dan pengguna mengira simpanannya gagal.
+export const tampilan = {
+  preferensi(): Promise<ApiResult> {
+    return callApi('getPreferensiTampilan', {}, { dedupe: false, cache: false, timeout: 30000 });
+  },
+  simpanPreferensi(data: {
+    mode: string;
+    urut: string;
+    arah: string;
+    aksiTersembunyi: string[];
+    aksiUrutan: string[];
+    filterCabang: string[];
+  }): Promise<ApiResult> {
+    return callApi('simpanPreferensiTampilan', data, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+};
+
 export const rekap = {
   susun(jenis: string, dari: string, sampai: string, cabang?: string): Promise<ApiResult> {
     return callApi('getRekap', { jenis, dari, sampai, cabang }, {

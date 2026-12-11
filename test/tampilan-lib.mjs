@@ -591,8 +591,209 @@ tes('saringBarisTampil tidak mengubah larik masukan', () => {
 });
 
 // ---------------------------------------------------------------------------
-// normalDaftar
+// bilahDariPreferensi / preferensiDariBilah / aksiTersedia
 // ---------------------------------------------------------------------------
+tes('bilahDariPreferensi: preferensi kosong -> bawaan utuh', () => {
+  for (const asing of [null, undefined, {}, 'x', 0, true, []]) {
+    assert.deepEqual(m.bilahDariPreferensi(asing), m.BILAH_BAWAAN);
+  }
+});
+
+tes('bilahDariPreferensi: nilai sah dipakai apa adanya', () => {
+  const b = m.bilahDariPreferensi({
+    mode: 'per-item',
+    urut: 'nota',
+    arah: 'naik',
+    filterCabang: ['CB004'],
+  });
+  assert.equal(b.mode, 'per-item');
+  assert.equal(b.kunciUrut, 'nota');
+  assert.equal(b.arah, 'naik');
+  assert.equal(b.cabang, 'CB004');
+  // `cari` TIDAK pernah datang dari server: kata kunci sesaat, bukan preferensi.
+  assert.equal(b.cari, '');
+});
+
+tes('bilahDariPreferensi: `cari` dari server DIBUANG, bukan diteruskan', () => {
+  // Cacat yang dijaga: kata kunci pencarian yang tersimpan membuat pengguna
+  // membuka halaman besok dengan daftar tersaring oleh pencarian kemarin, tanpa
+  // cara tahu mengapa barisnya hilang. Server tidak mengirimnya, tetapi nilai
+  // asing dari server yang lebih baru tidak boleh bocor ke layar.
+  const b = m.bilahDariPreferensi({ cari: 'kursi', mode: 'runtut' });
+  assert.equal(b.cari, '');
+});
+
+tes('bilahDariPreferensi: nilai asing jatuh ke bawaan SATU PER SATU', () => {
+  // Seluruh objek TIDAK boleh dibuang: server yang lebih baru boleh menambah
+  // mode yang belum dikenal klien ini, dan pengguna tetap layak mendapat
+  // urutan serta filternya.
+  const b = m.bilahDariPreferensi({ mode: 'per-minggu', urut: 'harga', arah: 'menyamping' });
+  assert.equal(b.mode, 'runtut');
+  assert.equal(b.kunciUrut, 'tanggal');
+  assert.equal(b.arah, 'turun');
+  const c = m.bilahDariPreferensi({ mode: 'per-minggu', urut: 'nota', arah: 'naik' });
+  assert.equal(c.mode, 'runtut', 'mode asing menyeret urutan yang sah');
+  assert.equal(c.kunciUrut, 'nota', 'urutan yang sah ikut dibuang');
+  assert.equal(c.arah, 'naik');
+});
+
+tes('bilahDariPreferensi: filter cabang di luar daftar sah diabaikan', () => {
+  // Menyaring dengan cabang yang tidak ada menghasilkan layar kosong yang
+  // terlihat seperti "tidak ada data".
+  const b = m.bilahDariPreferensi({ filterCabang: ['CB999'] }, ['CB001', 'CB004']);
+  assert.equal(b.cabang, 'semua');
+  const c = m.bilahDariPreferensi({ filterCabang: ['CB999', 'CB004'] }, ['CB001', 'CB004']);
+  assert.equal(c.cabang, 'CB004', 'cabang sah sesudah yang asing tidak dipakai');
+});
+
+tes('bilahDariPreferensi: filter cabang diperlakukan tanpa beda huruf besar-kecil', () => {
+  const b = m.bilahDariPreferensi({ filterCabang: ['cb004'] }, ['CB004']);
+  assert.equal(b.cabang, 'CB004');
+});
+
+tes('preferensiDariBilah: nilai bilah -> muatan PATCH', () => {
+  const p = m.preferensiDariBilah({
+    mode: 'per-tanggal',
+    kunciUrut: 'cabang',
+    arah: 'naik',
+    cari: 'kursi',
+    cabang: 'cb004',
+  });
+  assert.deepEqual(p, {
+    mode: 'per-tanggal',
+    urut: 'cabang',
+    arah: 'naik',
+    filterCabang: ['CB004'],
+  });
+});
+
+tes('preferensiDariBilah: "semua" menjadi filter KOSONG, bukan ["semua"]', () => {
+  // `["semua"]` akan ditolak server sebagai cabang tak dikenal, dan seluruh
+  // simpanan preferensi gagal hanya karena pengguna memilih "Semua cabang".
+  const p = m.preferensiDariBilah({ ...m.BILAH_BAWAAN, cabang: 'semua' });
+  assert.deepEqual(p.filterCabang, []);
+});
+
+tes('preferensiDariBilah: masukan asing menjadi muatan bawaan yang sah', () => {
+  for (const asing of [null, undefined, 'x', 0, {}]) {
+    const p = m.preferensiDariBilah(asing);
+    assert.equal(p.mode, 'runtut');
+    assert.equal(p.urut, 'tanggal');
+    assert.equal(p.arah, 'turun');
+    assert.deepEqual(p.filterCabang, []);
+  }
+});
+
+tes('preferensiDariBilah + bilahDariPreferensi: bolak-balik menghasilkan nilai yang sama', () => {
+  const awal = {
+    mode: 'per-bulan',
+    kunciUrut: 'nota',
+    arah: 'naik',
+    cari: '',
+    cabang: 'CB001',
+  };
+  const balik = m.bilahDariPreferensi(m.preferensiDariBilah(awal), ['CB001']);
+  assert.deepEqual(balik, awal);
+});
+
+tes('aksiTersedia: hanya aksi untuk status DAN peran itu', () => {
+  // Kendali positif dulu: APPROVED + admin memang menghasilkan `siapkan`.
+  const admin = m.aksiTersedia('APPROVED', 'admin');
+  assert.ok(admin.includes('siapkan'), 'siapkan hilang untuk admin APPROVED');
+  assert.ok(!admin.includes('setujui-revisi'), 'aksi peran lain ikut muncul');
+  assert.ok(!admin.includes('terbitkan'), 'aksi status lain ikut muncul');
+  // Kendali negatif: peran tanpa aksinya mendapat daftar kosong.
+  assert.deepEqual(m.aksiTersedia('APPROVED', 'checker'), []);
+});
+
+tes('aksiTersedia: peran asing tidak mendapat aksi apa pun', () => {
+  for (const peran of ['', 'Admin', 'admin ', 'root', null, undefined]) {
+    assert.deepEqual(m.aksiTersedia('APPROVED', peran), [], 'peran ' + JSON.stringify(peran));
+  }
+});
+
+tes('aksiTersedia: picker tetap mendapat `siapkan` di APPROVED', () => {
+  // Rute API `POST /:orderId/siapkan` membuka untuk picker DAN admin. Daftar
+  // peran yang lebih sempit dari rutenya membuat tombol yang sah hilang dari
+  // layar picker tanpa pesan apa pun.
+  assert.ok(
+    m.aksiTersedia('APPROVED', 'picker').includes('siapkan'),
+    'picker kehilangan tombol Tandai Siap',
+  );
+});
+
+tes('aksiTersedia: daftar peran tiap aksi mencerminkan rute API', () => {
+  // Kendali positif: tabelnya tidak kosong dan tiap entri punya peran.
+  assert.ok(m.AKSI_SAH.length >= 10, 'AKSI_SAH menyusut: ' + m.AKSI_SAH.length);
+  for (const a of m.AKSI_SAH) {
+    assert.ok(a.roles.length > 0, 'aksi ' + a.id + ' tidak punya peran');
+    assert.ok(a.status.length > 0, 'aksi ' + a.id + ' tidak punya status');
+  }
+  // Pasangan status+peran yang benar-benar dibuka rute API.
+  const HARUS = [
+    ['siapkan', 'APPROVED', 'admin'],
+    ['siapkan', 'APPROVED', 'picker'],
+    ['terbitkan', 'PREPARED', 'admin'],
+    ['periksa', 'ISSUED', 'checker'],
+    ['periksa', 'ISSUED', 'admin'],
+    ['berangkat', 'CHECKED', 'admin'],
+    ['buka-kembali', 'COMPLETED', 'cabang'],
+    ['setujui-revisi', 'REVIEW', 'cabang'],
+    ['putuskan', 'STOCK_CHECK', 'admin'],
+  ];
+  for (const [id, status, peran] of HARUS) {
+    assert.ok(
+      m.aksiTersedia(status, peran).includes(id),
+      id + ' hilang untuk ' + peran + ' pada ' + status,
+    );
+  }
+});
+
+tes('preferensiAksiDari: hanya id teks yang lolos, bukan larik utuh', () => {
+  const p = m.preferensiAksiDari({
+    aksiTersembunyi: ['terbitkan', 7, null, 'periksa'],
+    aksiUrutan: ['siapkan', {}],
+  });
+  assert.deepEqual(p.aksiTersembunyi, ['terbitkan', 'periksa']);
+  assert.deepEqual(p.aksiUrutan, ['siapkan']);
+});
+
+tes('preferensiAksiDari: masukan asing menjadi larik kosong', () => {
+  for (const asing of [null, undefined, 'x', 0, [], { aksiTersembunyi: 'x' }]) {
+    const p = m.preferensiAksiDari(asing);
+    assert.deepEqual(p.aksiTersembunyi, []);
+    assert.deepEqual(p.aksiUrutan, []);
+  }
+});
+
+tes('preferensiAksiDari + susunAksi: preferensi tersembunyi benar-benar menyembunyikan', () => {
+  const tersedia = m.aksiTersedia('APPROVED', 'admin');
+  assert.ok(tersedia.includes('siapkan'), 'kendali positif gagal: siapkan tidak tersedia');
+  const tampil = m.susunAksi(tersedia, m.preferensiAksiDari({ aksiTersembunyi: ['siapkan'] }));
+  assert.deepEqual(tampil, [], 'aksi yang disembunyikan masih tampil');
+  // Dan aksi wajib TETAP tampil walau diminta disembunyikan.
+  const wajib = m.susunAksi(
+    m.aksiTersedia('ISSUED', 'admin'),
+    m.preferensiAksiDari({ aksiTersembunyi: ['periksa'] }),
+  );
+  assert.ok(wajib.includes('periksa'), 'aksi wajib ikut tersembunyi');
+});
+
+tes('aksiTersedia: aksi wajib muncul untuk perannya', () => {
+  // `putuskan` adalah satu-satunya jalan keluar dari selisih yang memblokir.
+  assert.ok(m.aksiTersedia('STOCK_CHECK', 'admin').includes('putuskan'));
+  // `periksa` untuk checker dan admin.
+  assert.ok(m.aksiTersedia('ISSUED', 'checker').includes('periksa'));
+  assert.ok(m.aksiTersedia('ISSUED', 'admin').includes('periksa'));
+});
+
+tes('aksiTersedia: tambahan dari pemanggil tetap disaring ke id yang sah', () => {
+  const hasil = m.aksiTersedia('APPROVED', 'admin', ['terbitkan', 'hapus-semua']);
+  assert.ok(hasil.includes('terbitkan'), 'tambahan sah tidak dipakai');
+  assert.ok(!hasil.includes('hapus-semua'), 'id asing ikut masuk');
+});
+
+
 tes('normalDaftar: bentuk LAMA (larik) tetap terbaca, items kosong', () => {
   const h = m.normalDaftar(PENGIRIMAN);
   assert.equal(h.pengiriman.length, PENGIRIMAN.length);

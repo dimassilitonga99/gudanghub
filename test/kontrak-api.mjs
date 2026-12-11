@@ -346,6 +346,143 @@ if (adaApi) {
     assert.match(apiJs, /validasiBukaGembok\(body\.alasan\)/);
   });
 
+  // ── Daftar mode tampilan dan id aksi: DUA SALINAN lintas repo ──
+  //
+  // `AKSI_SAH` dan `MODE_TAMPIL` ada di API (`src/routes/tampilan.js`) DAN di
+  // web (`src/lib/tampilan.ts`). Itu dua salinan untuk satu kebenaran, dan dua
+  // salinan cepat menyimpang - persis kelas cacat yang berulang di proyek ini.
+  //
+  // Akibat menyimpangnya nyata: web menampilkan tombol untuk aksi yang ditolak
+  // server (tombol yang selalu gagal), atau server menerima id yang tidak
+  // pernah bisa dikirim layar (aturan yang tidak menjaga apa pun). Tidak satu
+  // pun menimbulkan galat build.
+  //
+  // Karena itu daftarnya dibandingkan PERSIS, termasuk urutannya: urutan di
+  // API adalah urutan dasar tombol, jadi urutan yang berbeda berarti tombol
+  // berpindah tempat setiap kali halaman dimuat ulang.
+  const KANDIDAT_TAMPILAN = [
+    resolve(akar, '../gudanghub-api/src/routes/tampilan.js'),
+    resolve(akar, '../Documents/gudanghub-api/src/routes/tampilan.js'),
+    resolve(akar, '../../Documents/gudanghub-api/src/routes/tampilan.js'),
+    resolve(akar, '../../gudanghub-api/src/routes/tampilan.js'),
+  ];
+  const adaTampilan = KANDIDAT_TAMPILAN.find((p) => existsSync(p)) || null;
+
+  /**
+   * Badan satu ekspor larik, dari `[` pembuka sampai `]` penutup yang
+   * berpasangan.
+   *
+   * Pencarian `[` dimulai SESUDAH tanda `=`: anotasi tipe di TypeScript juga
+   * memuat `[]` (`readonly DefinisiAksi[]`), dan mengambil `[` pertama akan
+   * membaca anotasi tipe sebagai nilai - hasilnya larik kosong yang membuat
+   * perbandingan "sama" secara hampa.
+   */
+  const blokLarik = (teks, nama) => {
+    const mulai = teks.indexOf('export const ' + nama);
+    assert.ok(mulai >= 0, 'ekspor `' + nama + '` tidak ditemukan');
+    const samadengan = teks.indexOf('=', mulai);
+    assert.ok(samadengan >= 0, 'nilai `' + nama + '` tidak ditemukan');
+    const buka = teks.indexOf('[', samadengan);
+    assert.ok(buka >= 0, 'larik `' + nama + '` tidak ditemukan');
+    let dalam = 0;
+    for (let i = buka; i < teks.length; i++) {
+      if (teks[i] === '[') dalam++;
+      else if (teks[i] === ']') {
+        dalam--;
+        if (dalam === 0) return teks.slice(buka + 1, i);
+      }
+    }
+    throw new Error('larik `' + nama + '` tidak tertutup');
+  };
+
+  /** Semua string ber-kutip-tunggal di dalam sebuah potongan teks. */
+  const stringDi = (potongan) => [...potongan.matchAll(/'([^']*)'/g)].map((x) => x[1]);
+
+  /** Semua nilai `id: '...'` di dalam sebuah potongan teks. */
+  const idDi = (potongan) => [...potongan.matchAll(/\bid:\s*'([^']*)'/g)].map((x) => x[1]);
+
+  if (adaTampilan) {
+    const tampilanJs = readFileSync(adaTampilan, 'utf8');
+    const tampilanTs = readFileSync(resolve(akar, 'src/lib/tampilan.ts'), 'utf8');
+
+    tes('AKSI_SAH web sama PERSIS dengan API, termasuk urutannya', () => {
+      const diApi = stringDi(blokLarik(tampilanJs, 'AKSI_SAH'));
+      const diWeb = idDi(blokLarik(tampilanTs, 'AKSI_SAH'));
+      // Kendali positif: kedua sisi benar-benar terbaca. Tanpa ini, dua larik
+      // kosong akan "sama" dan tesnya lolos secara hampa.
+      assert.ok(diApi.length >= 10, 'AKSI_SAH API terbaca ' + diApi.length + ' id');
+      assert.ok(diWeb.length >= 10, 'AKSI_SAH web terbaca ' + diWeb.length + ' id');
+      const hanyaApi = diApi.filter((a) => !diWeb.includes(a));
+      const hanyaWeb = diWeb.filter((a) => !diApi.includes(a));
+      assert.deepEqual(
+        { hanyaApi, hanyaWeb },
+        { hanyaApi: [], hanyaWeb: [] },
+        'daftar aksi menyimpang antara API dan web',
+      );
+      assert.deepEqual(diWeb, diApi, 'urutan aksi berbeda antara API dan web');
+    });
+
+    tes('MODE_TAMPIL web sama PERSIS dengan API, termasuk urutannya', () => {
+      const diApi = stringDi(blokLarik(tampilanJs, 'MODE_TAMPIL'));
+      const diWeb = idDi(blokLarik(tampilanTs, 'MODE_TAMPIL'));
+      assert.ok(diApi.length >= 5, 'MODE_TAMPIL API terbaca ' + diApi.length + ' mode');
+      assert.ok(diWeb.length >= 5, 'MODE_TAMPIL web terbaca ' + diWeb.length + ' mode');
+      assert.deepEqual(diWeb, diApi, 'daftar mode menyimpang antara API dan web');
+    });
+
+    tes('aksi WAJIB sama PERSIS antara API dan web', () => {
+      const diApi = stringDi(blokLarik(tampilanJs, 'AKSI_WAJIB'));
+      assert.deepEqual([...diApi].sort(), ['periksa', 'putuskan'], 'AKSI_WAJIB API: ' + diApi);
+
+      // Sisi web TIDAK menyimpan larik id wajib: ia menurunkannya dari penanda
+      // `wajib: true` pada tiap aksi. Membaca larik literal di sini akan
+      // "berhasil" dengan larik kosong dan membandingkan dua hal kosong. Yang
+      // dibaca harus sumber turunannya, supaya aksi yang ditandai wajib di web
+      // tetapi tidak di API benar-benar tertangkap.
+      const blokAksi = blokLarik(tampilanTs, 'AKSI_SAH');
+      assert.match(
+        tampilanTs,
+        /ID_AKSI_WAJIB[^=]*=\s*AKSI_SAH\.filter\(\(a\) => a\.wajib\)/,
+        'ID_AKSI_WAJIB web tidak lagi diturunkan dari `wajib: true`',
+      );
+      const wajibWeb = [...blokAksi.matchAll(/\{[^{}]*\bid:\s*'([^']*)'[^{}]*\bwajib:\s*true[^{}]*\}/g)].map(
+        (m) => m[1],
+      );
+      assert.deepEqual(
+        [...wajibWeb].sort(),
+        [...diApi].sort(),
+        'aksi wajib menyimpang: web ' + JSON.stringify(wajibWeb) + ', API ' + JSON.stringify(diApi),
+      );
+    });
+
+    tes('kunci urut dan arah sama PERSIS antara API dan web', () => {
+      const urutApi = stringDi(blokLarik(tampilanJs, 'URUT_SAH'));
+      const urutWeb = stringDi(blokLarik(tampilanTs, 'KUNCI_URUT_SAH'));
+      const arahApi = stringDi(blokLarik(tampilanJs, 'ARAH_SAH'));
+      const arahWeb = stringDi(blokLarik(tampilanTs, 'ARAH_URUT_SAH'));
+      assert.ok(urutApi.length > 0 && arahApi.length > 0, 'daftar urut/arah API kosong');
+      assert.deepEqual(urutWeb, urutApi, 'kunci urut menyimpang');
+      assert.deepEqual(arahWeb, arahApi, 'arah urut menyimpang');
+    });
+
+    tes('setiap id aksi di AKSI_SAH punya peran dan status di web', () => {
+      // Sisi web menyimpan `status`/`roles` per aksi; sisi API tidak. Aksi yang
+      // lupa diberi peran tidak akan pernah muncul untuk siapa pun - tombol yang
+      // hilang tanpa pesan, bukan galat.
+      const blok = blokLarik(tampilanTs, 'AKSI_SAH');
+      const objek = blok.split('{').slice(1);
+      assert.ok(objek.length >= 10, 'objek aksi web terbaca ' + objek.length);
+      for (const o of objek) {
+        const id = /\bid:\s*'([^']*)'/.exec(o);
+        if (!id) continue;
+        assert.match(o, /\bstatus:\s*\[[^\]]+\]/, 'aksi ' + id[1] + ' tidak punya status');
+        assert.match(o, /\broles:\s*\[[^\]]+\]/, 'aksi ' + id[1] + ' tidak punya peran');
+      }
+    });
+  } else {
+    console.log('\nsisi daftar tampilan TIDAK DIPERIKSA: src/routes/tampilan.js tidak ditemukan.');
+  }
+
   // ── Jalur tulis status kedua di app.js harus tetap tertutup ──
   const KANDIDAT_APP = [
     resolve(akar, '../gudanghub-api/src/app.js'),

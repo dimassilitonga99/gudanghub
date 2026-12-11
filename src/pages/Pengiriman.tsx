@@ -17,10 +17,10 @@
 //    barisnya berpindah tab di milidetik yang sama dengan klik, lalu server
 //    memverifikasi. Bila server menolak, tampilan dikembalikan. Nomor dokumen
 //    tidak pernah ditebak: nilainya hanya diambil dari respons server.
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
-import { pengiriman as apiPengiriman } from '@/lib/api';
+import { pengiriman as apiPengiriman, tampilan as apiTampilan } from '@/lib/api';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
 import { KUNCI } from '@/lib/data-cache';
 import { useResource } from '@/lib/use-resource';
@@ -34,17 +34,25 @@ import {
 } from '@/lib/pengiriman';
 import {
   BATAS_TAMPIL_AWAL,
+  BILAH_BAWAAN,
   TAMBAH_TAMPIL,
+  aksiTersedia,
   barisUntukTampilan,
+  bilahDariPreferensi,
   kelompokkan,
   normalDaftar,
   potongTampil,
+  preferensiAksiDari,
+  preferensiDariBilah,
   saringBarisTampil,
+  susunAksi,
   urutkan,
   type BarisTampil,
   type DaftarLengkap,
   type KelompokTampil,
+  type NilaiBilah,
   type PengirimanRingkas,
+  type PreferensiTampilanServer,
 } from '@/lib/tampilan';
 import { cn } from '@/lib/utils';
 import { toastError, toastSuccess } from '@/lib/toast';
@@ -55,19 +63,10 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { BilahTampilan } from '@/components/tampilan/bilah-tampilan';
-import type { NilaiBilahTampilan } from '@/components/tampilan/bilah-tampilan';
 import { DaftarKelompok } from '@/components/tampilan/kelompok';
 import { KartuPengiriman } from '@/components/pengiriman/kartu-pengiriman';
 
 const DAFTAR_KOSONG: DaftarLengkap = { pengiriman: [], items: [] };
-
-const BILAH_AWAL: NilaiBilahTampilan = {
-  mode: 'runtut',
-  kunciUrut: 'tanggal',
-  arah: 'turun',
-  cari: '',
-  cabang: 'semua',
-};
 
 /**
  * Tambal status satu order di dalam bentuk KANONIK `DaftarLengkap`.
@@ -140,7 +139,92 @@ export default function Pengiriman() {
   const { pengiriman: daftar, items } = data ?? DAFTAR_KOSONG;
 
   const [tab, setTab] = useState('perlu-tindakan');
-  const [bilah, setBilah] = useState<NilaiBilahTampilan>(BILAH_AWAL);
+  const [bilah, setBilah] = useState<NilaiBilah>(BILAH_BAWAAN);
+  // Preferensi aksi (tombol mana yang tampil dan urutannya) dibaca dari server.
+  // Disimpan di state, bukan `localStorage`: yang diatur adalah tombol yang
+  // bisa mematikan alur, dan server wajib bisa menolak nilai berbahaya.
+  const [prefAksi, setPrefAksi] = useState<PreferensiTampilanServer>({});
+
+  /**
+   * Apakah pengguna SUDAH mengubah bilah sendiri.
+   *
+   * Preferensi dibaca lewat jaringan, jadi jawabannya bisa tiba SESUDAH
+   * pengguna sudah memilih mode lain. Tanpa penanda ini, memilih "Per Tanggal"
+   * lalu menunggu satu detik akan mengembalikan tampilan ke mode tersimpan -
+   * pilihan pengguna dibatalkan oleh jawaban atas pertanyaan yang ia ajukan
+   * sebelum memilih. Itu tidak bisa direproduksi di tes yang selalu menunggu
+   * data lebih dulu.
+   */
+  const bilahDisentuhRef = useRef(false);
+
+  /**
+   * Terapkan preferensi server ke state halaman.
+   *
+   * `cari` dipertahankan dari nilai lama: kata kunci sesaat tidak pernah datang
+   * dari server, dan menimpanya dengan '' akan menghapus ketikan pengguna
+   * setiap kali preferensi selesai dimuat.
+   *
+   * @param paksa `true` untuk pemuatan AWAL. Pemanggilan berikutnya (sesudah
+   *   menyimpan) selalu boleh menimpa, karena nilai itulah yang baru saja
+   *   disetujui pengguna. Pemuatan awal TIDAK boleh menimpa bila pengguna sudah
+   *   mengubah bilah lebih dulu.
+   */
+  const terapkanPreferensi = useCallback(
+    (isi: PreferensiTampilanServer, paksa: boolean) => {
+      setPrefAksi(isi);
+      if (!paksa && bilahDisentuhRef.current) return;
+      const cabangSah = Array.isArray(isi.cabangSah)
+        ? (isi.cabangSah as unknown[]).map((x) => String(x ?? ''))
+        : undefined;
+      setBilah((lama) => ({ ...bilahDariPreferensi(isi, cabangSah), cari: lama.cari }));
+    },
+    [],
+  );
+
+  // Preferensi tampilan dibaca SEKALI saat halaman dibuka. Kegagalan membaca
+  // preferensi TIDAK boleh menjatuhkan halaman: pengguna tetap mendapat tampilan
+  // bawaan yang berfungsi penuh. Karena itu galatnya ditelan diam-diam - yang
+  // gagal hanya "ingatan pilihan", bukan datanya.
+  useEffect(() => {
+    let masihBerlaku = true;
+    void (async () => {
+      const r = await apiTampilan.preferensi();
+      if (!masihBerlaku || r.status !== 'ok') return;
+      terapkanPreferensi((r.data ?? {}) as PreferensiTampilanServer, false);
+    })();
+    return () => {
+      masihBerlaku = false;
+    };
+  }, [terapkanPreferensi]);
+
+  /**
+   * Simpan preferensi bilah ke server, lalu pakai RESPONS sebagai sumber
+   * kebenaran.
+   *
+   * Nilai yang dikirim bisa berbeda dari yang tersimpan (server mengosongkan
+   * filter cabang untuk peran terbatas, misalnya). Memakai nilai kiriman berarti
+   * layar menampilkan saringan yang tidak pernah disetujui server.
+   */
+  const simpanBilah = useCallback(
+    async (baru: NilaiBilah) => {
+      const r = await apiTampilan.simpanPreferensi({
+        ...preferensiDariBilah(baru),
+        aksiTersembunyi: Array.isArray(prefAksi.aksiTersembunyi)
+          ? (prefAksi.aksiTersembunyi as string[])
+          : [],
+        aksiUrutan: Array.isArray(prefAksi.aksiUrutan) ? (prefAksi.aksiUrutan as string[]) : [],
+      });
+      if (r.status !== 'ok') {
+        // Pilihan yang terlihat tetapi tidak tersimpan akan hilang saat halaman
+        // dibuka lagi, dan pengguna mengira aplikasinya rusak. Karena itu
+        // kegagalannya diberitahukan, bukan ditelan.
+        toastError(r.message || 'Preferensi tampilan gagal disimpan.');
+        return;
+      }
+      terapkanPreferensi((r.data ?? {}) as PreferensiTampilanServer, true);
+    },
+    [prefAksi, terapkanPreferensi],
+  );
   // Jumlah baris yang diminta tampil. Bertambah 200 per klik "Tampilkan lagi";
   // tidak ada paginasi server, jadi daftar tetap satu sumber dan pengelompokan
   // tidak berubah saat berpindah halaman.
@@ -452,11 +536,18 @@ export default function Pengiriman() {
       <BilahTampilan
         nilai={bilah}
         onUbah={(perubahan) => {
-          setBilah((lama) => ({ ...lama, ...perubahan }));
+          const baru = { ...bilah, ...perubahan };
+          setBilah(baru);
+          bilahDisentuhRef.current = true;
           // Setiap perubahan penyaring mengembalikan batas tampil ke awal:
           // mempertahankan batas 1000 dari pencarian sebelumnya membuat daftar
           // baru tampil seluruhnya sekaligus dan menghapus gunanya bertahap.
           setBatas(BATAS_TAMPIL_AWAL);
+          // `cari` TIDAK disimpan: ia kata kunci sesaat. Menyimpannya berarti
+          // membuka halaman besok dengan daftar tersaring oleh pencarian kemarin.
+          const hanyaCari =
+            Object.keys(perubahan).length === 1 && perubahan.cari !== undefined;
+          if (!hanyaCari) void simpanBilah(baru);
         }}
         cabang={opsiCabang}
         placeholderCari="Cari order, cabang, surat jalan, supir, barang"
@@ -531,6 +622,10 @@ export default function Pengiriman() {
                           dokumenBaru={dokumenBaru[b.induk.id]}
                           bukaTerbit={terbitUntuk === b.induk.id}
                           formTruk={formTruk}
+                          aksiTampil={susunAksi(
+                            aksiTersedia(b.induk.status, peran),
+                            preferensiAksiDari(prefAksi),
+                          )}
                           onUbahTruk={(perubahan) =>
                             setFormTruk((f) => ({ ...f, ...perubahan }))
                           }

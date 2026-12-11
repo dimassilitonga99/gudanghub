@@ -63,6 +63,11 @@ const jawab = (nama, arg) => {
   const nilai = peta[nama];
   if (typeof nilai === 'function') return nilai(arg);
   if (nilai !== undefined) return Promise.resolve(klona(nilai));
+  // Server SUNGGUHAN menjawab PATCH preferensi dengan nilai yang benar-benar
+  // tersimpan. Stub yang menjawab larik kosong membuat halaman mereset bilah ke
+  // bawaan setiap kali menyimpan - dan itu menutupi cacat yang sebenarnya,
+  // bukan menirunya.
+  if (nama === 'simpanPreferensiTampilan') return Promise.resolve({ status: 'ok', data: klona(arg) });
   return Promise.resolve({ status: 'ok', data: [] });
 };
 export const pengiriman = {
@@ -77,6 +82,16 @@ export const pengiriman = {
   setujuiRevisi: (id) => jawab('setujuiRevisi', id),
   terbitkan: (id, data) => jawab('terbitkan', { id, data }),
   batalDokumen: (id) => jawab('batalDokumen', id),
+};
+export const tampilan = {
+  preferensi: () => {
+    (window.__PANGGILAN__ ||= []).push({ action: 'getPreferensiTampilan' });
+    return jawab('getPreferensiTampilan', {});
+  },
+  simpanPreferensi: (data) => {
+    (window.__PANGGILAN__ ||= []).push({ action: 'simpanPreferensiTampilan', data });
+    return jawab('simpanPreferensiTampilan', data);
+  },
 };
 export const callApi = (action, payload) => jawab(action, payload);
 export const orders = { getAll: () => jawab('getOrders') };
@@ -292,10 +307,12 @@ async function buka(opsi = {}) {
   if (opsi.tunggu !== false) await halaman.waitForTimeout(opsi.jeda ?? 700);
   // Tab awal halaman adalah `Perlu Tindakan`, yang HANYA memuat status yang
   // menunggu keputusan. Data uji berstatus `PREPARED` ada di tab `Sedang
-  // Diproses`; tanpa berpindah tab, daftar tampak kosong dan setiap asersi
-  // tentang isi berubah menjadi asersi tentang layar kosong yang selalu lolos.
+  // Diproses`, dan `ISSUED` di `Siap Kirim`; tanpa berpindah tab, daftar tampak
+  // kosong dan setiap asersi tentang isi berubah menjadi asersi tentang layar
+  // kosong yang selalu lolos.
   if (opsi.pilihTab !== false) {
-    const tab = halaman.getByRole('tab', { name: /Sedang Diproses/ }).first();
+    const labelTab = opsi.tab || 'Sedang Diproses';
+    const tab = halaman.getByRole('tab', { name: new RegExp(labelTab) }).first();
     if ((await tab.count()) > 0) {
       await tab.click().catch(() => {});
       await halaman.waitForTimeout(300);
@@ -549,6 +566,220 @@ try {
     await h.waitForTimeout(400);
     const sesudah = (await nomorKartu(h)).length;
     if (sesudah !== 230) throw new Error('baris setelah klik: ' + sesudah);
+    await h.close();
+  });
+
+  await tes('preferensi tampilan: mode dari server dipakai saat halaman dibuka', async () => {
+    // Preferensi yang tersimpan harus BENAR-BENAR mengubah tampilan awal.
+    // Tanpa tes ini, halaman yang mengabaikan preferensi tetap lolos semua
+    // asersi lain - pengguna mengira pilihannya tidak pernah tersimpan.
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap([kirim()], [barang()]),
+        getPreferensiTampilan: {
+          status: 'ok',
+          data: { mode: 'per-item', urut: 'nota', arah: 'naik', aksiSah: [], aksiWajib: [] },
+        },
+      },
+    });
+    await h.waitForTimeout(500);
+    const nilaiMode = await h.evaluate(() => {
+      const t = document.querySelector('#bilah-mode');
+      return t ? t.innerText.replace(/\s+/g, ' ').trim() : null;
+    });
+    if (nilaiMode !== 'Per Item') {
+      throw new Error('mode dari preferensi tidak dipakai: ' + JSON.stringify(nilaiMode));
+    }
+    // Dan mode itu benar-benar berlaku: nama barang tampil tanpa diklik.
+    const teks = await badan(h);
+    if (!teks.includes('Kursi Lipat')) throw new Error('mode preferensi tidak diterapkan ke daftar');
+    await h.close();
+  });
+
+  await tes('preferensi tampilan: filter cabang dari server dipakai', async () => {
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap(
+          [kirim({ id: 'ORD-A', nomor: 'NO-A', cabangId: 'CB004' }),
+           kirim({ id: 'ORD-B', nomor: 'NO-B', cabangId: 'CB001' })],
+          [],
+        ),
+        getPreferensiTampilan: {
+          status: 'ok',
+          data: { mode: 'runtut', filterCabang: ['CB001'], cabangSah: ['CB001', 'CB004'] },
+        },
+      },
+    });
+    await h.waitForTimeout(500);
+    const nomor = await nomorKartu(h);
+    if (nomor.some((n) => n.includes('NO-A'))) throw new Error('cabang lain masih tampil');
+    if (!nomor.some((n) => n.includes('NO-B'))) throw new Error('baris cabang terpilih hilang');
+    await h.close();
+  });
+
+  await tes('preferensi tampilan: jawaban yang tiba TERLAMBAT tidak membatalkan pilihan pengguna', async () => {
+    // Cacat yang dijaga: preferensi dibaca lewat jaringan, jadi jawabannya bisa
+    // tiba SESUDAH pengguna memilih mode lain. Tanpa penjaga, memilih "Per
+    // Tanggal" lalu menunggu akan mengembalikan tampilan ke mode tersimpan -
+    // pilihan pengguna dibatalkan oleh jawaban atas pertanyaan yang ia ajukan
+    // sebelum memilih. Tidak terlihat di tes yang selalu menunggu data dulu.
+    const h = await buka({
+      jeda: 100,
+      api: {
+        getPengiriman: lengkap([kirim()], [barang()]),
+        getPreferensiTampilan: {
+          tunda: 2500,
+          jawaban: { status: 'ok', data: { mode: 'per-bulan', aksiSah: [], aksiWajib: [] } },
+        },
+      },
+    });
+    await pilihMode(h, 'per-tanggal');
+    // Tunggu sampai jawaban preferensi yang terlambat PASTI sudah tiba.
+    await h.waitForTimeout(3000);
+    const nilaiMode = await h.evaluate(() => {
+      const t = document.querySelector('#bilah-mode');
+      return t ? t.innerText.replace(/\s+/g, ' ').trim() : null;
+    });
+    if (nilaiMode !== 'Per Tanggal') {
+      throw new Error('pilihan pengguna dibatalkan jawaban yang terlambat: ' + JSON.stringify(nilaiMode));
+    }
+    // Kendali positif: mode pilihan pengguna memang berlaku pada daftar.
+    const judul = await judulKelompok(h);
+    if (judul.length === 0 || judul[0] === 'Semua') {
+      throw new Error('mode pilihan pengguna tidak diterapkan: ' + JSON.stringify(judul));
+    }
+    await h.close();
+  });
+
+  await tes('preferensi tampilan: mengubah mode MENGIRIM simpanan ke server', async () => {
+    // Kalau perubahan hanya disimpan di state lokal, pilihan pengguna hilang
+    // saat halaman dibuka lagi dan ia mengira aplikasinya rusak.
+    const h = await buka();
+    await pilihMode(h, 'per-tanggal');
+    await h.waitForTimeout(500);
+    const p = await panggilan(h);
+    const simpan = p.filter((x) => x.action === 'simpanPreferensiTampilan');
+    if (simpan.length === 0) throw new Error('perubahan mode tidak disimpan ke server');
+    if (simpan[0].data.mode !== 'per-tanggal') {
+      throw new Error('mode yang dikirim: ' + JSON.stringify(simpan[0].data.mode));
+    }
+    await h.close();
+  });
+
+  await tes('preferensi tampilan: mengetik di kotak cari TIDAK disimpan ke server', async () => {
+    // Kata kunci pencarian adalah keadaan sesaat. Menyimpannya berarti pengguna
+    // membuka halaman besok dengan daftar tersaring oleh pencarian kemarin.
+    const h = await buka();
+    await isiCari(h, 'zzz');
+    await h.waitForTimeout(400);
+    const p = await panggilan(h);
+    const simpan = p.filter((x) => x.action === 'simpanPreferensiTampilan');
+    if (simpan.length !== 0) {
+      throw new Error('pencarian ikut disimpan: ' + JSON.stringify(simpan.map((s) => s.data)));
+    }
+    await h.close();
+  });
+
+  await tes('preferensi tampilan: penolakan server diberitahukan lewat toast', async () => {
+    // Pilihan yang terlihat tetapi tidak tersimpan harus diberitahukan. Tanpa
+    // ini, pengguna mengira sudah tersimpan sampai ia membuka halaman lagi.
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap([kirim()], [barang()]),
+        getPreferensiTampilan: { status: 'ok', data: { mode: 'runtut' } },
+        simpanPreferensiTampilan: { status: 'error', message: 'Mode tidak dikenal.' },
+      },
+    });
+    await pilihMode(h, 'per-bulan');
+    await h.waitForTimeout(500);
+    const toast = await h.evaluate(() => window.__TOAST__ || []);
+    if (!toast.some((t) => String(t).includes('Mode tidak dikenal'))) {
+      throw new Error('penolakan server tidak diberitahukan: ' + JSON.stringify(toast));
+    }
+    await h.close();
+  });
+
+  await tes('preferensi tampilan: aksi dari preferensi benar-benar dirender di kartu', async () => {
+    // Tombol aksi dirender dari `aksiTampil` (hasil `susunAksi`), bukan dari
+    // daftar tulis tangan di JSX.
+    //
+    // URUTAN antar-tombol-aksi TIDAK diuji di sini dan itu disengaja: setiap
+    // status hanya punya SATU tombol aksi di kartu (APPROVED -> siapkan,
+    // REVIEW -> setujui-revisi, PREPARED -> terbitkan, ISSUED -> batal-dokumen),
+    // jadi urutan antar-tombol-aksi tidak pernah terlihat di layar ini. Urutan
+    // itu diuji di `test/tampilan-lib.mjs` lewat `susunAksi`, tempat ia bisa
+    // benar-benar diamati. Yang dibuktikan di sini hanya bahwa kartu MEMBACA
+    // daftar itu: kalau `aksiTampil` diabaikan dan tombol ditulis tangan,
+    // tombol yang disembunyikan preferensi akan tetap muncul.
+    const h = await buka({
+      tab: 'Siap Kirim',
+      api: {
+        getPengiriman: lengkap([kirim({ status: 'ISSUED' })], []),
+        getPreferensiTampilan: {
+          status: 'ok',
+          data: { mode: 'runtut', aksiUrutan: ['batal-dokumen'], aksiSah: [], aksiWajib: [] },
+        },
+      },
+    });
+    await h.waitForTimeout(500);
+    const tombol = await h.evaluate(() =>
+      [...document.querySelectorAll('button')].map((b) =>
+        b.innerText.replace(/\s+/g, ' ').trim(),
+      ),
+    );
+    if (!tombol.includes('Batalkan Dokumen')) {
+      throw new Error('aksi yang tersedia tidak dirender: ' + JSON.stringify(tombol));
+    }
+    // Navigasi tetap paling depan: `Detail` bukan aksi bisnis dan tidak boleh
+    // berpindah posisi karena preferensi tombol aksi.
+    if (tombol.indexOf('Detail') > tombol.indexOf('Batalkan Dokumen')) {
+      throw new Error('tombol navigasi ikut digeser preferensi aksi: ' + JSON.stringify(tombol));
+    }
+    await h.close();
+  });
+
+  await tes('preferensi tampilan: aksi tersembunyi benar-benar hilang dari kartu', async () => {
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap([kirim({ status: 'PREPARED' })], []),
+        getPreferensiTampilan: {
+          status: 'ok',
+          data: { mode: 'runtut', aksiTersembunyi: ['terbitkan'], aksiSah: [], aksiWajib: [] },
+        },
+      },
+    });
+    await h.waitForTimeout(500);
+    const teks = await badan(h);
+    if (teks.includes('Terbitkan Dokumen')) {
+      throw new Error('aksi yang disembunyikan masih tampil di kartu');
+    }
+    await h.close();
+  });
+
+  await tes('preferensi tampilan: aksi WAJIB tetap tampil walau diminta disembunyikan', async () => {
+    // `periksa` adalah satu-satunya jalan keluar dari ISSUED. Kalau preferensi
+    // bisa mematikannya, barang berhenti bergerak tanpa ada yang menyadari.
+    const h = await buka({
+      tab: 'Siap Kirim',
+      api: {
+        getPengiriman: lengkap([kirim({ status: 'ISSUED' })], []),
+        getPreferensiTampilan: {
+          status: 'ok',
+          data: { mode: 'runtut', aksiTersembunyi: ['periksa'], aksiSah: [], aksiWajib: [] },
+        },
+      },
+    });
+    await h.waitForTimeout(500);
+    // `periksa` tidak punya tombol di kartu daftar (tombolnya di halaman
+    // detail), jadi yang dibuktikan di sini adalah bahwa ia TIDAK ikut
+    // dihilangkan dari daftar aksi. Diperiksa lewat modul murni + server;
+    // di sini cukup pastikan halaman tidak menjatuhkan tombol lain.
+    const tombol = await h.evaluate(() =>
+      [...document.querySelectorAll('button')].map((b) => b.innerText.replace(/\s+/g, ' ').trim()),
+    );
+    if (!tombol.includes('Batalkan Dokumen')) {
+      throw new Error('menyembunyikan aksi wajib ikut menghapus aksi lain: ' + JSON.stringify(tombol));
+    }
     await h.close();
   });
 
