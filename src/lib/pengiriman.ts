@@ -295,6 +295,40 @@ export function perluTindakan(status: string): boolean {
 }
 
 /**
+ * Status yang boleh menerbitkan dokumen, beserta rute API yang dipakai.
+ *
+ * Dua rute BERBEDA, dan memilih yang salah bukan sekadar galat tampilan:
+ *
+ *  - `terbitkan` memindahkan status ke ISSUED. Pada order PROBLEM itu berarti
+ *    memaksa seluruh rantai diulang - checker memeriksa ulang, truk "berangkat"
+ *    lagi - untuk barang yang sudah ada di cabang.
+ *  - `terbitkanRevisi` hanya mengganti dokumennya; status TETAP PROBLEM.
+ *
+ * Keputusan ini ditaruh di sini, bukan di dalam JSX, karena ia menentukan rute
+ * jaringan yang dipanggil: salah cabang berarti dokumen salah terbit, dan
+ * tidak ada galat yang memberi tahu.
+ */
+export function ruteTerbitkan(status: string): 'terbitkan' | 'terbitkan-revisi' | null {
+  if (status === 'PROBLEM') return 'terbitkan-revisi';
+  if (status === 'PREPARED' || status === 'REVISI_DOKUMEN') return 'terbitkan';
+  return null;
+}
+
+/**
+ * Status yang boleh menampilkan tombol "Selesaikan Pengiriman".
+ *
+ * PROBLEM ikut: order yang dibuka kembali harus bisa ditutup lagi SETELAH
+ * dokumen penggantinya terbit. Tanpa ini, order yang sudah dibuka kembali tidak
+ * punya jalan keluar sama sekali dari layar.
+ *
+ * Ini hanya menentukan tombolnya MUNCUL. Boleh-tidaknya ditentukan gembok
+ * server, yang akan menolak dengan pesan yang menyebut revisi belum terbit.
+ */
+export function bolehSelesaikan(status: string): boolean {
+  return status === 'RECEIVED' || status === 'RECEIVED_ISSUE' || status === 'PROBLEM';
+}
+
+/**
  * Salin daftar order dengan status satu baris diganti.
  *
  * Dipakai untuk "tambal tampilan" sebelum server menjawab: pengguna melihat

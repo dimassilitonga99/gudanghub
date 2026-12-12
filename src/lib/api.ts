@@ -905,6 +905,25 @@ export const pengiriman = {
       timeout: 45000,
     });
   },
+  /**
+   * Terbitkan dokumen revisi pengganti untuk order yang DIBUKA KEMBALI (PROBLEM).
+   *
+   * Bukan `terbitkan`: rute itu memindahkan status ke ISSUED dan menuntut
+   * seluruh rantai diulang. Di sini barang sudah ada di cabang, jadi hanya
+   * dokumennya yang diperbaiki - status tetap PROBLEM, dan gembok COMPLETED
+   * yang menahan penutupan sampai revisi baru ini terbit.
+   */
+  terbitkanRevisi(
+    orderId: string,
+    data: { truk: string; plat: string; supir: string; jumlahKoli: number },
+  ): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('terbitkanRevisi', { orderId, ...data }, {
+      dedupe: false,
+      cache: false,
+      timeout: 45000,
+    });
+  },
   batalDokumen(orderId: string, alasan: string): Promise<ApiResult> {
     bersihkanCachePengiriman();
     return callApi('batalDokumen', { orderId, alasan }, {

@@ -22,6 +22,8 @@ import {
   formatSelisih,
   statusOptimistis,
   statusSebelumOptimistis,
+  ruteTerbitkan,
+  bolehSelesaikan,
   type StatusPengiriman,
 } from '@/lib/pengiriman';
 import {
@@ -438,9 +440,8 @@ export default function PengirimanDetail() {
     }
   };
 
-  // Tombol "Terbitkan Dokumen" dirender pada DUA status: PREPARED dan
-  // REVISI_DOKUMEN (lihat JSX: `(status === 'PREPARED' || status ===
-  // 'REVISI_DOKUMEN') && bolehTerbitkan`). Status "sebelum" karena itu tidak
+  // Tombol "Terbitkan Dokumen" dirender pada TIGA status: PREPARED,
+  // REVISI_DOKUMEN, dan PROBLEM (lihat JSX). Status "sebelum" karena itu tidak
   // tunggal, sehingga status TIDAK ditambal: gulung balik yang salah akan
   // mengembalikan order ke tahap yang tidak pernah ia tinggali. Selain itu
   // nomor surat jalan dan QR hanya diketahui server, jadi tambalan optimistis
@@ -452,26 +453,47 @@ export default function PengirimanDetail() {
       toastError('Lengkapi nama truk, plat, supir, dan jumlah koli sebelum menerbitkan.');
       return;
     }
+    // DUA rute berbeda, dan memilih yang salah bukan sekadar galat tampilan:
+    // `terbitkan` memindahkan status ke ISSUED, yang pada order PROBLEM berarti
+    // memaksa seluruh rantai diulang (checker, truk berangkat) untuk barang yang
+    // sudah ada di cabang. `terbitkanRevisi` hanya mengganti dokumennya.
+    //
+    // Keputusan rutenya ada di fungsi murni `ruteTerbitkan`, bukan di sini:
+    // salah cabang berarti dokumen salah terbit, dan tidak ada galat yang
+    // memberi tahu.
+    const rute = ruteTerbitkan(data?.order.status || '');
     const r = await jalankanAksi(
       'terbit',
       () =>
-        apiPengiriman.terbitkan(orderId, {
-          truk: formTruk.truk.trim(),
-          plat: formTruk.plat.trim(),
-          supir: formTruk.supir.trim(),
-          jumlahKoli: koli,
-        }),
-      { sukses: 'Dokumen terbit. Cetak lalu periksa fisik barang terhadap kertas itu.' },
+        rute === 'terbitkan-revisi'
+          ? apiPengiriman.terbitkanRevisi(orderId, {
+              truk: formTruk.truk.trim(),
+              plat: formTruk.plat.trim(),
+              supir: formTruk.supir.trim(),
+              jumlahKoli: koli,
+            })
+          : apiPengiriman.terbitkan(orderId, {
+              truk: formTruk.truk.trim(),
+              plat: formTruk.plat.trim(),
+              supir: formTruk.supir.trim(),
+              jumlahKoli: koli,
+            }),
+      {
+        sukses:
+          rute === 'terbitkan-revisi'
+            ? 'Dokumen revisi pengganti terbit. Dokumen lama ditandai batal.'
+            : 'Dokumen terbit. Cetak lalu periksa fisik barang terhadap kertas itu.',
+      },
       efek,
     );
     if (!r) return;
     // Bentuk respons: `C:\Users\kassa\Documents\gudanghub-api\src\routes\pengiriman.js`
-    // baris 1754 `c.json({ data: hasil.data, dokumen: hasil.dataSesudah || null })`.
-    // `dokumen` berisi nomorSj/nomorFaktur/revisiKe/qr (baris 1723-1749), dan
-    // Worker meneruskan seluruh payload. Nomor itu TIDAK ADA di `data` karena
-    // `data` adalah baris tabel `orders`. Halaman ini menampilkan nomor lewat
-    // `data.revisi` dan QR lewat `data.qr`, jadi keduanya baru terisi oleh
-    // penyegaran - bukan ditebak dari respons.
+    // `c.json({ data: hasil.data, dokumen: hasil.dataSesudah || null })` untuk
+    // `terbitkan`, dan `c.json({ data: null, dokumen: dokumen.data })` untuk
+    // `terbitkan-revisi`. Keduanya menaruh nomor dokumen di `dokumen`, yang
+    // diteruskan utuh oleh Worker. Nomor itu TIDAK ADA di `data`, jadi layar
+    // membacanya lewat `data.revisi` dan `data.qr` setelah penyegaran - bukan
+    // ditebak dari respons.
     await segarkan(true);
     setBukaTerbit(false);
   };
@@ -1131,8 +1153,14 @@ export default function PengirimanDetail() {
     () => (data?.bukaKembali || []).filter((b) => b.status !== 'MENUNGGU'),
     [data],
   );
-  const bisaSelesaikan =
-    data?.order.status === 'RECEIVED' || data?.order.status === 'RECEIVED_ISSUE';
+  // PROBLEM ikut: order yang dibuka kembali harus bisa ditutup lagi SETELAH
+  // dokumen penggantinya terbit. Tanpa tombol ini, order yang sudah dibuka
+  // kembali tidak punya jalan keluar sama sekali dari layar - dan gembok
+  // COMPLETED akan menahannya selamanya.
+  //
+  // Gemboknya yang menentukan boleh-tidaknya, bukan layar ini: `Selesaikan`
+  // akan ditolak server dengan pesan yang menyebut revisi belum terbit.
+  const bisaSelesaikan = bolehSelesaikan(data?.order.status || '');
 
   // Koreksi stok baru masuk akal setelah barang sampai: sebelum itu stok gudang
   // belum tentu berkurang, dan koreksi hanya akan mengacaukan angka. Menampilkan
@@ -1299,15 +1327,16 @@ export default function PengirimanDetail() {
               </Button>
             )}
 
-            {(data.order.status === 'PREPARED' || data.order.status === 'REVISI_DOKUMEN') &&
-              bolehTerbitkan && (
-                <Button size="sm" onClick={() => setBukaTerbit((v) => !v)}>
-                  <Icon name="file" size={14} className="mr-1.5" />
-                  {data.order.status === 'REVISI_DOKUMEN'
+            {ruteTerbitkan(data.order.status) !== null && bolehTerbitkan && (
+              <Button size="sm" onClick={() => setBukaTerbit((v) => !v)}>
+                <Icon name="file" size={14} className="mr-1.5" />
+                {data.order.status === 'PROBLEM'
+                  ? 'Terbitkan Dokumen Revisi Pengganti'
+                  : data.order.status === 'REVISI_DOKUMEN'
                     ? 'Terbitkan Dokumen Revisi'
                     : 'Terbitkan Dokumen'}
-                </Button>
-              )}
+              </Button>
+            )}
 
             {data.order.status === 'ISSUED' && bolehTerbitkan && (
               <Button
@@ -1362,8 +1391,7 @@ export default function PengirimanDetail() {
             )}
           </div>
 
-          {bukaTerbit &&
-            (data.order.status === 'PREPARED' || data.order.status === 'REVISI_DOKUMEN') && (
+          {bukaTerbit && ruteTerbitkan(data.order.status) !== null && (
               <div className="grid gap-2 rounded-lg border border-border bg-muted/40 p-3 sm:grid-cols-4">
                 <Input
                   value={formTruk.truk}
@@ -1412,8 +1440,9 @@ export default function PengirimanDetail() {
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground sm:col-span-4">
-                  Data ini dicetak di surat jalan. Menerbitkan ulang menandai dokumen lama batal dan
-                  membuat nomor revisi baru.
+                  {data.order.status === 'PROBLEM'
+                    ? 'Data ini dicetak di surat jalan pengganti. Menerbitkan menandai dokumen lama batal dan membuat nomor revisi baru; status order tetap Bermasalah sampai Anda menutupnya.'
+                    : 'Data ini dicetak di surat jalan. Menerbitkan ulang menandai dokumen lama batal dan membuat nomor revisi baru.'}
                 </p>
               </div>
             )}

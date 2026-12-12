@@ -541,6 +541,54 @@ tes('status asal TRANSISI_OPTIMIS sama dengan status tombol di AKSI_SAH', () => 
   assert.ok(diperiksa.includes('batal-dokumen'), 'batal-dokumen tidak ikut diperiksa');
 });
 
+// ---------------------------------------------------------------------------
+// Rute terbitkan: DUA rute berbeda untuk satu tombol
+// ---------------------------------------------------------------------------
+//
+// Order PROBLEM (dibuka kembali) TIDAK boleh memakai rute `terbitkan`: rute itu
+// memindahkan status ke ISSUED, yang berarti checker memeriksa ulang dan truk
+// "berangkat" lagi untuk barang yang sudah ada di cabang. Keputusan ini
+// menentukan rute JARINGAN yang dipanggil, jadi salah cabang tidak memunculkan
+// galat apa pun - dokumennya hanya terbit di jalur yang salah.
+
+tes('ruteTerbitkan: PROBLEM memakai terbitkan-revisi, bukan terbitkan', () => {
+  assert.equal(p.ruteTerbitkan('PROBLEM'), 'terbitkan-revisi');
+});
+
+tes('ruteTerbitkan: PREPARED dan REVISI_DOKUMEN memakai terbitkan', () => {
+  assert.equal(p.ruteTerbitkan('PREPARED'), 'terbitkan');
+  assert.equal(p.ruteTerbitkan('REVISI_DOKUMEN'), 'terbitkan');
+});
+
+tes('ruteTerbitkan: status lain TIDAK menawarkan terbit sama sekali', () => {
+  // Kendali negatif: kalau fungsi ini menjawab 'terbitkan' untuk status apa pun,
+  // tombolnya muncul di tempat yang tidak seharusnya dan selalu ditolak server.
+  for (const status of [
+    'PENDING', 'STOCK_CHECK', 'REVIEW', 'APPROVED', 'ISSUED', 'CHECKED',
+    'SHIPPED', 'RECEIVED', 'RECEIVED_ISSUE', 'COMPLETED', 'REJECTED',
+    'PICKED', '', 'problem', ' PROBLEM',
+  ]) {
+    assert.equal(p.ruteTerbitkan(status), null, 'status ' + JSON.stringify(status));
+  }
+});
+
+tes('bolehSelesaikan: PROBLEM boleh ditutup lagi setelah dokumen pengganti terbit', () => {
+  // Tanpa ini, order yang dibuka kembali tidak punya jalan keluar dari layar -
+  // gembok server menahannya, tetapi tidak ada tombol untuk mencoba.
+  assert.equal(p.bolehSelesaikan('PROBLEM'), true);
+  assert.equal(p.bolehSelesaikan('RECEIVED'), true);
+  assert.equal(p.bolehSelesaikan('RECEIVED_ISSUE'), true);
+});
+
+tes('bolehSelesaikan: status sebelum penerimaan TIDAK boleh ditutup', () => {
+  for (const status of [
+    'PENDING', 'STOCK_CHECK', 'REVIEW', 'APPROVED', 'PREPARED', 'ISSUED',
+    'CHECKED', 'SHIPPED', 'COMPLETED', 'REJECTED', 'PICKED', '', ' problem',
+  ]) {
+    assert.equal(p.bolehSelesaikan(status), false, 'status ' + JSON.stringify(status));
+  }
+});
+
 console.log('');
 if (process.exitCode) console.error('ADA TES GAGAL');
 else console.log('SEMUA ' + lulus + ' TES LULUS');
