@@ -575,6 +575,45 @@ tes('saringBarisTampil: nomor order tetap menemukan semua barangnya', () => {
   assert.equal(hasil.length, 2, 'nomor order harus menemukan dua barangnya');
 });
 
+tes('saringBarisTampil: nomor surat jalan kertas KEDUA ikut ditemukan', () => {
+  // Satu order bisa dipecah jadi beberapa kertas, dan tiap kertas punya nomor
+  // sendiri. Supir dan cabang menyebut kertas yang mereka pegang; kalau
+  // pencarian hanya mencocokkan nomor pertama, mencari kertas kedua tidak
+  // menemukan apa pun dan petugas menyimpulkan ordernya tidak ada.
+  const kirim = (ubahan = {}) => ({
+    id: 'ORD-A',
+    nomor: 'NO-A',
+    cabangId: 'CB004',
+    tanggal: '2026-12-08T03:00:00Z',
+    status: 'ISSUED',
+    nomorSj: 'ELT 000001-1226',
+    nomorSjSemua: ['ELT 000001-1226', 'ELT 000002-1226'],
+    ...ubahan,
+  });
+  const baris = m.barisUntukTampilan([kirim()], [], 'runtut');
+  // Kendali positif: nomor pertama memang ditemukan, jadi tes ini tidak lolos
+  // hampa karena pencariannya rusak secara umum.
+  assert.equal(m.saringBarisTampil(baris, '000001').length, 1);
+  assert.equal(m.saringBarisTampil(baris, '000002').length, 1, 'nomor kertas kedua tidak ditemukan');
+  // Kendali negatif: nomor yang tidak ada di kertas mana pun tetap kosong.
+  assert.equal(m.saringBarisTampil(baris, '000009').length, 0);
+  // Bentuk lama (tanpa `nomorSjSemua`) tidak boleh melempar: server yang belum
+  // diperbarui menjawab tanpa field itu, dan satu field hilang tidak boleh
+  // menjatuhkan seluruh halaman.
+  const lama = m.barisUntukTampilan([kirim({ nomorSjSemua: undefined })], [], 'runtut');
+  assert.equal(m.saringBarisTampil(lama, '000001').length, 1);
+  assert.equal(m.saringBarisTampil(lama, '000002').length, 0);
+  // Nilai asing di dalam larik tidak boleh melempar. `nomorSj` dikosongkan
+  // supaya yang diuji benar-benar lariknya, bukan nomor pertama yang kebetulan
+  // cocok - kalau tidak, asersinya lolos karena sumber lain.
+  const asing = m.barisUntukTampilan(
+    [kirim({ nomorSj: '', nomorSjSemua: [null, 7, {}] })],
+    [],
+    'runtut',
+  );
+  assert.equal(m.saringBarisTampil(asing, '000001').length, 0);
+});
+
 tes('saringBarisTampil: tanpa beda huruf besar-kecil', () => {
   const baris = m.barisUntukTampilan(PENGIRIMAN, ITEMS, 'per-item');
   assert.equal(m.saringBarisTampil(baris, 'KURSI').length, 2);

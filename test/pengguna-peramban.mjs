@@ -426,12 +426,20 @@ try {
 
     const simpan = h.getByRole('button', { name: /^Simpan$/ }).first();
     await simpan.click();
-    await h.waitForTimeout(350);
-    // Label tombol BERUBAH menjadi "Menyimpan…" selama proses. Locator yang
+    // Label tombol BERUBAH menjadi "Menyimpan..." selama proses. Locator yang
     // mencari "Simpan" karena itu tidak menemukan apa pun - dan `isEnabled()`
     // gagal karena timeout, bukan karena tombolnya aktif. Periksa tombol yang
     // MEMANG ada saat itu.
+    //
+    // Penantiannya berbasis KONDISI, bukan jeda tetap: di bawah beban (seluruh
+    // rangkaian tes berjalan berurutan di satu mesin) klik kadang belum sempat
+    // diproses React dalam 350 ms, dan tes menjadi gagal-acak tanpa ada perilaku
+    // yang salah. Menambah jeda hanya memindahkan batasnya; menunggu labelnya
+    // benar-benar muncul menghapus penyebabnya.
     const sedangSimpan = h.getByRole('button', { name: /^Menyimpan/ }).first();
+    await sedangSimpan
+      .waitFor({ state: 'visible', timeout: 5000 })
+      .catch(() => {});
     if ((await sedangSimpan.count()) === 0) throw new Error('tombol tidak menandai proses menyimpan');
     if (await sedangSimpan.isEnabled()) throw new Error('tombol Simpan masih aktif selama menyimpan');
     await h.waitForTimeout(1600);

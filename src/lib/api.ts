@@ -10,12 +10,20 @@ export interface ApiResult<T = unknown> {
   code?: string;
   data?: T;
   // Kunci tingkat atas yang dikirim backend di luar `data`. Worker meneruskan
-  // seluruh payload apa adanya, jadi kunci ini benar-benar sampai ke browser.
-  // `dokumen` milik `terbitkanDokumen`: nomor surat jalan + faktur yang baru
-  // terbit, dan nomor itu TIDAK ADA di `data` karena `data` adalah baris tabel
-  // `orders`. `qr` milik `berangkat`: token penerimaan yang harus tercetak.
-  dokumen?: unknown;
-  qr?: unknown;
+  // seluruh payload apa adanya (`teruskanPayload`), jadi kunci ini benar-benar
+  // sampai ke browser.
+  //
+  // `lembar` milik `terbitkan`/`terbitkanLembar`/`terbitkanRevisi`: SEMUA kertas
+  // yang baru terbit beserta nomor dan QR-nya. Nomor itu TIDAK ADA di `data`,
+  // karena `data` adalah baris tabel `orders`. `menggantikan` menyebut kertas
+  // lama yang ditandai BATAL, dan `dipulihkan` menyebut token yang hidup lagi.
+  //
+  // `dokumen` dan `qr` TIDAK ADA LAGI: keduanya bentuk lama sebelum surat jalan
+  // dipecah per lembar. Membiarkan tipenya berarti layar boleh membacanya, dan
+  // pembaca berikutnya akan mengira nomor dokumen masih tingkat order.
+  lembar?: unknown;
+  menggantikan?: unknown;
+  dipulihkan?: unknown;
   gembokDilewati?: unknown;
   [key: string]: unknown;
 }
@@ -886,9 +894,9 @@ export const pengiriman = {
       timeout: 30000,
     });
   },
-  cekChecker(orderId: string, baris: unknown[]): Promise<ApiResult> {
+  cekChecker(orderId: string, lembarId: number, baris: unknown[]): Promise<ApiResult> {
     bersihkanCachePengiriman();
-    return callApi('cekChecker', { orderId, baris }, {
+    return callApi('cekChecker', { orderId, lembarId, baris }, {
       dedupe: false,
       cache: false,
       timeout: 60000,
@@ -1024,15 +1032,59 @@ export const pengiriman = {
   },
 
   /**
-   * Terbitkan ulang QR penerimaan untuk order yang sudah berjalan.
+   * Terbitkan ulang SATU lembar surat jalan.
+   *
+   * Dipakai untuk tiga keadaan yang sama-sama TIDAK memindahkan status:
+   * dokumen direvisi karena temuan checker, salah cetak sesudah terbit, dan
+   * order yang dibuka kembali. Kertas lain tetap berlaku - hanya lembar yang
+   * disebut yang diganti (Opsi A2).
+   *
+   * Data truk opsional: kalau dikirim, server memvalidasinya; kalau tidak,
+   * baris `pengiriman` tidak disentuh sama sekali.
+   */
+  terbitkanLembar(
+    orderId: string,
+    data: {
+      lembarId: number;
+      truk?: string;
+      plat?: string;
+      supir?: string;
+      jumlahKoli?: number;
+    },
+  ): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('terbitkanLembar', { orderId, ...data }, {
+      dedupe: false,
+      cache: false,
+      timeout: 45000,
+    });
+  },
+  /**
+   * Tandai satu lembar surat jalan HILANG sesudah berangkat.
+   *
+   * Lembar yang hilang tidak boleh diam-diam dianggap diterima: barangnya tidak
+   * pernah sampai, jadi pemeriksaannya ditulis sebagai temuan agar order tidak
+   * bisa ditutup sebelum admin memutuskan.
+   */
+  tandaiLembarHilang(orderId: string, lembarId: number, alasan: string): Promise<ApiResult> {
+    bersihkanCachePengiriman();
+    return callApi('tandaiLembarHilang', { orderId, lembarId, alasan }, {
+      dedupe: false,
+      cache: false,
+      timeout: 30000,
+    });
+  },
+  /**
+   * Terbitkan ulang QR penerimaan untuk SATU lembar (atau semua lembar bila
+   * `lembarId` tidak disebut).
    *
    * Hanya admin. Dipakai ketika QR di surat jalan hilang atau kedaluwarsa
    * (masa berlakunya 72 jam): tanpa ini, order yang sudah SHIPPED tidak bisa
    * diterima cabang dan menggantung selamanya.
    */
-  pulihkanQr(orderId: string): Promise<ApiResult> {
+  pulihkanQr(orderId: string, lembarId?: number): Promise<ApiResult> {
     bersihkanCachePengiriman();
-    return callApi('pulihkanQr', { orderId }, {
+    return callApi('pulihkanQr', lembarId === undefined ? { orderId } : { orderId, lembarId }, {
       dedupe: false,
       cache: false,
       timeout: 30000,

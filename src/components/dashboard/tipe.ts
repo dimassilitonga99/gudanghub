@@ -35,7 +35,13 @@ export interface BarisPengiriman {
   supir: string;
   berangkat_at: string | null;
   sampai_at: string | null;
-  revisi_aktif: number;
+  /** Jumlah LEMBAR surat jalan yang berlaku. Satu order bisa dipecah beberapa kertas. */
+  jumlah_lembar?: number;
+  /**
+   * Revisi tertinggi di antara lembar aktif, BASIS 0 (kertas pertama = 0).
+   * `null` berarti belum ada lembar aktif sama sekali - bukan "revisi 0".
+   */
+  revisi_maks?: number | null;
 }
 
 export interface BarisSelisih {

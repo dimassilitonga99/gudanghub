@@ -266,36 +266,52 @@ tes('elemen null dalam daftar tidak melempar', () => {
 console.log('\ntambalDokumen');
 tes('mengisi nomor dokumen pada baris yang cocok saja', () => {
   const d = [
-    { id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null },
-    { id: 'b', nomorSj: '', nomorFaktur: '', revisiKe: null },
+    { id: 'a', nomorSj: '', revisiKe: null, jumlahLembar: 0 },
+    { id: 'b', nomorSj: '', revisiKe: null, jumlahLembar: 0 },
   ];
-  const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 1 });
+  const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', revisiKe: 1, jumlahLembar: 3 });
   assert.equal(h[0].nomorSj, 'SJ-1');
-  assert.equal(h[0].nomorFaktur, 'INV-1');
   assert.equal(h[0].revisiKe, 1);
+  assert.equal(h[0].jumlahLembar, 3);
   assert.equal(h[1].nomorSj, '');
 });
+tes('DokumenServer tidak lagi memuat nomorFaktur', () => {
+  // Faktur tidak lagi dicetak dan tidak lagi diterbitkan API. Membiarkan field
+  // `nomorFaktur` bertipe `''` berarti layar punya tempat untuk nomor yang
+  // tidak pernah ada - dan pembaca berikutnya akan mengira faktur masih hidup.
+  const h = p.tambalDokumen(
+    [{ id: 'a', nomorSj: '', revisiKe: null, jumlahLembar: 0 }],
+    'a',
+    { nomorSj: 'ELT 000001-1226', revisiKe: 0, jumlahLembar: 3 },
+  );
+  assert.equal(h[0].nomorSj, 'ELT 000001-1226');
+  assert.equal(h[0].jumlahLembar, 3);
+  assert.equal('nomorFaktur' in h[0], false, 'nomorFaktur masih ditambal');
+});
 tes('tambalDokumen tidak memutasi daftar asli', () => {
-  const d = [{ id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }];
-  p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 1 });
+  const d = [{ id: 'a', nomorSj: '', revisiKe: null, jumlahLembar: 0 }];
+  p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', revisiKe: 1, jumlahLembar: 1 });
   assert.equal(d[0].nomorSj, '', 'daftar asli harus tetap utuh untuk gulung balik');
 });
 tes('tambalDokumen mempertahankan identitas baris lain', () => {
-  const d = [{ id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }, { id: 'b', nomorSj: 'X', nomorFaktur: 'Y', revisiKe: 2 }];
-  const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 1 });
+  const d = [
+    { id: 'a', nomorSj: '', revisiKe: null, jumlahLembar: 0 },
+    { id: 'b', nomorSj: 'X', revisiKe: 2, jumlahLembar: 2 },
+  ];
+  const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', revisiKe: 1, jumlahLembar: 3 });
   assert.equal(h[1], d[1]);
 });
 tes('tambalDokumen selalu mengembalikan larik baru', () => {
-  const d = [{ id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }];
-  assert.notEqual(p.tambalDokumen(d, 'zz', { nomorSj: 'S', nomorFaktur: 'F', revisiKe: 1 }), d);
+  const d = [{ id: 'a', nomorSj: '', revisiKe: null, jumlahLembar: 0 }];
+  assert.notEqual(p.tambalDokumen(d, 'zz', { nomorSj: 'S', revisiKe: 1, jumlahLembar: 1 }), d);
 });
 tes('tambalDokumen aman untuk masukan bukan larik', () => {
-  assert.deepEqual(p.tambalDokumen(null, 'a', { nomorSj: 'S', nomorFaktur: 'F', revisiKe: 1 }), []);
-  assert.deepEqual(p.tambalDokumen(undefined, 'a', { nomorSj: 'S', nomorFaktur: 'F', revisiKe: 1 }), []);
+  assert.deepEqual(p.tambalDokumen(null, 'a', { nomorSj: 'S', revisiKe: 1, jumlahLembar: 1 }), []);
+  assert.deepEqual(p.tambalDokumen(undefined, 'a', { nomorSj: 'S', revisiKe: 1, jumlahLembar: 1 }), []);
 });
 tes('tambalDokumen aman untuk elemen null', () => {
-  const d = [null, { id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }];
-  const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 1 });
+  const d = [null, { id: 'a', nomorSj: '', revisiKe: null, jumlahLembar: 0 }];
+  const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', revisiKe: 1, jumlahLembar: 1 });
   assert.equal(h[0], null);
   assert.equal(h[1].nomorSj, 'SJ-1');
 });
@@ -303,28 +319,38 @@ tes('nomor dokumen dipangkas spasi di ujungnya', () => {
   // Nomor ini dicetak di surat jalan dan dicocokkan checker dengan kertas di
   // tangannya. Satu spasi tak terlihat membuat nomor yang sama terlihat beda,
   // dan checker menolak dokumen yang sebenarnya cocok.
-  const d = [{ id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }];
-  const h = p.tambalDokumen(d, 'a', { nomorSj: '  SJ-1 \n', nomorFaktur: ' INV-1 ', revisiKe: 1 });
+  const d = [{ id: 'a', nomorSj: '', revisiKe: null, jumlahLembar: 0 }];
+  const h = p.tambalDokumen(d, 'a', { nomorSj: '  SJ-1 \n', revisiKe: 1, jumlahLembar: 1 });
   assert.equal(h[0].nomorSj, 'SJ-1');
-  assert.equal(h[0].nomorFaktur, 'INV-1');
 });
 tes('revisiKe tidak terbaca disimpan null, bukan 0', () => {
   // "Revisi 0" tidak pernah ada. Angka palsu di layar lebih menyesatkan
   // daripada tanda "-" yang jujur.
-  const d = [{ id: 'a', nomorSj: '', nomorFaktur: '', revisiKe: null }];
+  const d = [{ id: 'a', nomorSj: '', revisiKe: null, jumlahLembar: 0 }];
   for (const buruk of [undefined, null, '3', NaN, Infinity]) {
-    const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: buruk });
+    const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', revisiKe: buruk, jumlahLembar: 1 });
     assert.equal(h[0].revisiKe, null, 'revisiKe=' + String(buruk) + ' harus jadi null');
   }
-  const h2 = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 2 });
+  const h2 = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', revisiKe: 2, jumlahLembar: 1 });
   assert.equal(h2[0].revisiKe, 2);
+});
+tes('jumlahLembar tidak terbaca disimpan 0, bukan angka karangan', () => {
+  // Jumlah lembar menentukan apakah kartu menulis "+2 lembar". Angka karangan
+  // di sini membuat admin mengira ada kertas yang harus dicari padahal tidak.
+  const d = [{ id: 'a', nomorSj: '', revisiKe: null, jumlahLembar: 5 }];
+  for (const buruk of [undefined, null, '3', NaN, Infinity, -1, 1.5]) {
+    const h = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', revisiKe: 0, jumlahLembar: buruk });
+    assert.equal(h[0].jumlahLembar, 0, 'jumlahLembar=' + String(buruk) + ' harus jadi 0');
+  }
+  const h2 = p.tambalDokumen(d, 'a', { nomorSj: 'SJ-1', revisiKe: 0, jumlahLembar: 4 });
+  assert.equal(h2[0].jumlahLembar, 4);
 });
 tes('nomor kosong tidak membatalkan tambalan baris', () => {
   // Respons cacat bentuk tidak boleh membuat status order tetap tampil lama:
   // statusnya tetap ditambal terpisah oleh pemanggil. Yang penting fungsi ini
   // tetap mengembalikan larik baru dengan baris yang cocok.
-  const d = [{ id: 'a', nomorSj: 'LAMA', nomorFaktur: 'LAMA', revisiKe: 3 }];
-  const h = p.tambalDokumen(d, 'a', { nomorSj: '', nomorFaktur: '', revisiKe: null });
+  const d = [{ id: 'a', nomorSj: 'LAMA', revisiKe: 3, jumlahLembar: 2 }];
+  const h = p.tambalDokumen(d, 'a', { nomorSj: '', revisiKe: null, jumlahLembar: 0 });
   assert.notEqual(h, d);
   assert.equal(h[0].nomorSj, '');
   assert.equal(h[0].revisiKe, null);
@@ -335,10 +361,10 @@ tes('id dicocokkan ketat, bukan lewat konversi teks', () => {
   // tertukar nomor dokumennya kalau pencocokan dilonggarkan - dan surat jalan
   // tercetak dengan nomor milik order lain.
   const d = [
-    { id: '1', nomorSj: '', nomorFaktur: '', revisiKe: null },
-    { id: '01', nomorSj: '', nomorFaktur: '', revisiKe: null },
+    { id: '1', nomorSj: '', revisiKe: null, jumlahLembar: 0 },
+    { id: '01', nomorSj: '', revisiKe: null, jumlahLembar: 0 },
   ];
-  const h = p.tambalDokumen(d, '1', { nomorSj: 'SJ-1', nomorFaktur: 'INV-1', revisiKe: 1 });
+  const h = p.tambalDokumen(d, '1', { nomorSj: 'SJ-1', revisiKe: 1, jumlahLembar: 1 });
   assert.equal(h[0].nomorSj, 'SJ-1');
   assert.equal(h[1].nomorSj, '');
 });
@@ -555,21 +581,127 @@ tes('ruteTerbitkan: PROBLEM memakai terbitkan-revisi, bukan terbitkan', () => {
   assert.equal(p.ruteTerbitkan('PROBLEM'), 'terbitkan-revisi');
 });
 
-tes('ruteTerbitkan: PREPARED dan REVISI_DOKUMEN memakai terbitkan', () => {
+tes('ruteTerbitkan: hanya PREPARED yang memakai terbitkan', () => {
   assert.equal(p.ruteTerbitkan('PREPARED'), 'terbitkan');
-  assert.equal(p.ruteTerbitkan('REVISI_DOKUMEN'), 'terbitkan');
+});
+
+tes('ruteTerbitkan: REVISI_DOKUMEN/ISSUED/CHECKED TIDAK lewat terbitkan lagi', () => {
+  // Sejak satu lembar berdiri sendiri, menerbitkan ulang kertas yang bermasalah
+  // adalah urusan PER LEMBAR (`terbitkan-lembar`). Kalau halaman masih menawarkan
+  // `terbitkan` untuk status ini, server menolaknya (400) dan admin melihat
+  // tombol yang selalu gagal - atau lebih buruk, seluruh lembar terbit ulang
+  // padahal hanya satu yang bermasalah.
+  for (const status of ['REVISI_DOKUMEN', 'ISSUED', 'CHECKED']) {
+    assert.equal(p.ruteTerbitkan(status), null, status);
+  }
 });
 
 tes('ruteTerbitkan: status lain TIDAK menawarkan terbit sama sekali', () => {
   // Kendali negatif: kalau fungsi ini menjawab 'terbitkan' untuk status apa pun,
   // tombolnya muncul di tempat yang tidak seharusnya dan selalu ditolak server.
   for (const status of [
-    'PENDING', 'STOCK_CHECK', 'REVIEW', 'APPROVED', 'ISSUED', 'CHECKED',
-    'SHIPPED', 'RECEIVED', 'RECEIVED_ISSUE', 'COMPLETED', 'REJECTED',
-    'PICKED', '', 'problem', ' PROBLEM',
+    'PENDING', 'STOCK_CHECK', 'REVIEW', 'APPROVED', 'SHIPPED', 'RECEIVED',
+    'RECEIVED_ISSUE', 'COMPLETED', 'REJECTED', 'PICKED', '', 'problem', ' PROBLEM',
   ]) {
     assert.equal(p.ruteTerbitkan(status), null, 'status ' + JSON.stringify(status));
   }
+});
+
+tes('ruteTerbitkan: nilai tak terbaca TIDAK jatuh ke rute yang menguntungkan', () => {
+  // `undefined` dan `null` dulu bisa cocok dengan perbandingan longgar dan
+  // menghasilkan 'terbitkan' - rute yang memindahkan status ke ISSUED.
+  for (const status of [undefined, null, 0, false, {}, [], 'PREPARED ', 'prepared']) {
+    assert.equal(p.ruteTerbitkan(status), null, 'status ' + String(status));
+  }
+});
+
+tes('bolehTerbitkanLembar hanya untuk status yang punya lembar', () => {
+  for (const s of ['REVISI_DOKUMEN', 'ISSUED', 'CHECKED', 'PROBLEM']) {
+    assert.equal(p.bolehTerbitkanLembar(s), true, s);
+  }
+  for (const s of [
+    'PENDING', 'STOCK_CHECK', 'REVIEW', 'APPROVED', 'PREPARED', 'SHIPPED',
+    'RECEIVED', 'RECEIVED_ISSUE', 'COMPLETED', 'REJECTED', 'PICKED', '', undefined,
+  ]) {
+    assert.equal(p.bolehTerbitkanLembar(s), false, String(s));
+  }
+});
+
+tes('nomorTransaksiDari: nomor transaksi adalah nomor surat jalan tanpa kode toko', () => {
+  // Aturan yang diminta pengguna: "No Transaksi yang sama hanya hilangan kode
+  // toko ELT di depannya saja". Diuji untuk beberapa kode toko supaya
+  // pemotongan yang mengandalkan panjang tetap ("buang 4 karakter") ketahuan.
+  assert.equal(p.nomorTransaksiDari('ELT 000187-0926', 'ELT'), '000187-0926');
+  assert.equal(p.nomorTransaksiDari('PM 000188-0926', 'PM'), '000188-0926');
+  assert.equal(p.nomorTransaksiDari('TDM 000189-0926', 'TDM'), '000189-0926');
+  assert.equal(p.nomorTransaksiDari('KEF 000190-0926', 'KEF'), '000190-0926');
+  assert.equal(p.nomorTransaksiDari('ABCDEFG 000191-0926', 'ABCDEFG'), '000191-0926');
+});
+
+tes('nomorTransaksiDari tidak pernah menyisakan kode toko', () => {
+  // Kendali negatif: kalau fungsi diam-diam mengembalikan nomor lengkap, tes di
+  // atas masih bisa lolos bila pemeriksaannya keliru. Di sini yang diperiksa
+  // justru KETIADAAN kode toko dan huruf di awal.
+  const nomorSj = 'ELT 000187-0926';
+  const hasil = p.nomorTransaksiDari(nomorSj, 'ELT');
+  assert.ok(!hasil.includes('ELT'), 'nomor transaksi masih memuat kode toko: ' + hasil);
+  assert.ok(!/^[A-Za-z]/.test(hasil), 'nomor transaksi diawali huruf: ' + hasil);
+  // Kebalikannya: nomor SURAT JALAN memang wajib memuat kode toko.
+  assert.ok(nomorSj.includes('ELT'));
+});
+
+tes('nomorTransaksiDari mengosongkan nilai asing, tidak mengarang nomor', () => {
+  // Nilai asing menghasilkan string KOSONG, bukan potongan nomor. Kertas dengan
+  // kolom kosong terlihat jelas belum lengkap; nomor karangan tampak sah.
+  for (const buruk of ['', '   ', 'PM 000187-0926', 'ELT', '000187-0926', null, undefined, 42, {}]) {
+    assert.equal(
+      p.nomorTransaksiDari(buruk, 'ELT'),
+      '',
+      'nomorTransaksiDari(' + JSON.stringify(buruk) + ') harus kosong',
+    );
+  }
+  for (const kode of ['', '   ', null, undefined, 42]) {
+    assert.equal(p.nomorTransaksiDari('ELT 000187-0926', kode), '');
+  }
+});
+
+tes('labelRevisi tidak pernah menampilkan Revisi 0', () => {
+  assert.equal(p.labelRevisi(0), '');
+  assert.equal(p.labelRevisi(1), 'Revisi 1');
+  assert.equal(p.labelRevisi(3), 'Revisi 3');
+  for (const buruk of [-1, 1.5, '1', null, undefined, NaN, Infinity]) {
+    assert.equal(
+      p.labelRevisi(buruk),
+      '',
+      'labelRevisi(' + String(buruk) + ') harus kosong, bukan mengarang',
+    );
+  }
+});
+
+tes('ringkasLembar memakai lembar AKTIF saja', () => {
+  const lembar = [
+    { status: 'AKTIF', urutan: 1, revisi_ke: 0, nomor_sj: 'ELT 000001-1226' },
+    { status: 'AKTIF', urutan: 2, revisi_ke: 2, nomor_sj: 'ELT 000005-1226' },
+    { status: 'BATAL', urutan: 2, revisi_ke: 0, nomor_sj: 'ELT 000002-1226' },
+    { status: 'HILANG', urutan: 3, revisi_ke: 0, nomor_sj: 'ELT 000003-1226' },
+  ];
+  const h = p.ringkasLembar(lembar);
+  assert.equal(h.jumlahAktif, 2);
+  assert.equal(h.revisiMaks, 2);
+  assert.equal(h.nomorPertama, 'ELT 000001-1226');
+  assert.equal(p.ringkasLembar([]).jumlahAktif, 0);
+  assert.equal(p.ringkasLembar(null).nomorPertama, '');
+});
+
+tes('ringkasLembar: nomor pertama dari lembar AKTIF berurutan terkecil', () => {
+  // Kalau nomor pertama diambil dari elemen pertama larik, urutan kiriman server
+  // menentukan hasilnya - dan kartu daftar bisa menampilkan nomor kertas BATAL.
+  const lembar = [
+    { status: 'BATAL', urutan: 1, revisi_ke: 0, nomor_sj: 'ELT 000009-1226' },
+    { status: 'AKTIF', urutan: 2, revisi_ke: 0, nomor_sj: 'ELT 000002-1226' },
+    { status: 'AKTIF', urutan: 1, revisi_ke: 1, nomor_sj: 'ELT 000001-1226' },
+  ];
+  assert.equal(p.ringkasLembar(lembar).nomorPertama, 'ELT 000001-1226');
 });
 
 tes('bolehSelesaikan: PROBLEM boleh ditutup lagi setelah dokumen pengganti terbit', () => {

@@ -230,8 +230,9 @@ const kirim = (ubahan = {}) => ({
   supir: 'Budi',
   jumlahKoli: 3,
   nomorSj: '',
-  nomorFaktur: '',
+  nomorSjSemua: [],
   revisiKe: null,
+  jumlahLembar: 0,
   temuanChecker: 0,
   ...ubahan,
 });
@@ -521,6 +522,18 @@ try {
     });
     await pilihMode(h, 'per-item');
     await isiCari(h, 'meja');
+    // Penantian berbasis KONDISI (lihat tes pencarian berikutnya): penyaringan
+    // React sesudah ketikan tidak dijamin selesai dalam jeda tetap di bawah beban.
+    await h
+      .waitForFunction(
+        () => {
+          const t = document.body.innerText;
+          return t.includes('Meja Lipat') && !t.includes('Kursi Lipat');
+        },
+        null,
+        { timeout: 10000 },
+      )
+      .catch(() => {});
     const teks = await badan(h);
     if (!teks.includes('Meja Lipat')) throw new Error('baris Meja hilang saat dicari');
     if (teks.includes('Kursi Lipat')) throw new Error('baris Kursi ikut tampil padahal tidak cocok');
@@ -555,6 +568,24 @@ try {
       },
     });
     await isiCari(h, 'BETA');
+    // Penantian berbasis KONDISI: penyaringan berjalan di React sesudah
+    // ketikan, dan di bawah beban (seluruh rangkaian tes berjalan berurutan)
+    // satu `fill()` kadang belum sempat diproses dalam jeda tetap - tesnya
+    // lalu gagal-acak padahal penyaringannya benar. Yang ditunggu adalah
+    // keadaan AKHIR yang diharapkan (baris cocok ada, baris lain hilang);
+    // asersi di bawah tetap dijalankan dan tetap bisa gagal.
+    await h
+      .waitForFunction(
+        () => {
+          const teks = [...document.querySelectorAll('button.truncate.font-semibold')].map(
+            (b) => b.innerText,
+          );
+          return teks.some((t) => t.includes('NO-BETA')) && !teks.some((t) => t.includes('NO-ALFA'));
+        },
+        null,
+        { timeout: 10000 },
+      )
+      .catch(() => {});
     const nomor = await nomorKartu(h);
     if (nomor.some((n) => n.includes('NO-ALFA'))) throw new Error('baris tidak cocok masih tampil');
     if (!nomor.some((n) => n.includes('NO-BETA'))) throw new Error('baris cocok hilang');
@@ -1098,6 +1129,130 @@ try {
     const h = await buka();
     await h.getByRole('button', { name: 'NO-A' }).first().click();
     await h.waitForSelector('text=HALAMAN DETAIL', { timeout: 10000 });
+    await h.close();
+  });
+
+  // ── Surat jalan per lembar di kartu ────────────────────────────────
+  //
+  // Kenapa diuji di peramban: seluruh aturan "nomor mana yang ditampilkan" dan
+  // "kapan +N lembar muncul" hidup di JSX kartu. Tes murni tidak bisa
+  // membuktikan satu pun dari itu.
+
+  await tes('kartu pengiriman 3 lembar menampilkan nomor pertama + 2 lembar', async () => {
+    // Tanpa penanda jumlah kertas, admin mengira hanya ada satu surat jalan dan
+    // tidak mencetak dua kertas sisanya. Barangnya tetap sampai, tetapi tanpa
+    // kertas - dan cabang tidak bisa memeriksa apa pun.
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap(
+          [
+            kirim({
+              nomorSj: 'ELT 000001-1226',
+              nomorSjSemua: ['ELT 000001-1226', 'ELT 000002-1226', 'ELT 000003-1226'],
+              revisiKe: 0,
+              jumlahLembar: 3,
+            }),
+          ],
+          [barang()],
+        ),
+      },
+    });
+    const teks = await badan(h);
+    if (!teks.includes('ELT 000001-1226')) throw new Error('nomor kertas pertama tidak tampil');
+    if (!teks.includes('+2 lembar')) {
+      throw new Error('jumlah kertas tambahan tidak tampil: ' + teks.slice(0, 400));
+    }
+    await h.close();
+  });
+
+  await tes('KENDALI NEGATIF: kartu satu lembar tidak menulis tambahan lembar', async () => {
+    // Tanpa kendali ini, "+N lembar" yang selalu muncul akan lolos tes di atas
+    // tanpa membuktikan apa pun tentang jumlah kertas.
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap(
+          [
+            kirim({
+              nomorSj: 'ELT 000001-1226',
+              nomorSjSemua: ['ELT 000001-1226'],
+              revisiKe: 0,
+              jumlahLembar: 1,
+            }),
+          ],
+          [barang()],
+        ),
+      },
+    });
+    const teks = await badan(h);
+    if (teks.includes('+0 lembar') || teks.includes('+1 lembar')) {
+      throw new Error('kartu satu lembar menulis tambahan lembar');
+    }
+    // Kendali positif: nomornya tetap tampil, jadi tes ini tidak lolos hampa
+    // karena kartunya tidak merender apa pun.
+    if (!teks.includes('ELT 000001-1226')) throw new Error('nomor surat jalan tidak tampil');
+    await h.close();
+  });
+
+  await tes('KENDALI NEGATIF: kartu tidak pernah menyebut faktur', async () => {
+    // Faktur resmi dikeluarkan iPOS di komputer lain. Kata "Faktur" di kartu
+    // membuat petugas mencari dokumen yang tidak pernah diterbitkan web.
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap(
+          [kirim({ nomorSj: 'ELT 000001-1226', nomorSjSemua: ['ELT 000001-1226'], jumlahLembar: 1 })],
+          [barang()],
+        ),
+      },
+    });
+    const teks = await badan(h);
+    if (/faktur/i.test(teks)) throw new Error('kata Faktur muncul di kartu pengiriman');
+    await h.close();
+  });
+
+  await tes('pencarian menemukan order lewat nomor kertas KEDUA', async () => {
+    // Supir dan cabang menyebut kertas yang mereka pegang. Kalau pencarian hanya
+    // mencocokkan nomor pertama, mencari kertas kedua tidak menemukan apa pun -
+    // dan petugas menyimpulkan ordernya tidak ada.
+    const h = await buka({
+      api: {
+        getPengiriman: lengkap(
+          [
+            kirim({
+              id: 'ORD-A',
+              nomor: 'NO-ALFA',
+              nomorSj: 'ELT 000001-1226',
+              nomorSjSemua: ['ELT 000001-1226', 'ELT 000002-1226'],
+              jumlahLembar: 2,
+            }),
+            kirim({ id: 'ORD-B', nomor: 'NO-BETA', nomorSj: 'ELT 000009-1226', nomorSjSemua: ['ELT 000009-1226'] }),
+          ],
+          [
+            barang({ orderId: 'ORD-A', orderItemId: 11, nomor: 'NO-ALFA' }),
+            barang({ orderId: 'ORD-B', orderItemId: 12, nomor: 'NO-BETA' }),
+          ],
+        ),
+      },
+    });
+    await isiCari(h, '000002');
+    await h
+      .waitForFunction(
+        () => {
+          const teks = [...document.querySelectorAll('button.truncate.font-semibold')].map(
+            (b) => b.innerText,
+          );
+          return teks.some((t) => t.includes('NO-ALFA')) && !teks.some((t) => t.includes('NO-BETA'));
+        },
+        null,
+        { timeout: 10000 },
+      )
+      .catch(() => {});
+    const nomor = await nomorKartu(h);
+    if (!nomor.some((n) => n.includes('NO-ALFA'))) {
+      throw new Error('order tidak ditemukan lewat nomor kertas kedua: ' + JSON.stringify(nomor));
+    }
+    if (nomor.some((n) => n.includes('NO-BETA'))) {
+      throw new Error('order yang tidak cocok ikut tampil');
+    }
     await h.close();
   });
 } finally {

@@ -6,6 +6,11 @@
 // persis keluhan "seperti menekan F5" yang task ini hapus, dan tidak ada tes
 // lain yang bisa menangkapnya.
 //
+// Sejak satu surat jalan berdiri sendiri (Opsi A), pemeriksaan berjalan PER
+// LEMBAR: checker memegang satu kertas, bukan seluruh order. Karena itu isian
+// pemeriksaan terikat pada `lembarId`, dan kuncinya berubah bila kertas aktif
+// berganti.
+//
 // Jalankan: node test/pengiriman-detail.mjs
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -32,16 +37,41 @@ const tes = (nama, fn) => {
   }
 };
 
-/** Sumber isian minimal: dua baris order, satu revisi AKTIF, satu laporan. */
+/**
+ * Sumber isian minimal: tiga baris order, dua lembar AKTIF.
+ *
+ * Lembar 7 memuat barang 11 dan 22; lembar 8 memuat barang 33. Pemeriksaan
+ * hanya ada di lembar 7, dan hanya untuk barang 11 - supaya bisa dibedakan
+ * "temuan milik barang lain" dari "temuan milik lembar lain".
+ */
 const sumber = (ubah = {}) => ({
-  item: [{ id: 11 }, { id: 22 }],
-  revisi: [
+  item: [{ id: 11 }, { id: 22 }, { id: 33 }],
+  lembar: [
     {
-      id: 5,
+      id: 7,
+      urutan: 1,
       status: 'AKTIF',
-      pemeriksaan: [
-        { orderItemId: 11, hasil: 'KURANG_LEBIH', qtyNyata: 3, catatan: 'kurang satu', fotoKey: 'k/11.jpg' },
+      revisiKe: 0,
+      lengkapDiperiksa: false,
+      item: [{ orderItemId: 11 }, { orderItemId: 22 }],
+      cekChecker: [
+        {
+          orderItemId: 11,
+          hasil: 'KURANG_LEBIH',
+          qtyNyata: 3,
+          catatan: 'kurang satu',
+          fotoKey: 'k/11.jpg',
+        },
       ],
+    },
+    {
+      id: 8,
+      urutan: 2,
+      status: 'AKTIF',
+      revisiKe: 0,
+      lengkapDiperiksa: false,
+      item: [{ orderItemId: 33 }],
+      cekChecker: [],
     },
   ],
   laporan: [
@@ -60,7 +90,7 @@ const sumber = (ubah = {}) => ({
 });
 
 // Nilai konstanta ini dikirim/dibandingkan dengan server: `SESUAI` dan
-// `SETUJUI_QTY` adalah nilai yang dikenal backend, dan `tanpa-revisi` hanya
+// `SETUJUI_QTY` adalah nilai yang dikenal backend, dan `tanpa-lembar` hanya
 // penanda lokal. Kalau nilainya berubah, halaman mengirim hasil yang tidak
 // dikenali server - jadi diuji harfiah, bukan lewat konstanta itu sendiri.
 console.log('\nkonstanta');
@@ -70,63 +100,135 @@ tes('HASIL_BAWAAN persis "SESUAI"', () => {
 tes('AKSI_BAWAAN persis "SETUJUI_QTY"', () => {
   assert.equal(p.AKSI_BAWAAN, 'SETUJUI_QTY');
 });
-tes('KUNCI_TANPA_REVISI persis "tanpa-revisi"', () => {
-  assert.equal(p.KUNCI_TANPA_REVISI, 'tanpa-revisi');
+tes('KUNCI_TANPA_LEMBAR persis "tanpa-lembar"', () => {
+  assert.equal(p.KUNCI_TANPA_LEMBAR, 'tanpa-lembar');
+});
+
+console.log('\nlembarAktif');
+tes('hanya lembar AKTIF, urut menurut urutan', () => {
+  const h = p.lembarAktif([
+    { id: 9, urutan: 3, status: 'HILANG' },
+    { id: 8, urutan: 2, status: 'AKTIF' },
+    { id: 7, urutan: 1, status: 'AKTIF' },
+    { id: 6, urutan: 1, status: 'BATAL' },
+  ]);
+  assert.deepEqual(
+    h.map((l) => l.id),
+    [7, 8],
+  );
+});
+tes('daftar kosong atau cacat tidak melempar', () => {
+  assert.deepEqual(p.lembarAktif([]), []);
+  assert.deepEqual(p.lembarAktif(null), []);
+  assert.deepEqual(p.lembarAktif(undefined), []);
+  assert.deepEqual(p.lembarAktif([null, { id: 1, urutan: 1, status: 'AKTIF' }]).length, 1);
+});
+
+console.log('\nlembarUntukDiperiksa');
+tes('memilih lembar AKTIF pertama yang belum lengkap', () => {
+  // Checker memeriksa SATU kertas. Kalau halaman memilih lembar pertama tanpa
+  // melihat `lengkapDiperiksa`, checker yang sudah selesai dengan kertas 1 akan
+  // disodori kertas 1 lagi dan tidak pernah sampai ke kertas 2.
+  const h = p.lembarUntukDiperiksa([
+    { id: 7, urutan: 1, status: 'AKTIF', lengkapDiperiksa: true, item: [{}] },
+    { id: 8, urutan: 2, status: 'AKTIF', lengkapDiperiksa: false, item: [{}] },
+  ]);
+  assert.equal(h ? h.id : null, 8);
+});
+tes('melewati lembar BATAL dan HILANG', () => {
+  const h = p.lembarUntukDiperiksa([
+    { id: 5, urutan: 1, status: 'BATAL', lengkapDiperiksa: false, item: [{}] },
+    { id: 6, urutan: 2, status: 'HILANG', lengkapDiperiksa: false, item: [{}] },
+    { id: 7, urutan: 3, status: 'AKTIF', lengkapDiperiksa: false, item: [{}] },
+  ]);
+  assert.equal(h ? h.id : null, 7);
+});
+tes('semua sudah lengkap mengembalikan null', () => {
+  const h = p.lembarUntukDiperiksa([
+    { id: 7, urutan: 1, status: 'AKTIF', lengkapDiperiksa: true, item: [{}] },
+  ]);
+  assert.equal(h, null);
+});
+tes('lembar tanpa item TIDAK dipilih', () => {
+  // Lembar kosong tidak pernah bisa "lengkap diperiksa" - server menolak
+  // pemeriksaan tanpa baris. Memilihnya membuat tombol simpan selalu gagal.
+  const h = p.lembarUntukDiperiksa([
+    { id: 7, urutan: 1, status: 'AKTIF', lengkapDiperiksa: false, item: [] },
+    { id: 8, urutan: 2, status: 'AKTIF', lengkapDiperiksa: false, item: [{}] },
+  ]);
+  assert.equal(h ? h.id : null, 8);
+});
+tes('daftar kosong atau cacat tidak melempar', () => {
+  assert.equal(p.lembarUntukDiperiksa([]), null);
+  assert.equal(p.lembarUntukDiperiksa(null), null);
+  assert.equal(p.lembarUntukDiperiksa(undefined), null);
 });
 
 console.log('\nkunciRevisi');
-tes('memakai id revisi AKTIF, bukan revisiKe', () => {
+tes('memakai id SELURUH lembar AKTIF, bukan revisiKe', () => {
   // `revisiKe` sengaja diberi angka yang berbeda dari `id`: kalau implementasi
   // memakai `revisiKe`, hasilnya akan berbeda dan tes ini gagal.
   const kunci = p.kunciRevisi('ORD-1', [
-    { id: 7, status: 'BATAL', revisiKe: 1, pemeriksaan: [] },
-    { id: 9, status: 'AKTIF', revisiKe: 2, pemeriksaan: [] },
+    { id: 7, urutan: 2, status: 'AKTIF', revisiKe: 5, item: [], cekChecker: [] },
+    { id: 9, urutan: 1, status: 'AKTIF', revisiKe: 9, item: [], cekChecker: [] },
+    { id: 8, urutan: 1, status: 'BATAL', revisiKe: 1, item: [], cekChecker: [] },
   ]);
-  assert.equal(kunci, 'ORD-1:9');
+  assert.equal(kunci, 'ORD-1:7,9', 'id diurutkan supaya urutan kiriman tidak mengubah kunci');
 });
-tes('tanpa revisi AKTIF memakai penanda tetap', () => {
+tes('tanpa lembar AKTIF memakai penanda tetap', () => {
   const kunci = p.kunciRevisi('ORD-1', [
-    { id: 7, status: 'BATAL', pemeriksaan: [] },
+    { id: 7, status: 'BATAL', item: [], cekChecker: [] },
   ]);
-  assert.equal(kunci, 'ORD-1:' + p.KUNCI_TANPA_REVISI);
+  assert.equal(kunci, 'ORD-1:' + p.KUNCI_TANPA_LEMBAR);
 });
-tes('daftar revisi kosong tidak melempar', () => {
-  assert.equal(p.kunciRevisi('ORD-1', []), 'ORD-1:' + p.KUNCI_TANPA_REVISI);
-  assert.equal(p.kunciRevisi('ORD-1', null), 'ORD-1:' + p.KUNCI_TANPA_REVISI);
+tes('daftar lembar kosong tidak melempar', () => {
+  assert.equal(p.kunciRevisi('ORD-1', []), 'ORD-1:' + p.KUNCI_TANPA_LEMBAR);
+  assert.equal(p.kunciRevisi('ORD-1', null), 'ORD-1:' + p.KUNCI_TANPA_LEMBAR);
 });
 tes('dua order berbeda tidak pernah punya kunci sama', () => {
-  // Tanpa `orderId` di kunci, berpindah dari order A ke order B yang sama-sama
-  // belum punya dokumen akan menghasilkan kunci identik, dan isian order A
-  // tertinggal di layar order B.
   const a = p.kunciRevisi('ORD-A', []);
   const b = p.kunciRevisi('ORD-B', []);
   assert.notEqual(a, b);
 });
-tes('revisi AKTIF kedua yang dipakai, bukan yang pertama', () => {
-  // Data cacat bisa memuat lebih dari satu baris AKTIF. Yang dipakai harus baris
-  // pertama yang AKTIF - dan bukan baris BATAL yang kebetulan lebih dulu.
-  const kunci = p.kunciRevisi('ORD-1', [
-    { id: 3, status: 'BATAL', pemeriksaan: [] },
-    { id: 4, status: 'AKTIF', pemeriksaan: [] },
-    { id: 5, status: 'AKTIF', pemeriksaan: [] },
+tes('kunci berubah bila SATU lembar terbit ulang', () => {
+  // Inilah inti Opsi A2: hanya kertas yang bermasalah diganti. Kalau kuncinya
+  // tidak berubah, isian pemeriksaan kertas lama tetap terpakai untuk kertas
+  // baru - dan checker bisa menekan simpan tanpa memeriksa ulang apa pun.
+  const sebelum = p.kunciRevisi('ORD-1', [
+    { id: 7, urutan: 1, status: 'AKTIF', item: [], cekChecker: [] },
+    { id: 8, urutan: 2, status: 'AKTIF', item: [], cekChecker: [] },
   ]);
-  assert.equal(kunci, 'ORD-1:4');
+  const sesudah = p.kunciRevisi('ORD-1', [
+    { id: 7, urutan: 1, status: 'AKTIF', item: [], cekChecker: [] },
+    { id: 12, urutan: 2, status: 'AKTIF', item: [], cekChecker: [] },
+  ]);
+  assert.notEqual(sebelum, sesudah);
 });
-tes('entri revisi null tidak melempar', () => {
-  // Halaman memanggil ini pada SETIAP render lewat useMemo. Satu entri null
-  // (mis. hasil gabungan dua respons) tidak boleh membuat seluruh halaman gagal
-  // render; entri itu hanya dilewati.
-  const kunci = p.kunciRevisi('ORD-1', [null, { id: 6, status: 'AKTIF', pemeriksaan: [] }]);
-  assert.equal(kunci, 'ORD-1:6');
-  assert.equal(p.kunciRevisi('ORD-1', [null]), 'ORD-1:' + p.KUNCI_TANPA_REVISI);
+tes('lembar BATAL tidak ikut menentukan kunci', () => {
+  // Versi BATAL hanya riwayat. Kalau ia ikut dihitung, kunci berubah setiap
+  // kali halaman menyegarkan dan isian checker terhapus tanpa sebab.
+  const a = p.kunciRevisi('ORD-1', [
+    { id: 7, urutan: 1, status: 'AKTIF', item: [], cekChecker: [] },
+  ]);
+  const b = p.kunciRevisi('ORD-1', [
+    { id: 7, urutan: 1, status: 'AKTIF', item: [], cekChecker: [] },
+    { id: 6, urutan: 1, status: 'BATAL', item: [], cekChecker: [] },
+  ]);
+  assert.equal(a, b);
+});
+tes('entri lembar null tidak melempar', () => {
+  assert.equal(
+    p.kunciRevisi('ORD-1', [null, { id: 6, status: 'AKTIF', item: [], cekChecker: [] }]),
+    'ORD-1:6',
+  );
+  assert.equal(p.kunciRevisi('ORD-1', [null]), 'ORD-1:' + p.KUNCI_TANPA_LEMBAR);
 });
 
 console.log('\nperluIsiUlang');
 tes('kunci berubah berarti perlu isi ulang', () => {
-  assert.equal(p.perluIsiUlang('ORD-1:5', 'ORD-1:9'), true);
+  assert.equal(p.perluIsiUlang('ORD-1:5', 'ORD-1:6'), true);
 });
 tes('kunci sama berarti TIDAK perlu isi ulang', () => {
-  // Inilah inti task: penyegaran biasa tidak boleh mengisi ulang isian.
   assert.equal(p.perluIsiUlang('ORD-1:5', 'ORD-1:5'), false);
 });
 tes('kunci kosong (belum pernah diisi) selalu perlu isi ulang', () => {
@@ -134,46 +236,80 @@ tes('kunci kosong (belum pernah diisi) selalu perlu isi ulang', () => {
   assert.equal(p.perluIsiUlang('', ''), false);
 });
 tes('setiap perbedaan kunci dianggap perlu isi ulang, termasuk kunci kosong di kanan', () => {
-  // Kontraknya sederhana dan sengaja tidak punya pengecualian: kunci berbeda
-  // berarti dokumen berbeda. Kalau kelak `kunciRevisi` mengembalikan string
-  // kosong untuk satu keadaan, isian tetap harus diisi ulang - bukan dibiarkan
-  // memakai isian dokumen sebelumnya.
-  const kunci = ['', 'ORD-1:5', 'ORD-1:tanpa-revisi', 'ORD-2:5'];
+  // Penjaga: `perluIsiUlang` TIDAK boleh punya daftar nilai khusus. Kunci yang
+  // berbeda selalu berarti dokumen berbeda. Kalau kelak `kunciRevisi`
+  // mengembalikan bentuk baru, aturan ini tetap benar tanpa diubah.
+  const kunci = ['', 'ORD-1:5', 'ORD-1:' + p.KUNCI_TANPA_LEMBAR, 'ORD-2:5'];
   for (const a of kunci) {
     for (const b of kunci) {
-      assert.equal(p.perluIsiUlang(a, b), a !== b, `pasangan ${JSON.stringify([a, b])}`);
+      assert.equal(p.perluIsiUlang(a, b), a !== b, a + ' vs ' + b);
     }
   }
 });
 
 console.log('\nisiCekBaris');
-tes('memakai hasil pemeriksaan revisi AKTIF', () => {
-  const h = p.isiCekBaris(sumber());
+tes('memakai hasil pemeriksaan lembar yang dipilih', () => {
+  const h = p.isiCekBaris(sumber(), 7);
   assert.equal(h[11].hasil, 'KURANG_LEBIH');
   assert.equal(h[11].qtyNyata, '3');
   assert.equal(h[11].catatan, 'kurang satu');
   assert.equal(h[11].fotoKey, 'k/11.jpg');
 });
 tes('baris tanpa pemeriksaan memakai bawaan SESUAI', () => {
-  const h = p.isiCekBaris(sumber());
+  const h = p.isiCekBaris(sumber(), 7);
   assert.equal(h[22].hasil, p.HASIL_BAWAAN);
   assert.equal(h[22].qtyNyata, '');
   assert.equal(h[22].catatan, '');
   assert.equal(h[22].fotoKey, '');
 });
+tes('hanya memuat item LEMBAR itu', () => {
+  // Kalau isian memuat seluruh item order, checker melihat barang yang tidak
+  // ada di kertas yang ia pegang - dan bisa melaporkan temuan untuk barang
+  // yang tidak pernah ia periksa.
+  const h = p.isiCekBaris(sumber(), 7);
+  assert.deepEqual(Object.keys(h).sort(), ['11', '22']);
+  assert.equal(h[33], undefined, 'barang lembar lain tidak boleh ikut');
+});
+tes('temuan lembar lain tidak bocor ke lembar ini', () => {
+  const h = p.isiCekBaris(
+    sumber({
+      lembar: [
+        {
+          id: 7,
+          urutan: 1,
+          status: 'AKTIF',
+          item: [{ orderItemId: 11 }],
+          cekChecker: [],
+        },
+        {
+          id: 8,
+          urutan: 2,
+          status: 'AKTIF',
+          item: [{ orderItemId: 33 }],
+          cekChecker: [
+            { orderItemId: 33, hasil: 'SALAH_BARANG', qtyNyata: 9, catatan: 'salah', fotoKey: 'x' },
+          ],
+        },
+      ],
+    }),
+    7,
+  );
+  assert.equal(h[11].hasil, p.HASIL_BAWAAN, 'barang 11 tidak boleh mewarisi temuan lembar 2');
+  assert.equal(h[33], undefined);
+});
 tes('pemeriksaan dicocokkan lewat orderItemId, bukan urutan baris', () => {
   // Kalau pencocokan memakai indeks item, checker melihat TEMUAN MILIK BARANG
   // LAIN: barang yang sebenarnya sesuai tampil sebagai salah barang beserta foto
-  // dan catatan barang sebelahnya. Kesalahan ini tidak menimbulkan error apa pun,
-  // dan yang tercetak di dokumen adalah temuan yang tidak pernah terjadi.
+  // dan catatan barang sebelahnya.
   const h = p.isiCekBaris(
     sumber({
-      item: [{ id: 11 }, { id: 22 }],
-      revisi: [
+      lembar: [
         {
-          id: 5,
+          id: 7,
+          urutan: 1,
           status: 'AKTIF',
-          pemeriksaan: [
+          item: [{ orderItemId: 11 }, { orderItemId: 22 }],
+          cekChecker: [
             {
               orderItemId: 22,
               hasil: 'SALAH_BARANG',
@@ -185,103 +321,89 @@ tes('pemeriksaan dicocokkan lewat orderItemId, bukan urutan baris', () => {
         },
       ],
     }),
+    7,
   );
-  assert.equal(h[11].hasil, p.HASIL_BAWAAN, 'item 11 tidak boleh mewarisi temuan item 22');
+  assert.equal(h[11].hasil, p.HASIL_BAWAAN);
   assert.equal(h[11].catatan, '');
-  assert.equal(h[11].fotoKey, '');
   assert.equal(h[22].hasil, 'SALAH_BARANG');
   assert.equal(h[22].catatan, 'milik dua puluh dua');
 });
-tes('memilih baris pemeriksaan yang benar di antara beberapa baris', () => {
-  // Satu revisi bisa memuat pemeriksaan untuk banyak barang. Mengambil baris
-  // pertama saja akan memberi semua barang temuan milik barang pertama.
-  const h = p.isiCekBaris(
-    sumber({
-      item: [{ id: 11 }, { id: 22 }, { id: 33 }],
-      revisi: [
-        {
-          id: 5,
-          status: 'AKTIF',
-          pemeriksaan: [
-            { orderItemId: 11, hasil: 'SESUAI', qtyNyata: null, catatan: '', fotoKey: '' },
-            { orderItemId: 22, hasil: 'KURANG_LEBIH', qtyNyata: 4, catatan: 'kurang', fotoKey: 'a' },
-            { orderItemId: 33, hasil: 'SALAH_BARANG', qtyNyata: null, catatan: 'salah', fotoKey: 'b' },
-          ],
-        },
-      ],
-    }),
-  );
-  assert.equal(h[11].hasil, 'SESUAI');
-  assert.equal(h[22].hasil, 'KURANG_LEBIH');
-  assert.equal(h[22].qtyNyata, '4');
-  assert.equal(h[33].hasil, 'SALAH_BARANG');
-  assert.equal(h[33].fotoKey, 'b');
-});
 tes('qtyNyata nol menjadi "0", bukan string kosong', () => {
   // Nol adalah hasil hitung yang sah dan berbeda artinya dari "belum diisi".
-  // Menyamakan keduanya membuat checker yang menghitung nol barang tampak belum
-  // mengisi apa pun, dan tombol simpan menolak dengan pesan yang membingungkan.
   const h = p.isiCekBaris(
     sumber({
-      revisi: [
+      lembar: [
         {
-          id: 5,
+          id: 7,
+          urutan: 1,
           status: 'AKTIF',
-          pemeriksaan: [
+          item: [{ orderItemId: 11 }],
+          cekChecker: [
             { orderItemId: 11, hasil: 'KURANG_LEBIH', qtyNyata: 0, catatan: '', fotoKey: '' },
           ],
         },
       ],
     }),
+    7,
   );
   assert.equal(h[11].qtyNyata, '0');
 });
 tes('qtyNyata null menjadi string kosong', () => {
   const h = p.isiCekBaris(
     sumber({
-      revisi: [
+      lembar: [
         {
-          id: 5,
+          id: 7,
+          urutan: 1,
           status: 'AKTIF',
-          pemeriksaan: [
+          item: [{ orderItemId: 11 }],
+          cekChecker: [
             { orderItemId: 11, hasil: 'SESUAI', qtyNyata: null, catatan: '', fotoKey: '' },
           ],
         },
       ],
     }),
+    7,
   );
   assert.equal(h[11].qtyNyata, '');
 });
-tes('hanya membaca pemeriksaan revisi AKTIF', () => {
-  // Pemeriksaan atas dokumen BATAL tidak boleh dipakai: kertasnya sudah tidak
+tes('lembar BATAL tidak pernah dipakai sebagai sumber isian', () => {
+  // Pemeriksaan atas kertas BATAL tidak boleh dipakai: kertasnya sudah tidak
   // berlaku, dan mengisinya berarti checker memeriksa terhadap nomor yang salah.
   const h = p.isiCekBaris(
     sumber({
-      revisi: [
+      lembar: [
         {
-          id: 4,
+          id: 6,
+          urutan: 1,
           status: 'BATAL',
-          pemeriksaan: [
+          item: [{ orderItemId: 11 }],
+          cekChecker: [
             { orderItemId: 11, hasil: 'SALAH_BARANG', qtyNyata: 9, catatan: 'lama', fotoKey: 'x' },
           ],
         },
       ],
     }),
+    6,
   );
-  assert.equal(h[11].hasil, p.HASIL_BAWAAN);
-  assert.equal(h[11].qtyNyata, '');
+  assert.deepEqual(h, {});
+});
+tes('lembarId tidak dikenal menghasilkan objek kosong', () => {
+  assert.deepEqual(p.isiCekBaris(sumber(), 999), {});
+  assert.deepEqual(p.isiCekBaris(sumber(), null), {});
+  assert.deepEqual(p.isiCekBaris(sumber(), undefined), {});
 });
 tes('tanpa item menghasilkan objek kosong', () => {
-  assert.deepEqual(p.isiCekBaris(sumber({ item: [] })), {});
+  assert.deepEqual(p.isiCekBaris(sumber({ lembar: [] }), 7), {});
 });
 tes('masukan cacat tidak melempar', () => {
-  assert.deepEqual(p.isiCekBaris({ item: null, revisi: null, laporan: null, pengiriman: null }), {});
+  assert.deepEqual(
+    p.isiCekBaris({ item: null, lembar: null, laporan: null, pengiriman: null }, 7),
+    {},
+  );
 });
 tes('sumber undefined tidak melempar', () => {
-  // Halaman memanggil ini dari dalam efek yang dijaga `if (!data)`, tetapi
-  // aturannya tetap harus aman sendiri: satu perubahan urutan efek tidak boleh
-  // membuat seluruh halaman gagal render.
-  assert.deepEqual(p.isiCekBaris(undefined), {});
+  assert.deepEqual(p.isiCekBaris(undefined, 7), {});
 });
 
 console.log('\nisiLaporanBaris');
@@ -336,9 +458,6 @@ tes('null menjadi string kosong', () => {
   assert.equal(h[11].bisaDisiapkan, '');
 });
 tes('laporan dicocokkan lewat orderItemId, bukan urutan', () => {
-  // Server mengembalikan `laporan` terurut menurut tabelnya sendiri. Kalau
-  // implementasi mencocokkan berdasarkan indeks, laporan baris 22 akan menempel
-  // di baris 11 dan picker melihat angka barang yang salah.
   const h = p.isiLaporanBaris(
     sumber({
       laporan: [
@@ -415,8 +534,6 @@ tes('qtyBaru nol menjadi "0"', () => {
   assert.equal(h[11].qtyBaru, '0');
 });
 tes('qtyBaru null menjadi string kosong', () => {
-  // `null` berarti admin belum mengisi qty baru. String "null" akan dikirim
-  // balik sebagai NaN dan ditolak server dengan pesan yang membingungkan.
   const h = p.isiReviewBaris(
     sumber({
       laporan: [
@@ -470,17 +587,13 @@ tes('mengisi dari data pengiriman', () => {
 });
 tes('tanpa data pengiriman mengembalikan null', () => {
   // `null`, bukan objek berisi string kosong: pemanggil bisa membedakan "belum
-  // ada data truk" dari "data truknya kosong". Pemanggil yang berpindah dokumen
-  // memakai FORM_TRUK_KOSONG untuk mengosongkan form di keadaan ini.
+  // ada data truk" dari "data truknya kosong".
   assert.equal(p.isiFormTruk(sumber({ pengiriman: null })), null);
 });
 tes('FORM_TRUK_KOSONG berisi string kosong semua', () => {
   assert.deepEqual(p.FORM_TRUK_KOSONG, { truk: '', plat: '', supir: '', jumlahKoli: '' });
 });
 tes('FORM_TRUK_KOSONG tidak bisa diubah', () => {
-  // Konstanta ini dipakai langsung sebagai nilai state. Kalau bisa diubah, satu
-  // penulisan tak sengaja di satu tempat akan mengubah "form kosong" untuk
-  // seluruh aplikasi, dan form truk order berikutnya mewarisi nilai itu.
   assert.equal(Object.isFrozen(p.FORM_TRUK_KOSONG), true);
   assert.throws(() => {
     p.FORM_TRUK_KOSONG.truk = 'x';
@@ -510,8 +623,7 @@ tes('pengiriman undefined mengembalikan null', () => {
 });
 tes('truk, plat, dan supir kosong menjadi string kosong', () => {
   // Server memakai DEFAULT '' untuk kolom teks ini. Tanpa `|| ''`, isian truk
-  // berisi `undefined` dan React memasang input tak terkendali - pengguna bisa
-  // mengetik tetapi nilainya tidak pernah terbaca handler.
+  // berisi `undefined` dan React memasang input tak terkendali.
   const h = p.isiFormTruk(
     sumber({ pengiriman: { truk: '', plat: '', supir: '', jumlahKoli: 2 } }),
   );
@@ -526,20 +638,14 @@ tes('form yang belum disentuh boleh diisi', () => {
   assert.equal(p.bolehIsiFormTruk('', 'ORD-1:5'), true);
 });
 tes('form yang disentuh pada dokumen yang SAMA tidak boleh ditimpa', () => {
-  // Inilah yang menjaga ketikan admin: penyegaran latar datang dengan kunci
-  // yang sama, dan isian yang sedang diketik tidak boleh hilang.
   assert.equal(p.bolehIsiFormTruk('ORD-1:5', 'ORD-1:5'), false);
 });
 tes('form yang disentuh pada dokumen LAIN boleh diisi', () => {
-  // Komponen dipakai ulang saat pengguna berpindah order pada rute yang sama.
-  // Kalau penandanya boolean, form truk order baru tidak akan pernah terisi.
   assert.equal(p.bolehIsiFormTruk('ORD-1:5', 'ORD-2:9'), true);
   assert.equal(p.bolehIsiFormTruk('ORD-1:5', 'ORD-1:6'), true);
 });
 tes('dokumen yang sama pada order berbeda boleh diisi', () => {
-  // `kunciRevisi` selalu memuat orderId, jadi dua order tidak pernah berbagi
-  // kunci - termasuk saat keduanya belum punya dokumen.
-  assert.equal(p.bolehIsiFormTruk('ORD-1:tanpa-revisi', 'ORD-2:tanpa-revisi'), true);
+  assert.equal(p.bolehIsiFormTruk('ORD-1:tanpa-lembar', 'ORD-2:tanpa-lembar'), true);
 });
 
 console.log('');

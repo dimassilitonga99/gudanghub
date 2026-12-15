@@ -238,9 +238,16 @@ try {
     // asersi "baris masih tampil" akan lolos walau `useReducedMotion` diabaikan
     // sepenuhnya - dan tesnya menjadi asersi kosong.
     //
-    // Caranya: hitung berapa kali `transform` pembungkus baris BARU berubah
-    // selama 400 ms sesudah ia disisipkan. Dengan animasi, `motion` mengubah
-    // `transform` berkali-kali; tanpa animasi, tidak ada perubahan sama sekali.
+    // Caranya: amati apakah `transform` pembungkus baris A (elemen yang baru
+    // masuk) PERNAH bukan `none` sesudah ia disisipkan. Dengan animasi, `motion`
+    // menggeser `translateY` dari 6px ke 0 sehingga nilainya bukan `none`
+    // berkali-kali; tanpa animasi, tidak pernah sekalipun.
+    //
+    // Menghitung BERAPA KALI nilainya berubah tidak dipakai: jumlah itu
+    // bergantung pada berapa kali `requestAnimationFrame` kebagian giliran, dan
+    // di bawah beban ia bisa turun menjadi satu - tesnya lalu gagal-acak
+    // menuduh pengukurannya salah padahal animasinya berjalan. "Pernah bukan
+    // `none`" adalah fakta yang tidak bergantung pada kecepatan mesin.
     //
     // Yang diamati adalah PEMBUNGKUS baris A (elemen yang baru masuk), bukan
     // baris B. Baris B memang TIDAK beranimasi - `initial={false}` membuat baris
@@ -249,50 +256,70 @@ try {
     const hitungGerak = async (reducedMotion) => {
       const h = await buka({ reducedMotion });
       await h.evaluate(() => {
-        window.__GERAK__ = 0;
+        window.__PERNAH_BERGERAK__ = false;
         window.__AMATI__ = true;
-        // `__T__` dibiarkan `undefined` sampai elemennya MUNCUL. Kalau
-        // kemunculan pertama ikut dihitung, mode tanpa animasi akan melaporkan
-        // satu "perubahan" (dari belum-ada menjadi ada) dan tesnya gagal
-        // padahal animasinya memang mati.
-        window.__T__ = undefined;
-        window.__SUDAH__ = false;
-        const amati = () => {
+        const catat = () => {
           const el = document.querySelector('[data-baris="A"]');
-          if (el && el.parentElement) {
-            const t = getComputedStyle(el.parentElement).transform;
-            if (window.__SUDAH__ && window.__T__ !== t) window.__GERAK__++;
-            window.__SUDAH__ = true;
-            window.__T__ = t;
-          }
+          if (!el || !el.parentElement) return;
+          const t = getComputedStyle(el.parentElement).transform;
+          if (t && t !== 'none') window.__PERNAH_BERGERAK__ = true;
+        };
+        // Dua sumber pengamatan: rAF (untuk nilai di antara) DAN MutationObserver
+        // (untuk perubahan atribut `style`). Tanpa yang kedua, animasi yang
+        // seluruhnya terjadi di antara dua rAF akan terlewat di mesin yang
+        // sedang sibuk.
+        const amati = () => {
+          catat();
           if (window.__AMATI__) requestAnimationFrame(amati);
         };
         requestAnimationFrame(amati);
+        const pengamat = new MutationObserver(catat);
+        pengamat.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['style'],
+        });
+        window.__PENGAMAT__ = pengamat;
       });
       await h.getByRole('button', { name: 'Sisipkan A di atas' }).click();
-      await h.waitForTimeout(400);
-      const gerak = await h.evaluate(() => {
+      if (reducedMotion === 'no-preference') {
+        // Menunggu KONDISI, bukan jeda tetap: "animasi sudah terlihat bergerak".
+        await h
+          .waitForFunction(() => window.__PERNAH_BERGERAK__ === true, null, { timeout: 5000 })
+          .catch(() => {});
+      } else {
+        await h
+          .waitForFunction(() => Boolean(document.querySelector('[data-baris="A"]')), null, {
+            timeout: 5000,
+          })
+          .catch(() => {});
+        // Mode tanpa animasi tidak punya kondisi untuk ditunggu; menunggu lebih
+        // lama hanya MEMPERKUAT pemeriksaan nol-perubahan.
+        await h.waitForTimeout(500);
+      }
+      const bergerak = await h.evaluate(() => {
         window.__AMATI__ = false;
-        return window.__GERAK__;
+        if (window.__PENGAMAT__) window.__PENGAMAT__.disconnect();
+        return window.__PERNAH_BERGERAK__;
       });
       await h.close();
-      return gerak;
+      return bergerak;
     };
 
     const denganAnimasi = await hitungGerak('no-preference');
     const tanpaAnimasi = await hitungGerak('reduce');
-    // Kendali positif: dengan animasi, HARUS ada perubahan transform. Kalau
-    // tidak, pengukuran ini tidak mengukur apa pun dan perbandingannya hampa.
-    if (denganAnimasi < 2) {
+    // Kendali positif: dengan animasi, `transform` HARUS pernah bukan `none`.
+    // Kalau tidak, pengukuran ini tidak mengukur apa pun dan perbandingannya
+    // hampa.
+    if (denganAnimasi !== true) {
       throw new Error(
-        'tidak ada animasi terukur pada mode normal (' + denganAnimasi + ' perubahan) - pengukuran tidak sah',
+        'tidak ada animasi terukur pada mode normal - pengukuran tidak sah',
       );
     }
-    if (tanpaAnimasi !== 0) {
+    if (tanpaAnimasi !== false) {
       throw new Error(
-        'reduced-motion masih beranimasi: ' +
-          tanpaAnimasi +
-          ' perubahan transform (mode normal: ' +
+        'reduced-motion masih beranimasi: transform pernah bukan none (mode normal: ' +
           denganAnimasi +
           ')',
       );

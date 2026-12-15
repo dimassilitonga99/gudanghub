@@ -332,8 +332,21 @@ if (adaApi) {
       'simpanLaporanPicker harus memvalidasi baris lewat validasiLaporan',
     );
   });
-  tes('API cek-checker membaca `body.baris`', () => {
-    assert.match(apiJs, /validasiCek\(body\.baris/);
+  tes('API cek-checker membaca `body.baris` dan `body.lembarId`', () => {
+    // Sejak pemeriksaan terikat pada SATU LEMBAR (Opsi A), rute ini wajib
+    // menerima dua hal: kertas mana yang diperiksa, dan baris apa saja yang
+    // diperiksa. Tanpa `lembarId`, server tidak tahu kertas mana yang harus
+    // ditandai lengkap - dan checker bisa "menyelesaikan" kertas yang belum
+    // pernah ia lihat.
+    assert.match(apiJs, /validasiCekLembar\(\s*body\.baris/, 'baris pemeriksaan harus lewat validasiCekLembar');
+    assert.match(apiJs, /body\.lembarId/, 'rute cek-checker harus membaca body.lembarId');
+    // Kendali negatif: validator lama (satu order) tidak boleh dipakai lagi di
+    // rute ini. Kalau dipakai, 40 baris satu order akan diterima untuk satu
+    // kertas, dan kertas lain ikut tertandai selesai.
+    assert.ok(
+      !/validasiCek\(\s*body\.baris/.test(apiJs),
+      'rute pemeriksaan masih memakai validasiCek tingkat order',
+    );
   });
   tes('API terbitkan membaca truk, plat, supir, jumlahKoli', () => {
     for (const f of ['truk', 'plat', 'supir']) {

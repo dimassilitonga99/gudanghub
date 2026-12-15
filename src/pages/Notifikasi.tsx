@@ -136,8 +136,8 @@ function jelaskanNotif(
         title: 'Dokumen Terbit',
         desc: (
           <>
-            Faktur dan surat jalan order {id} sudah terbit. Barang menunggu pemeriksaan checker
-            sebelum boleh berangkat.
+            Surat jalan order {id} sudah terbit. Barang menunggu pemeriksaan checker sebelum boleh
+            berangkat. Faktur resmi dikeluarkan iPOS.
           </>
         ),
       };

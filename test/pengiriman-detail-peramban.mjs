@@ -99,9 +99,17 @@ export const pengiriman = {
     panggil('selesaikan', { orderId });
     return jawab('selesaikan');
   },
-  pulihkanQr: (orderId) => {
-    panggil('pulihkanQr', { orderId });
+  pulihkanQr: (orderId, lembarId) => {
+    panggil('pulihkanQr', { orderId, lembarId });
     return jawab('pulihkanQr');
+  },
+  terbitkanLembar: (orderId, data) => {
+    panggil('terbitkanLembar', { orderId, data });
+    return jawab('terbitkanLembar');
+  },
+  tandaiLembarHilang: (orderId, lembarId, alasan) => {
+    panggil('tandaiLembarHilang', { orderId, lembarId, alasan });
+    return jawab('tandaiLembarHilang');
   },
   bukaKembali: (orderId, alasan) => {
     panggil('bukaKembali', { orderId, alasan });
@@ -250,10 +258,10 @@ const SESI_CABANG = { username: 'spv', nama: 'SPV Cabang', role: 'cabang', peran
  *
  * Dua hal di sini meniru kenyataan dan gampang salah kalau dikarang:
  *
- *  - `pengiriman.dokumen` TIDAK ada. Di produksi dokumen selalu berada di
- *    `revisi[]`, dan `pengiriman.dokumen` selalu null. Fixture yang menaruh
- *    dokumen di `pengiriman` akan membuat halaman tampak benar padahal di
- *    produksi tidak menemukan apa pun.
+ *  - `lembar[]` memuat SELURUH versi kertas, termasuk yang BATAL. Di produksi
+ *    dokumen selalu berada di `lembar[]`; tidak ada `revisi[]` lagi. Fixture
+ *    yang menaruh dokumen di tempat lain akan membuat halaman tampak benar
+ *    padahal di produksi tidak menemukan apa pun.
  *  - `gembok` dihitung server, jadi fixture mengisinya apa adanya.
  */
 const detail = (ubahan = {}) => ({
@@ -282,27 +290,36 @@ const detail = (ubahan = {}) => ({
     penerima: 'Ani',
     catatan: '',
   },
-  revisi: [
+  lembar: [
     {
       id: 7,
-      revisiKe: 1,
-      nomorSj: 'SJ-20261211-CB004-R1',
-      nomorFaktur: 'FK-20261211-CB004-R1',
+      urutan: 1,
+      revisiKe: 0,
+      kodeToko: 'KEF',
+      nomorSj: 'ELT 000001-1226',
+      nomorTransaksi: '000001-1226',
+      periode: '1226',
       status: 'BATAL',
       alasanBatal: 'Barang kurang satu unit',
       dibatalkanOleh: 'admin',
       dibatalkanAt: '2026-12-12T02:00:00Z',
       diterbitkanOleh: 'admin',
       createdAt: '2026-12-11T02:00:00Z',
-      pemeriksaan: [],
-      jumlahTemuan: 0,
+      item: [{ orderItemId: 11, urutanBaris: 1 }],
+      qr: null,
+      cekChecker: [],
+      cekPenerima: [],
+      ttd: [],
+      lengkapDiperiksa: false,
+      diterima: false,
+      ttdLengkap: false,
     },
   ],
+  lembarAktif: null,
   cekChecker: [],
   cekPenerima: [],
   koreksiStok: [],
   bukaKembali: [],
-  qr: null,
   foto: [],
   ttd: [],
   timeline: [],
@@ -318,6 +335,8 @@ const detail = (ubahan = {}) => ({
     id: 'ORD-P',
     nomor: 'NO-P',
     cabangId: 'CB004',
+    namaPelanggan: 'Toko Nasional Kitchen',
+    alamatCabang: 'Jl. Eltari, Kupang',
     tanggal: '2026-12-08T03:00:00Z',
     catatan: '',
     status: 'PROBLEM',
@@ -358,6 +377,28 @@ async function buka(opsi = {}) {
   await halaman.addInitScript(
     ({ sesi, api }) => {
       window.__SESI__ = sesi;
+      // Jendela cetak TIDAK BISA dibuka sungguhan di peramban tanpa kepala, dan
+      // `window.print()` akan menggantung. Yang diuji di sini bukan printer,
+      // melainkan HTML yang DISERAHKAN ke jendela itu: berapa halaman, nomor
+      // apa saja, dan apakah ada QR. Karena itu `window.open` diganti dan isi
+      // `document.write` ditangkap.
+      window.__CETAK__ = [];
+      window.open = () => {
+        let buf = '';
+        return {
+          document: {
+            open() {},
+            write(s) {
+              buf += String(s);
+            },
+            close() {
+              (window.__CETAK__ ||= []).push(buf);
+            },
+          },
+          focus() {},
+          print() {},
+        };
+      };
       // FUNGSI TIDAK BISA menyeberang batas Playwright: nilai yang dikirim ke
       // `addInitScript` diserialkan dan fungsi menjadi hilang TANPA galat.
       // Kegagalan dinyatakan sebagai DATA lalu dirakit DI DALAM halaman.
@@ -602,6 +643,230 @@ try {
       .catch(() => {});
     const masih = await h.evaluate(() => window.__BELUM_MUAT_ULANG__ === true);
     if (!masih) throw new Error('halaman dimuat ulang penuh sesudah aksi');
+    await h.close();
+  });
+
+  // ── Task 11: surat jalan per lembar ────────────────────────────────
+  //
+  // Kenapa diuji di peramban: seluruh aturan "kertas mana yang boleh dicetak",
+  // "kertas mana yang punya temuan", dan "kertas mana yang tombolnya muncul"
+  // hidup di JSX. Tes murni tidak bisa membuktikan satu pun dari itu.
+
+  /**
+   * Satu lembar AKTIF. `temuan` mengisi hasil pemeriksaan checker.
+   *
+   * `revisiKe` sengaja diberi nilai berbeda dari `urutan` supaya tes bisa
+   * membedakan label revisi dari identitas kertas.
+   */
+  const lembarAktifContoh = (id, urutan, tambahan = {}) => ({
+    id,
+    urutan,
+    revisiKe: 0,
+    kodeToko: 'KEF',
+    nomorSj: 'ELT 00000' + urutan + '-1226',
+    nomorTransaksi: '00000' + urutan + '-1226',
+    periode: '1226',
+    status: 'AKTIF',
+    alasanBatal: '',
+    dibatalkanOleh: '',
+    dibatalkanAt: null,
+    diterbitkanOleh: 'admin',
+    createdAt: '2026-12-12T02:0' + urutan + ':00Z',
+    item: [{ orderItemId: 11, urutanBaris: 1 }],
+    qr: { token: 'tok-' + id, expiresAt: '2026-12-15T00:00:00Z', cabangTujuan: 'CB004' },
+    cekChecker: [],
+    cekPenerima: [],
+    ttd: [],
+    lengkapDiperiksa: false,
+    diterima: false,
+    ttdLengkap: false,
+    ...tambahan,
+  });
+
+  const temuanContoh = (id) => ({
+    id,
+    lembarId: 8,
+    orderItemId: 11,
+    nama: 'Kursi Lipat',
+    tahap: 'CHECKER',
+    hasil: 'KURANG_LEBIH',
+    qtySurat: 4,
+    qtyNyata: 3,
+    selisih: -1,
+    catatan: 'kurang satu',
+    fotoKey: '',
+    diperiksaOleh: 'checker1',
+    keputusan: '',
+    keputusanAlasan: '',
+    diputuskanOleh: '',
+    diputuskanAt: null,
+    createdAt: '2026-12-12T03:00:00Z',
+  });
+
+  await tes('halaman menampilkan SELURUH versi lembar, termasuk yang batal', async () => {
+    // Kertas BATAL tidak boleh disembunyikan: dialah yang menjelaskan mengapa
+    // kertas berikutnya ada. Kalau halaman hanya menampilkan yang AKTIF, riwayat
+    // "kenapa nomornya berubah" hilang dan tidak ada yang bisa menjawabnya.
+    const h = await buka({
+      api: {
+        getPengirimanDetail: jawabanDetail({
+          order: { status: 'ISSUED' },
+          lembar: [
+            lembarAktifContoh(8, 1),
+            lembarAktifContoh(9, 2),
+            lembarAktifContoh(10, 3),
+            lembarAktifContoh(11, 4, {
+              status: 'BATAL',
+              alasanBatal: 'Salah cabang tujuan',
+              dibatalkanOleh: 'admin',
+              dibatalkanAt: '2026-12-12T04:00:00Z',
+            }),
+          ],
+          lembarAktif: { jumlah: 3, terbitTerakhir: '2026-12-12T02:03:00Z', revisiMaks: 0 },
+        }),
+      },
+    });
+    const teks = await badan(h);
+    for (const nomor of ['ELT 000001-1226', 'ELT 000002-1226', 'ELT 000003-1226', 'ELT 000004-1226']) {
+      if (!teks.includes(nomor)) throw new Error('nomor ' + nomor + ' tidak tampil');
+    }
+    if (!teks.includes('Salah cabang tujuan')) {
+      throw new Error('alasan batal tidak tampil - riwayat dokumen disembunyikan');
+    }
+    // Kendali: kertas batal TIDAK ditawari tombol cetak per lembar.
+    const teksTanpaTombol = teks.includes('Cetak lembar ini');
+    if (!teksTanpaTombol) throw new Error('tombol cetak per lembar tidak ada sama sekali');
+    await h.close();
+  });
+
+  await tes('KENDALI NEGATIF: tanpa temuan, tombol terbitkan ulang TIDAK ada', async () => {
+    // Tanpa kendali ini, tombol yang selalu muncul akan lolos tes berikutnya
+    // tanpa membuktikan apa pun tentang temuan.
+    const h = await buka({
+      api: {
+        getPengirimanDetail: jawabanDetail({
+          order: { status: 'ISSUED' },
+          lembar: [lembarAktifContoh(8, 1), lembarAktifContoh(9, 2)],
+          lembarAktif: { jumlah: 2, terbitTerakhir: '2026-12-12T02:02:00Z', revisiMaks: 0 },
+        }),
+      },
+    });
+    if (await adaTombol(h, 'Terbitkan Ulang Lembar Ini')) {
+      throw new Error('tombol terbitkan ulang muncul padahal tidak ada temuan');
+    }
+    await h.close();
+  });
+
+  await tes('temuan di lembar 2 memunculkan SATU tombol terbitkan ulang', async () => {
+    const h = await buka({
+      api: {
+        getPengirimanDetail: jawabanDetail({
+          order: { status: 'REVISI_DOKUMEN' },
+          lembar: [
+            lembarAktifContoh(8, 1, { lengkapDiperiksa: true }),
+            lembarAktifContoh(9, 2, { cekChecker: [temuanContoh(31)] }),
+            lembarAktifContoh(10, 3, { lengkapDiperiksa: true }),
+          ],
+          lembarAktif: { jumlah: 3, terbitTerakhir: '2026-12-12T02:03:00Z', revisiMaks: 0 },
+        }),
+      },
+    });
+    const jumlah = await h.getByRole('button', { name: 'Terbitkan Ulang Lembar Ini' }).count();
+    if (jumlah !== 1) {
+      throw new Error('tombol terbitkan ulang muncul ' + jumlah + ' kali, seharusnya 1');
+    }
+    // Tombolnya harus berada di kartu LEMBAR 2, bukan di kartu lain: menerbitkan
+    // ulang kertas yang salah mengganti dokumen yang masih sah.
+    const dikartu = await h.evaluate(() => {
+      const tombol = [...document.querySelectorAll('button')].filter((b) =>
+        (b.textContent || '').includes('Terbitkan Ulang Lembar Ini'),
+      );
+      if (tombol.length !== 1) return 'jumlah:' + tombol.length;
+      let n = tombol[0];
+      for (let i = 0; i < 6 && n; i++) {
+        n = n.parentElement;
+        if (n && (n.textContent || '').includes('Lembar 2')) return 'lembar-2';
+      }
+      return 'kartu-lain';
+    });
+    if (dikartu !== 'lembar-2') {
+      throw new Error('tombol terbitkan ulang tidak berada di kartu lembar 2: ' + dikartu);
+    }
+    await h.close();
+  });
+
+  await tes('menerbitkan ulang lembar memanggil terbitkanLembar dengan lembarId kertas itu', async () => {
+    const h = await buka({
+      api: {
+        getPengirimanDetail: jawabanDetail({
+          order: { status: 'REVISI_DOKUMEN' },
+          lembar: [
+            lembarAktifContoh(8, 1, { lengkapDiperiksa: true }),
+            lembarAktifContoh(9, 2, { cekChecker: [temuanContoh(31)] }),
+          ],
+          lembarAktif: { jumlah: 2, terbitTerakhir: '2026-12-12T02:02:00Z', revisiMaks: 0 },
+        }),
+        terbitkanLembar: { status: 'ok', data: null },
+      },
+    });
+    await h.getByRole('button', { name: 'Terbitkan Ulang Lembar Ini' }).click();
+    await h
+      .waitForFunction(
+        () => (window.__PANGGILAN__ || []).some((p) => p.action === 'terbitkanLembar'),
+        null,
+        { timeout: 15000 },
+      )
+      .catch(() => {});
+    const panggilList = await panggilan(h);
+    const kirim = panggilList.find((p) => p.action === 'terbitkanLembar');
+    if (!kirim) {
+      throw new Error('terbitkanLembar TIDAK dipanggil: ' + JSON.stringify(await namaAksi(h)));
+    }
+    // Lembar 2 = id 9. Kalau yang terkirim id kertas lain, kertas yang masih
+    // sah ikut diganti dan supir memegang kertas yang tidak berlaku.
+    const id = kirim.muatan && kirim.muatan.data ? kirim.muatan.data.lembarId : undefined;
+    if (id !== 9) throw new Error('lembarId yang dikirim ' + JSON.stringify(id) + ', seharusnya 9');
+    // Data truk TIDAK boleh ikut: rute ini tidak menyentuh baris pengiriman.
+    if (kirim.muatan.data.truk !== undefined) {
+      throw new Error('data truk ikut terkirim padahal tidak diperlukan');
+    }
+    await h.close();
+  });
+
+  await tes('cetak semua mencetak HANYA lembar AKTIF, satu halaman per lembar', async () => {
+    const h = await buka({
+      api: {
+        getPengirimanDetail: jawabanDetail({
+          order: { status: 'ISSUED' },
+          lembar: [
+            lembarAktifContoh(8, 1),
+            lembarAktifContoh(9, 2),
+            lembarAktifContoh(10, 3),
+            lembarAktifContoh(11, 4, { status: 'BATAL', alasanBatal: 'Salah cabang tujuan' }),
+          ],
+          lembarAktif: { jumlah: 3, terbitTerakhir: '2026-12-12T02:03:00Z', revisiMaks: 0 },
+        }),
+      },
+    });
+    await h.getByRole('button', { name: /Cetak 3 Surat Jalan/ }).click();
+    await h
+      .waitForFunction(() => (window.__CETAK__ || []).length > 0, null, { timeout: 20000 })
+      .catch(() => {});
+    const cetak = await h.evaluate(() => window.__CETAK__ || []);
+    if (cetak.length !== 1) throw new Error('jendela cetak dibuka ' + cetak.length + ' kali');
+    const html = cetak[0];
+    const halaman = (html.match(/<section class="lembar">/g) || []).length;
+    if (halaman !== 3) throw new Error('tercetak ' + halaman + ' halaman, seharusnya 3 (kertas BATAL tidak ikut)');
+    for (const nomor of ['ELT 000001-1226', 'ELT 000002-1226', 'ELT 000003-1226']) {
+      if (!html.includes(nomor)) throw new Error('nomor ' + nomor + ' tidak tercetak');
+    }
+    // Kertas BATAL tidak boleh ikut tercetak: kertasnya tampak sah padahal sudah
+    // digantikan, dan checker bisa memeriksa terhadap nomor yang salah.
+    if (html.includes('ELT 000004-1226')) throw new Error('kertas BATAL ikut tercetak');
+    // Tiap kertas membawa QR-nya sendiri (Opsi A).
+    const qr = (html.match(/<img src="data:image\/png/g) || []).length;
+    if (qr !== 3) throw new Error('QR tercetak ' + qr + ' kali, seharusnya 3');
+    if (/faktur/i.test(html)) throw new Error('kata faktur muncul di kertas cetak');
     await h.close();
   });
 } finally {

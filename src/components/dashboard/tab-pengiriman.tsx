@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom';
 import { Icon } from '../ui/icon';
 import { Bagian, Kosong, Tanda, waktuRingkas } from './kartu';
 import { LABEL_STATUS, WARNA_STATUS } from '@/lib/pengiriman';
+import { badgePengiriman } from '@/lib/dashboard';
 import type { BarisPengiriman } from './tipe';
 
 export function TabPengiriman({ baris }: { baris: BarisPengiriman[] }) {
@@ -26,6 +27,10 @@ export function TabPengiriman({ baris }: { baris: BarisPengiriman[] }) {
                 (LABEL_STATUS as Record<string, string>)[status] || status || 'Tidak dikenal';
               const warna = (WARNA_STATUS as Record<string, string>)[status] || 'muted';
               const diJalan = Boolean(p.berangkat_at) && !p.sampai_at;
+              // Badge dihitung di fungsi murni, bukan di JSX: keputusan
+              // bercabang di dalam komponen tidak bisa diuji tanpa merender
+              // seluruh halaman.
+              const badge = badgePengiriman(p);
               return (
                 <Link
                   key={p.id}
@@ -37,9 +42,7 @@ export function TabPengiriman({ baris }: { baris: BarisPengiriman[] }) {
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-xs font-semibold">{p.nomor}</span>
                         <Tanda nada={warna}>{label}</Tanda>
-                        {p.revisi_aktif > 1 ? (
-                          <Tanda nada="info">revisi {p.revisi_aktif}</Tanda>
-                        ) : null}
+                        {badge ? <Tanda nada="info">{badge}</Tanda> : null}
                       </div>
                       <p className="mt-0.5 text-[11px] text-muted-foreground">{p.cabang_nama}</p>
                     </div>

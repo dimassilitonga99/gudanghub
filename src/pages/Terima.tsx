@@ -536,8 +536,13 @@ export default function Terima() {
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold">{data.order.nomor}</p>
               <p className="truncate text-xs text-muted-foreground">
-                {data.dokumen ? data.dokumen.nomorSj : 'Surat jalan belum terbit'}
-                {data.dokumen ? ' - revisi ' + data.dokumen.revisiKe : ''}
+                {data.lembar ? data.lembar.nomorSj : 'Surat jalan belum terbit'}
+                {/* Label revisi HANYA muncul bila kertas ini benar-benar terbit
+                    ulang. Kertas pertama yang bertuliskan "revisi 0" membuat
+                    cabang mengira ada kertas lain yang harus dicari. */}
+                {data.lembar && data.lembar.revisiKe > 0
+                  ? ' - revisi ' + data.lembar.revisiKe
+                  : ''}
               </p>
             </div>
             <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-xs">

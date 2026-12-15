@@ -1,10 +1,15 @@
 // Detail satu pengiriman: seluruh bukti rantai dalam satu layar.
 //
-// Inti halaman ini adalah TRANSPARANSI. Setiap revisi dokumen ditampilkan
-// lengkap dengan nomornya, alasannya dibatalkan, dan temuan pada revisi itu,
-// sehingga "dokumen awal vs dokumen sebelumnya vs temuan lapangan" bisa dibaca
-// berdampingan tanpa membuka layar lain. Dokumen yang sudah batal TIDAK
-// disembunyikan - justru dialah yang menjelaskan mengapa revisi berikutnya ada.
+// Inti halaman ini adalah TRANSPARANSI. Setiap VERSI surat jalan ditampilkan
+// lengkap dengan nomornya, alasannya dibatalkan, dan temuan pada kertas itu,
+// sehingga "kertas awal vs kertas sebelumnya vs temuan lapangan" bisa dibaca
+// berdampingan tanpa membuka layar lain. Kertas yang sudah batal TIDAK
+// disembunyikan - justru dialah yang menjelaskan mengapa kertas berikutnya ada.
+//
+// Sejak satu lembar berdiri sendiri (Opsi A), pemeriksaan, tanda tangan, dan QR
+// terikat pada LEMBAR, bukan pada order. Karena itu panel pemeriksaan selalu
+// menyebut kertas mana yang sedang diperiksa, dan tombol terbitkan ulang hanya
+// mengganti kertas itu saja (Opsi A2).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
@@ -24,6 +29,9 @@ import {
   statusSebelumOptimistis,
   ruteTerbitkan,
   bolehSelesaikan,
+  bolehTerbitkanLembar,
+  labelRevisi,
+  ringkasLembar,
   type StatusPengiriman,
 } from '@/lib/pengiriman';
 import {
@@ -34,6 +42,8 @@ import {
   isiLaporanBaris,
   isiReviewBaris,
   kunciRevisi,
+  lembarAktif,
+  lembarUntukDiperiksa,
   perluIsiUlang,
 } from '@/lib/pengiriman-detail';
 import { cn, formatWita, formatRupiah } from '@/lib/utils';
@@ -44,12 +54,13 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { TombolCetak, type DokumenCetak, type ItemCetak } from '@/components/pengiriman/cetak-dokumen';
+import { TombolCetak, type LembarCetak } from '@/components/pengiriman/cetak-dokumen';
 import { bacaSebagaiDataUrl, kompresGambar } from '@/lib/kompres-foto';
 
 interface BarisCek {
   id: number;
-  revisiId: number | null;
+  /** Lembar yang diperiksa. `null` hanya untuk data lama sebelum fase lembar. */
+  lembarId: number | null;
   orderItemId: number;
   nama: string;
   tahap: string;
@@ -70,19 +81,33 @@ interface BarisCek {
   createdAt: string;
 }
 
-interface RevisiDokumen {
+/**
+ * Satu VERSI surat jalan. `urutan` adalah identitas kertas (kertas 1, kertas 2),
+ * sedangkan `revisiKe` adalah berapa kali kertas ITU terbit ulang (basis 0).
+ * Keduanya terpisah: kertas 2 revisi 1 tetap kertas 2.
+ */
+interface LembarDokumen {
   id: number;
+  urutan: number;
   revisiKe: number;
+  kodeToko: string;
   nomorSj: string;
-  nomorFaktur: string;
+  nomorTransaksi: string;
+  periode: string;
   status: string;
   alasanBatal: string;
   dibatalkanOleh: string;
   dibatalkanAt: string | null;
   diterbitkanOleh: string;
   createdAt: string;
-  pemeriksaan: BarisCek[];
-  jumlahTemuan: number;
+  item: { orderItemId: number; urutanBaris: number }[];
+  qr: { token: string; expiresAt: string; cabangTujuan: string } | null;
+  cekChecker: BarisCek[];
+  cekPenerima: BarisCek[];
+  ttd: { id: number; peran: string; nama: string; ttdKey: string }[];
+  lengkapDiperiksa: boolean;
+  diterima: boolean;
+  ttdLengkap: boolean;
 }
 
 interface Kejadian {
@@ -130,6 +155,10 @@ interface DetailPengiriman {
     id: string;
     nomor: string;
     cabangId: string;
+    /** Nama yang TERCETAK di surat jalan (`cabang.nama_pelanggan`). */
+    namaPelanggan: string;
+    /** Alamat yang TERCETAK di surat jalan. */
+    alamatCabang: string;
     tanggal: string;
     catatan: string;
     status: string;
@@ -169,12 +198,17 @@ interface DetailPengiriman {
     penerima: string;
     catatan: string;
   } | null;
-  revisi: RevisiDokumen[];
+  /** SELURUH versi surat jalan, termasuk yang BATAL dan HILANG. */
+  lembar: LembarDokumen[];
+  /**
+   * Ringkasan lembar AKTIF. `null` berarti belum ada kertas terbit - BUKAN
+   * terbitan pertama. `revisiMaks` mentah (basis 0).
+   */
+  lembarAktif: { jumlah: number; terbitTerakhir: string | null; revisiMaks: number } | null;
   cekChecker: BarisCek[];
   cekPenerima: BarisCek[];
   koreksiStok: BarisKoreksi[];
   bukaKembali: BarisBukaKembali[];
-  qr: { token: string; expiresAt: string; cabangTujuan: string } | null;
   // Syarat gembok dihitung SERVER. Panel buka gembok darurat memakainya untuk
   // menunjukkan apa yang akan dilewati, sebelum admin menekan tombol.
   gembok: { berikutnya: string[]; syaratKurang: string[] };
@@ -309,17 +343,16 @@ export default function PengirimanDetail() {
 
   // Kunci revisi: satu-satunya keadaan yang BOLEH mengisi ulang isian pengguna.
   //
-  // Yang menentukan kunci ini adalah revisi dokumen yang sedang AKTIF, bukan
-  // isi data secara umum: dokumen baru berarti checker memeriksa terhadap
-  // kertas yang berbeda, jadi isian lama memang tidak berlaku lagi. Penyegaran
-  // biasa (aksi lain, tab kembali terlihat, unggahan foto) tidak mengubah kunci
-  // ini, sehingga ketikan yang belum disimpan tidak pernah tertimpa.
+  // Yang menentukan kunci ini adalah KUMPULAN lembar AKTIF, bukan isi data
+  // secara umum: kertas baru berarti checker memeriksa terhadap kertas yang
+  // berbeda, jadi isian lama memang tidak berlaku lagi. Penyegaran biasa (aksi
+  // lain, tab kembali terlihat, unggahan foto) tidak mengubah kunci ini,
+  // sehingga ketikan yang belum disimpan tidak pernah tertimpa.
   //
-  // `kunciRevisi` memakai `id` baris `pengiriman_revisi` (dikirim server sebagai
-  // `revisi[].id`, lihat `C:\Users\kassa\Documents\gudanghub-api\src\routes\pengiriman.js`
-  // baris 3594), BUKAN `revisiKe` yang hanya urutan tampilan.
+  // Seluruh lembar aktif ikut (bukan hanya yang pertama) karena Opsi A2: satu
+  // kertas bisa terbit ulang sementara yang lain tetap.
   const kunciRevisiSekarang = useMemo(
-    () => kunciRevisi(orderId, data?.revisi || []),
+    () => kunciRevisi(orderId, data?.lembar || []),
     [orderId, data],
   );
   const kunciTerisiRef = useRef<string>('');
@@ -329,6 +362,11 @@ export default function PengirimanDetail() {
   // komponen ini dipakai ulang saat pengguna berpindah order pada rute yang sama,
   // dan boolean akan membuat form truk order baru tidak pernah terisi.
   const formTrukDisentuhRef = useRef<string>('');
+
+  // Lembar yang sedang diperiksa checker. Disimpan sebagai state supaya checker
+  // bisa memilih kertas lain tanpa menunggu server, dan supaya isian tidak
+  // berpindah sendiri saat penyegaran latar datang.
+  const [lembarDipilih, setLembarDipilih] = useState<number | null>(null);
 
   // Isi keempat isian SEKALI per kunci revisi. Aturan bawaan tiap isian tinggal
   // di `lib/pengiriman-detail.ts` supaya bisa diuji tanpa peramban; efek ini
@@ -344,12 +382,33 @@ export default function PengirimanDetail() {
     if (bolehIsiFormTruk(formTrukDisentuhRef.current, kunciRevisiSekarang)) {
       setFormTruk(truk || FORM_TRUK_KOSONG);
     }
-    setCekBaris(isiCekBaris(data));
     setLaporanBaris(isiLaporanBaris(data));
     setReviewBaris(isiReviewBaris(data));
 
     kunciTerisiRef.current = kunciRevisiSekarang;
   }, [data, kunciRevisiSekarang]);
+
+  // Lembar yang diperiksa: pilihan pengguna bila masih sah, kalau tidak lembar
+  // aktif pertama yang belum lengkap.
+  const lembarPeriksa = useMemo(() => {
+    const aktif = lembarAktif(data?.lembar);
+    if (lembarDipilih !== null) {
+      const dipilih = aktif.find((l) => l.id === lembarDipilih);
+      if (dipilih) return dipilih;
+    }
+    return lembarUntukDiperiksa(data?.lembar);
+  }, [data, lembarDipilih]);
+
+  // Isian pemeriksaan terikat pada LEMBAR yang dipilih. Dijalankan terpisah dari
+  // efek di atas karena checker bisa berpindah kertas tanpa dokumen baru terbit.
+  const kunciCekRef = useRef<string>('');
+  useEffect(() => {
+    if (!data) return;
+    const kunci = kunciRevisiSekarang + '|' + String(lembarPeriksa ? lembarPeriksa.id : '');
+    if (kunciCekRef.current === kunci) return;
+    kunciCekRef.current = kunci;
+    setCekBaris(isiCekBaris(data, lembarPeriksa ? lembarPeriksa.id : null));
+  }, [data, kunciRevisiSekarang, lembarPeriksa]);
 
   // `efek` disimpan di `useMemo` dengan dependensi kosong supaya identitasnya
   // stabil. `jalankanAksi` tidak memakainya sebagai dependensi, tetapi objek
@@ -487,13 +546,10 @@ export default function PengirimanDetail() {
       efek,
     );
     if (!r) return;
-    // Bentuk respons: `C:\Users\kassa\Documents\gudanghub-api\src\routes\pengiriman.js`
-    // `c.json({ data: hasil.data, dokumen: hasil.dataSesudah || null })` untuk
-    // `terbitkan`, dan `c.json({ data: null, dokumen: dokumen.data })` untuk
-    // `terbitkan-revisi`. Keduanya menaruh nomor dokumen di `dokumen`, yang
-    // diteruskan utuh oleh Worker. Nomor itu TIDAK ADA di `data`, jadi layar
-    // membacanya lewat `data.revisi` dan `data.qr` setelah penyegaran - bukan
-    // ditebak dari respons.
+    // Nomor surat jalan dan QR TIDAK ADA di respons terbit; keduanya dibaca
+    // layar dari `data.lembar` setelah penyegaran - bukan ditebak dari respons.
+    // Menebaknya berarti kertas tercetak dengan nomor yang belum tentu sama
+    // dengan yang tercatat server.
     await segarkan(true);
     setBukaTerbit(false);
   };
@@ -531,12 +587,11 @@ export default function PengirimanDetail() {
       efek,
     );
     if (!ok) return;
-    // Revisi AKTIF ditandai BATAL di server, sehingga nomor surat jalan yang
+    // Lembar AKTIF ditandai BATAL di server, sehingga nomor surat jalan yang
     // tampil di "Riwayat Dokumen" harus ikut berubah. Respons rute ini hanya
-    // `{ data: hasil.data }` (baris order, tanpa nomor - lihat pengiriman.js
-    // baris 1822-1823), jadi klien tidak punya cara lain mengetahuinya.
-    // `qr` juga ikut mati: server memakai token yang sama untuk revisi baru,
-    // dan `data.qr` hanya diperbarui oleh penyegaran.
+    // `{ data: hasil.data }` (baris order, tanpa nomor), jadi klien tidak punya
+    // cara lain mengetahuinya. QR lembar itu juga ikut mati: server mematikan
+    // tokennya, dan `lembar[].qr` hanya diperbarui oleh penyegaran.
     await segarkan(true);
   };
 
@@ -635,19 +690,32 @@ export default function PengirimanDetail() {
       efek,
     );
     if (!r) return;
-    // Respons berangkat membawa `qr` tingkat atas (pengiriman.js baris 2063)
-    // dan `berangkatAt` baru ditulis di server. Halaman mencetak QR dari
-    // `data.qr` dan menampilkan data truk dari `data.pengiriman`, jadi ambil
-    // ulang diam-diam - tidak ada yang perlu ditebak.
+    // `berangkatAt` baru ditulis di server, dan QR tiap lembar hanya dibaca
+    // halaman dari `lembar[].qr`. Ambil ulang diam-diam - tidak ada yang perlu
+    // ditebak dari respons.
     await segarkan(true);
   };
 
   const aksiCek = async () => {
     if (!data) return;
-    const baris = data.item.map((it) => {
-      const c = cekBaris[it.id] || { hasil: 'SESUAI', qtyNyata: '', catatan: '', fotoKey: '' };
+    if (!lembarPeriksa) {
+      toastError('Tidak ada lembar surat jalan yang perlu diperiksa.');
+      return;
+    }
+    // Baris yang dikirim HANYA barang yang tercetak di kertas ini. Mengirim
+    // seluruh baris order ditolak server (400): pemeriksaan terikat pada satu
+    // lembar, dan kertas lain belum tentu sudah di tangan checker.
+    const baris = lembarPeriksa.item.map((li) => {
+      const it = data.item.find((x) => x.id === li.orderItemId);
+      const c = cekBaris[li.orderItemId] || {
+        hasil: 'SESUAI',
+        qtyNyata: '',
+        catatan: '',
+        fotoKey: '',
+      };
       return {
-        orderItemId: it.id,
+        orderItemId: li.orderItemId,
+        nama: it?.nama || String(li.orderItemId),
         hasil: c.hasil,
         qtyNyata: c.qtyNyata === '' ? undefined : Number(c.qtyNyata),
         catatan: c.catatan,
@@ -657,33 +725,91 @@ export default function PengirimanDetail() {
 
     // Ditolak di klien SEBELUM dikirim supaya checker tidak menunggu perjalanan
     // bolak-balik hanya untuk diberi tahu hal yang sudah kelihatan di layar.
-    for (let i = 0; i < baris.length; i++) {
-      const b = baris[i];
+    for (const b of baris) {
       if (b.hasil === 'KURANG_LEBIH' && !(Number(b.qtyNyata) >= 0)) {
-        toastError('Baris "' + data.item[i].nama + '": isi jumlah nyata untuk kurang/lebih.');
+        toastError('Baris "' + b.nama + '": isi jumlah nyata untuk kurang/lebih.');
         return;
       }
       if (b.hasil === 'SALAH_BARANG' && (!b.catatan.trim() || !b.fotoKey)) {
-        toastError('Baris "' + data.item[i].nama + '": salah barang wajib catatan dan foto.');
+        toastError('Baris "' + b.nama + '": salah barang wajib catatan dan foto.');
         return;
       }
     }
 
     // Status TIDAK ditambal. Tujuannya ditentukan server dari temuan:
-    // semua SESUAI -> CHECKED, ada temuan -> REVISI_DOKUMEN
-    // (`status.js` baris 69-74, rute cek-checker pengiriman.js baris 1443).
+    // semua SESUAI -> CHECKED, ada temuan -> REVISI_DOKUMEN.
     // Menebak `CHECKED` berarti menampilkan "lolos" padahal ada temuan, dan
-    // barang bisa berangkat dengan dokumen yang salah. Pesan suksesnya juga
-    // bergantung pada temuan, jadi tidak lewat `opsi.sukses`.
-    const r = await jalankanAksi('cek', () => apiPengiriman.cekChecker(orderId, baris), {}, efek);
+    // barang bisa berangkat dengan dokumen yang salah.
+    const r = await jalankanAksi(
+      'cek',
+      () => apiPengiriman.cekChecker(orderId, lembarPeriksa.id, baris),
+      {},
+      efek,
+    );
     if (!r) return;
     await segarkan(true);
     const adaTemuan = baris.some((b) => b.hasil !== 'SESUAI');
     toastSuccess(
       adaTemuan
-        ? 'Temuan tercatat. Admin akan menerbitkan revisi dokumen sebelum barang berangkat.'
-        : 'Semua baris sesuai. Barang boleh berangkat.',
+        ? 'Temuan pada lembar ' + lembarPeriksa.urutan + ' tercatat. Admin akan menerbitkan ulang lembar itu.'
+        : 'Semua baris lembar ' + lembarPeriksa.urutan + ' sesuai. Barang boleh berangkat.',
     );
+  };
+
+  /**
+   * Terbitkan ulang SATU lembar.
+   *
+   * Hanya kertas yang bermasalah yang diganti (Opsi A2): kertas lain tetap
+   * berlaku dan tetap bisa dipakai menerima barang. Data truk TIDAK dikirim -
+   * rute ini tidak menyentuh baris `pengiriman` sama sekali, dan mengirimnya
+   * akan memaksa admin mengisi ulang data yang sudah ada.
+   */
+  const aksiTerbitkanLembar = async (lembarId: number) => {
+    const l = data?.lembar.find((x) => x.id === lembarId);
+    const ok = await jalankanAksi(
+      'terbitkan-lembar-' + lembarId,
+      () => apiPengiriman.terbitkanLembar(orderId, { lembarId }),
+      { sukses: 'Lembar ' + (l ? l.urutan : '') + ' diterbitkan ulang. Cetak kertas baru.' },
+      efek,
+    );
+    // Nomor, QR, dan daftar versi hanya diketahui server. Penyegaran paksa
+    // mengisi semuanya tanpa mengosongkan layar.
+    if (ok) await segarkan(true);
+  };
+
+  /**
+   * Tandai satu lembar HILANG sesudah truk berangkat.
+   *
+   * Barangnya tidak pernah sampai, jadi pemeriksaannya ditulis server sebagai
+   * temuan agar order tidak bisa ditutup sebelum admin memutuskan. Alasan wajib:
+   * kertas yang hilang adalah satu-satunya bukti barang keluar gudang.
+   */
+  const aksiTandaiLembarHilang = async (lembarId: number) => {
+    const l = data?.lembar.find((x) => x.id === lembarId);
+    const teks = await prompt({
+      title: 'Tandai lembar ' + (l ? l.urutan : '') + ' hilang',
+      message:
+        'Lembar ini tidak dihapus, hanya ditandai hilang beserta alasannya. ' +
+        'QR-nya dimatikan dan barangnya dicatat sebagai temuan agar order tidak bisa ditutup.',
+      placeholder: 'Contoh: Kertas tertinggal di truk yang sudah kembali ke gudang',
+      required: true,
+      okText: 'Tandai hilang',
+      okVariant: 'destructive',
+      icon: 'triangle-warning',
+    });
+    if (teks === null) return;
+    const isi = typeof teks === 'string' ? teks.trim() : '';
+    if (isi.length < 10) {
+      toastError('Alasan minimal 10 karakter - jelaskan apa yang terjadi pada kertas ini.');
+      return;
+    }
+    const ok = await jalankanAksi(
+      'lembar-hilang-' + lembarId,
+      () => apiPengiriman.tandaiLembarHilang(orderId, lembarId, isi),
+      { sukses: 'Lembar ditandai hilang. Barangnya tercatat sebagai temuan.' },
+      efek,
+    );
+    if (ok) await segarkan(true);
   };
 
   const aksiSiapkan = async () => {
@@ -703,31 +829,22 @@ export default function PengirimanDetail() {
     if (ok) await segarkan(true);
   };
 
-  // Memulihkan QR untuk order yang sudah berjalan. Dipakai ketika kertas surat
-  // jalan hilang atau QR-nya kedaluwarsa (72 jam): tanpa ini cabang tidak punya
-  // apa pun untuk dipindai dan order menggantung di SHIPPED.
-  const aksiPulihkanQr = async () => {
-    // Status TIDAK ditambal: rute ini memang tidak mengubah status order
-    // (pengiriman.js baris 2080-2082), dan tombolnya muncul di tiga status
-    // sekaligus (ISSUED, CHECKED, SHIPPED).
+  // Memulihkan QR untuk lembar yang kertasnya hilang atau QR-nya kedaluwarsa
+  // (72 jam): tanpa ini cabang tidak punya apa pun untuk dipindai dan order
+  // menggantung di SHIPPED.
+  const aksiPulihkanQr = async (lembarId?: number) => {
+    // Status TIDAK ditambal: rute ini memang tidak mengubah status order.
     const r = await jalankanAksi(
       'pulihkan-qr',
-      () => apiPengiriman.pulihkanQr(orderId),
+      () => apiPengiriman.pulihkanQr(orderId, lembarId),
       {},
       efek,
     );
     if (!r) return;
-    // Token QR hidup dibaca halaman dari `data.qr`, dan itu hanya diperbarui
-    // oleh penyegaran. Respons rute ini berisi token tetapi bentuknya
-    // `data: { token, expiresAt, cabangTujuan, baru, nomorSj }`
-    // (pengiriman.js baris 2153-2163) - bukan `data.qr`.
+    // Token QR hidup dibaca halaman dari `lembar[].qr`, dan itu hanya diperbarui
+    // oleh penyegaran.
     await segarkan(true);
-    const d = (r.data || {}) as { baru?: boolean };
-    toastSuccess(
-      d.baru
-        ? 'QR penerimaan diterbitkan ulang. Cetak ulang surat jalan sebelum truk tiba.'
-        : 'QR penerimaan masih berlaku. Nomornya ditampilkan untuk dicetak.',
-    );
+    toastSuccess('QR penerimaan diterbitkan ulang. Cetak ulang surat jalan sebelum truk tiba.');
   };
 
   const aksiMulaiStok = async () => {
@@ -1077,42 +1194,84 @@ export default function PengirimanDetail() {
     [cabangMap, data],
   );
 
-  // Data dokumen yang siap dicetak, diturunkan dari revisi + order + pengiriman.
-  // Semua angkanya berasal dari server; tidak ada yang dihitung ulang di sini.
-  const buatDokumenCetak = useCallback(
-    (r: RevisiDokumen): DokumenCetak => ({
-      revisiKe: r.revisiKe,
-      nomorSj: r.nomorSj,
-      nomorFaktur: r.nomorFaktur,
-      truk: data?.pengiriman?.truk || '',
-      plat: data?.pengiriman?.plat || '',
-      supir: data?.pengiriman?.supir || '',
-      jumlahKoli: data?.pengiriman?.jumlahKoli ?? null,
-      cabangNama: namaCabang,
-      cabangId: data?.order.cabangId || '',
-      tanggal: data?.order.tanggal || '',
-      catatan: data?.order.catatan || '',
-      // QR hanya sah untuk revisi AKTIF. Revisi lama yang sudah batal
-      // tokennya dimatikan server, jadi jangan ikut dicetak: kertasnya
-      // akan tampak sah padahal tidak bisa dipakai menerima barang.
-      qrToken: r.status === 'AKTIF' ? data?.qr?.token || undefined : undefined,
-    }),
-    [data, namaCabang],
-  );
-
-  const itemCetak: ItemCetak[] = useMemo(
-    () =>
-      (data?.item || []).map((it) => ({
-        id: it.id,
-        kodeBarang: it.kodeBarang,
-        nama: it.nama,
-        qty: it.qty,
-        satuan: it.satuan,
-        harga: it.harga,
-        subtotal: it.subtotal,
-      })),
+  // Data satu lembar siap cetak, dipetakan dari payload server.
+  //
+  // Pemetaan ada di sini, BUKAN di komponen cetak: komponen cetak tidak boleh
+  // membaca API sendiri. Kalau ia memanggil API, ada saat di mana kertas
+  // tercetak dengan data setengah jadi - dan kertas itu sudah dipegang supir.
+  //
+  // `nama_pelanggan` yang kosong TIDAK jatuh ke `cabang.nama`: kalau kosong,
+  // `pelanggan` menjadi `CB001-` dan itu terlihat jelas sebagai data belum
+  // lengkap - lebih jujur daripada mencetak nama yang memuat akhiran PIC.
+  const buatLembarCetak = useCallback(
+    (l: LembarDokumen): LembarCetak => {
+      const namaPelanggan = String(data?.order.namaPelanggan || '')
+        .trim()
+        .toUpperCase();
+      const itemLembar = l.item
+        .map((li) => data?.item.find((x) => x.id === li.orderItemId))
+        .filter((it): it is NonNullable<typeof it> => Boolean(it))
+        .map((it) => ({
+          kodeBarang: it.kodeBarang,
+          nama: it.nama,
+          qty: it.qty,
+          satuan: it.satuan,
+        }));
+      return {
+        urutan: l.urutan,
+        revisiKe: l.revisiKe,
+        // Hanya nomor surat jalan yang diteruskan. Nomor transaksi yang tercetak
+        // di sebelahnya DITURUNKAN di komponen cetak (kode toko dibuang), jadi
+        // tidak ada dua field yang bisa menyimpang.
+        nomorSj: l.nomorSj,
+        kodeToko: l.kodeToko,
+        tanggal: l.createdAt,
+        kasir: l.diterbitkanOleh,
+        pelanggan: String(data?.order.cabangId || '') + '-' + namaPelanggan,
+        alamat: data?.order.alamatCabang || '',
+        catatan: data?.order.catatan || '',
+        // QR hanya sah untuk lembar AKTIF. Versi BATAL tokennya sudah dimatikan
+        // server, jadi jangan ikut dicetak: kertasnya akan tampak sah padahal
+        // tidak bisa dipakai menerima barang.
+        qrToken: l.status === 'AKTIF' && l.qr ? l.qr.token : undefined,
+        item: itemLembar,
+      };
+    },
     [data],
   );
+
+  // Lembar yang boleh dicetak: hanya yang masih AKTIF. Mencetak kertas BATAL
+  // berbahaya - kertasnya tampak sah padahal sudah digantikan.
+  const lembarBisaCetak = useMemo(
+    () => lembarAktif(data?.lembar).map((l) => buatLembarCetak(l as LembarDokumen)),
+    [data, buatLembarCetak],
+  );
+
+  const ringkasanLembar = useMemo(() => ringkasLembar(data?.lembar), [data]);
+
+  // Versi-versi surat jalan dikelompokkan per `urutan` (identitas KERTAS), bukan
+  // per `revisiKe`. Kertas 2 revisi 1 tetap kertas 2: kalau dikelompokkan per
+  // revisiKe, kertas 1 dan kertas 2 yang sama-sama revisi 0 akan tergabung dan
+  // riwayatnya tertukar.
+  const kelompokLembar = useMemo(() => {
+    const peta = new Map<number, LembarDokumen[]>();
+    for (const l of data?.lembar || []) {
+      if (!l || typeof l !== 'object') continue;
+      const u = Number(l.urutan);
+      if (!Number.isFinite(u)) continue;
+      const isi = peta.get(u);
+      if (isi) isi.push(l);
+      else peta.set(u, [l]);
+    }
+    return [...peta.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([urutan, versi]) => ({
+        urutan,
+        // Versi terbaru lebih dulu: yang dibaca admin pertama adalah kertas yang
+        // berlaku sekarang, bukan riwayat lamanya.
+        versi: versi.slice().sort((a, b) => Number(b.revisiKe) - Number(a.revisiKe)),
+      }));
+  }, [data]);
 
   const totalTemuan = useMemo(
     () => (data?.cekChecker || []).filter((c) => c.hasil !== 'SESUAI').length,
@@ -1212,7 +1371,10 @@ export default function PengirimanDetail() {
     );
   }
 
-  const revisiAktif = data.revisi.find((r) => r.status === 'AKTIF');
+  // Lembar yang sedang diperiksa (pilihan pengguna atau yang belum lengkap).
+  // Panel pemeriksaan menyebut nomornya supaya checker tahu kertas mana yang
+  // harus ada di tangannya.
+  const nomorLembarPeriksa = lembarPeriksa ? lembarPeriksa.nomorSj : '';
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-4 p-4">
@@ -1327,14 +1489,15 @@ export default function PengirimanDetail() {
               </Button>
             )}
 
+            {/* Hanya PREPARED dan PROBLEM yang punya rute terbit tingkat order.
+                REVISI_DOKUMEN/ISSUED/CHECKED diganti PER LEMBAR lewat kartu
+                "Surat Jalan" di bawah, jadi tidak ada label untuk status itu. */}
             {ruteTerbitkan(data.order.status) !== null && bolehTerbitkan && (
               <Button size="sm" onClick={() => setBukaTerbit((v) => !v)}>
                 <Icon name="file" size={14} className="mr-1.5" />
                 {data.order.status === 'PROBLEM'
                   ? 'Terbitkan Dokumen Revisi Pengganti'
-                  : data.order.status === 'REVISI_DOKUMEN'
-                    ? 'Terbitkan Dokumen Revisi'
-                    : 'Terbitkan Dokumen'}
+                  : 'Terbitkan Dokumen'}
               </Button>
             )}
 
@@ -1350,22 +1513,9 @@ export default function PengirimanDetail() {
               </Button>
             )}
 
-            {/* QR hilang atau kedaluwarsa. Tanpa tombol ini, order yang sudah
-                berjalan tidak punya jalan pulih dan cabang tidak bisa menerima
-                barang. Ditampilkan hanya bila memang tidak ada QR hidup. */}
-            {['ISSUED', 'CHECKED', 'SHIPPED'].includes(data.order.status) &&
-              bolehTerbitkan &&
-              !data.qr && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={sedangProses.has('pulihkan-qr')}
-                  onClick={() => void aksiPulihkanQr()}
-                >
-                  <Icon name="refresh" size={14} className="mr-1.5" />
-                  Pulihkan QR Penerimaan
-                </Button>
-              )}
+            {/* QR dipulihkan PER LEMBAR, di kartu "Surat Jalan" bawah: tiap
+                kertas punya tokennya sendiri, dan memulihkan semuanya berarti
+                mematikan QR kertas lain yang masih sah di tangan supir. */}
 
             {bisaSelesaikan && bolehTerbitkan && (
               <Button
@@ -1600,109 +1750,138 @@ export default function PengirimanDetail() {
                 <p className="text-sm font-semibold">Pemeriksaan checker</p>
               </div>
               <p className="text-xs text-muted-foreground">
-                Bandingkan fisik barang dengan faktur dan surat jalan cetak
-                {revisiAktif ? ' (' + revisiAktif.nomorSj + ')' : ''}. Setiap baris wajib diperiksa.
+                Bandingkan fisik barang dengan SURAT JALAN cetak
+                {nomorLembarPeriksa ? ' (' + nomorLembarPeriksa + ')' : ''}. Setiap baris di kertas
+                itu wajib diperiksa.
               </p>
 
-              <div className="space-y-2">
-                {data.item.map((it) => {
-                  const c = cekBaris[it.id] || {
-                    hasil: 'SESUAI',
-                    qtyNyata: '',
-                    catatan: '',
-                    fotoKey: '',
-                  };
-                  const ubah = (patch: Partial<typeof c>) =>
-                    setCekBaris((s) => ({ ...s, [it.id]: { ...c, ...patch } }));
-                  return (
-                    <div key={it.id} className="rounded-lg border border-border p-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium">{it.nama}</p>
-                          <p className="text-xs text-muted-foreground">
-                            {it.kodeBarang} - surat {it.qty} {it.satuan}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          {(['SESUAI', 'KURANG_LEBIH', 'SALAH_BARANG'] as const).map((h) => (
-                            <Button
-                              key={h}
-                              size="sm"
-                              variant={c.hasil === h ? 'default' : 'outline'}
-                              onClick={() => ubah({ hasil: h })}
-                            >
-                              {LABEL_HASIL[h]}
-                            </Button>
-                          ))}
-                        </div>
-                      </div>
+              {/* Pemilih lembar: satu kertas diperiksa sekaligus. Tanpa pemilih,
+                  checker tidak bisa kembali ke kertas yang tertinggal, dan
+                  kertas yang belum diperiksa tidak pernah bisa diselesaikan. */}
+              {lembarAktif(data.lembar).length > 1 && (
+                <div className="flex flex-wrap gap-1">
+                  {lembarAktif(data.lembar).map((l) => (
+                    <Button
+                      key={l.id}
+                      size="sm"
+                      variant={lembarPeriksa && lembarPeriksa.id === l.id ? 'default' : 'outline'}
+                      onClick={() => setLembarDipilih(l.id)}
+                    >
+                      Lembar {l.urutan}
+                      {l.lengkapDiperiksa ? ' (selesai)' : ''}
+                    </Button>
+                  ))}
+                </div>
+              )}
 
-                      {c.hasil === 'KURANG_LEBIH' && (
-                        <div className="mt-2 flex flex-wrap items-center gap-2">
-                          <Input
-                            value={c.qtyNyata}
-                            onChange={(e) => ubah({ qtyNyata: e.target.value })}
-                            placeholder="Jumlah nyata"
-                            inputMode="decimal"
-                            className="h-8 w-32"
-                          />
-                          {c.qtyNyata !== '' && Number.isFinite(Number(c.qtyNyata)) && (
-                            <span className="text-xs text-muted-foreground">
-                              selisih {formatSelisih(Number(c.qtyNyata) - it.qty)}
-                            </span>
+              {!lembarPeriksa ? (
+                <p className="rounded-lg border border-success/30 bg-success/5 p-2 text-xs text-success">
+                  Semua lembar sudah diperiksa.
+                </p>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    {lembarPeriksa.item.map((li) => {
+                      const it = data.item.find((x) => x.id === li.orderItemId);
+                      if (!it) return null;
+                      const c = cekBaris[it.id] || {
+                        hasil: 'SESUAI',
+                        qtyNyata: '',
+                        catatan: '',
+                        fotoKey: '',
+                      };
+                      const ubah = (patch: Partial<typeof c>) =>
+                        setCekBaris((s) => ({ ...s, [it.id]: { ...c, ...patch } }));
+                      return (
+                        <div key={it.id} className="rounded-lg border border-border p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium">{it.nama}</p>
+                              <p className="text-xs text-muted-foreground">
+                                {it.kodeBarang} - surat {it.qty} {it.satuan}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {(['SESUAI', 'KURANG_LEBIH', 'SALAH_BARANG'] as const).map((h) => (
+                                <Button
+                                  key={h}
+                                  size="sm"
+                                  variant={c.hasil === h ? 'default' : 'outline'}
+                                  onClick={() => ubah({ hasil: h })}
+                                >
+                                  {LABEL_HASIL[h]}
+                                </Button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {c.hasil === 'KURANG_LEBIH' && (
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              <Input
+                                value={c.qtyNyata}
+                                onChange={(e) => ubah({ qtyNyata: e.target.value })}
+                                placeholder="Jumlah nyata"
+                                inputMode="decimal"
+                                className="h-8 w-32"
+                              />
+                              {c.qtyNyata !== '' && Number.isFinite(Number(c.qtyNyata)) && (
+                                <span className="text-xs text-muted-foreground">
+                                  selisih {formatSelisih(Number(c.qtyNyata) - it.qty)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {c.hasil === 'SALAH_BARANG' && (
+                            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                              <Input
+                                value={c.catatan}
+                                onChange={(e) => ubah({ catatan: e.target.value })}
+                                placeholder="Barang apa yang sebenarnya ada"
+                                className="h-8"
+                              />
+                              {/*
+                                Foto diambil lewat kamera, BUKAN diketik manual.
+                                Sebelumnya kolom ini meminta petugas mengetik kunci
+                                R2 dengan tangan - mustahil dilakukan di gudang, dan
+                                salah ketik satu huruf membuat pemeriksaan ditolak
+                                server tanpa penjelasan.
+                              */}
+                              <label
+                                className={cn(
+                                  'flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2 text-xs',
+                                  c.fotoKey
+                                    ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600'
+                                    : 'border-border text-muted-foreground hover:bg-muted',
+                                )}
+                              >
+                                <Icon name={c.fotoKey ? 'check-circle' : 'camera'} size={13} />
+                                {c.fotoKey ? 'Foto barang tersimpan' : 'Ambil foto barang'}
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  capture="environment"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    if (f) void unggahFotoBaris(it.id, f);
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                            </div>
                           )}
                         </div>
-                      )}
+                      );
+                    })}
+                  </div>
 
-                      {c.hasil === 'SALAH_BARANG' && (
-                        <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                          <Input
-                            value={c.catatan}
-                            onChange={(e) => ubah({ catatan: e.target.value })}
-                            placeholder="Barang apa yang sebenarnya ada"
-                            className="h-8"
-                          />
-                          {/*
-                            Foto diambil lewat kamera, BUKAN diketik manual.
-                            Sebelumnya kolom ini meminta petugas mengetik kunci
-                            R2 dengan tangan - mustahil dilakukan di gudang, dan
-                            salah ketik satu huruf membuat pemeriksaan ditolak
-                            server tanpa penjelasan. Berkasnya dikecilkan dulu
-                            di perangkat karena Worker menolak di atas 400 KB.
-                          */}
-                          <label
-                            className={cn(
-                              'flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2 text-xs',
-                              c.fotoKey
-                                ? 'border-emerald-500 bg-emerald-500/10 text-emerald-600'
-                                : 'border-border text-muted-foreground hover:bg-muted',
-                            )}
-                          >
-                            <Icon name={c.fotoKey ? 'check-circle' : 'camera'} size={13} />
-                            {c.fotoKey ? 'Foto barang tersimpan' : 'Ambil foto barang'}
-                            <input
-                              type="file"
-                              accept="image/*"
-                              capture="environment"
-                              className="hidden"
-                              onChange={(e) => {
-                                const f = e.target.files?.[0];
-                                if (f) void unggahFotoBaris(it.id, f);
-                                e.target.value = '';
-                              }}
-                            />
-                          </label>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              <Button size="sm" disabled={sedangProses.has('cek')} onClick={() => void aksiCek()}>
-                <Icon name="clipboard-check" size={14} className="mr-1.5" />
-                Simpan Hasil Pemeriksaan
-              </Button>
+                  <Button size="sm" disabled={sedangProses.has('cek')} onClick={() => void aksiCek()}>
+                    <Icon name="clipboard-check" size={14} className="mr-1.5" />
+                    Simpan Hasil Pemeriksaan Lembar {lembarPeriksa.urutan}
+                  </Button>
+                </>
+              )}
             </div>
           )}
 
@@ -2177,106 +2356,228 @@ export default function PengirimanDetail() {
       )}
 
       <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">Riwayat Dokumen</CardTitle>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
+          <div>
+            <CardTitle className="text-base">Surat Jalan</CardTitle>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {ringkasanLembar.jumlahAktif === 0
+                ? 'Belum ada lembar yang berlaku.'
+                : ringkasanLembar.jumlahAktif +
+                  ' lembar berlaku' +
+                  (ringkasanLembar.revisiMaks > 0
+                    ? ' - ada kertas yang sudah terbit ulang'
+                    : '')}
+            </p>
+          </div>
+          {lembarBisaCetak.length > 0 && (
+            <TombolCetak
+              lembar={lembarBisaCetak}
+              label={
+                lembarBisaCetak.length > 1
+                  ? 'Cetak ' + lembarBisaCetak.length + ' Surat Jalan'
+                  : 'Cetak Surat Jalan'
+              }
+            />
+          )}
         </CardHeader>
         <CardContent className="space-y-3">
-          {data.revisi.length === 0 ? (
+          {kelompokLembar.length === 0 ? (
             <p className="text-sm text-muted-foreground">Dokumen belum pernah diterbitkan.</p>
           ) : (
-            data.revisi.map((r) => (
-              <div
-                key={r.id}
-                className={cn(
-                  'rounded-lg border p-3',
-                  r.status === 'AKTIF' ? 'border-brand/40 bg-brand/5' : 'border-border bg-muted/30',
-                )}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold">Revisi {r.revisiKe}</span>
-                    <span
-                      className={cn(
-                        'rounded-full border px-2 py-0.5 text-xs font-semibold',
-                        r.status === 'AKTIF'
-                          ? 'border-success/30 bg-success/10 text-success'
-                          : 'border-border bg-muted text-muted-foreground',
+            kelompokLembar.map((k) => {
+              const aktif = k.versi.find((v) => v.status === 'AKTIF');
+              const hilang = k.versi.find((v) => v.status === 'HILANG');
+              const kepala = aktif || k.versi[0];
+              return (
+                <div
+                  key={k.urutan}
+                  className={cn(
+                    'rounded-lg border p-3',
+                    aktif ? 'border-brand/40 bg-brand/5' : 'border-border bg-muted/30',
+                  )}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold">Lembar {k.urutan}</span>
+                      {/* Label revisi HANYA muncul bila kertas ini benar-benar
+                          terbit ulang. Kertas pertama bertuliskan "Revisi 0"
+                          membuat cabang mengira ada dokumen lain yang dicari. */}
+                      {labelRevisi(kepala.revisiKe) && (
+                        <span className="rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-xs font-semibold text-warning">
+                          {labelRevisi(kepala.revisiKe)}
+                        </span>
                       )}
-                    >
-                      {r.status === 'AKTIF' ? 'Berlaku' : 'Batal'}
-                    </span>
-                    {r.jumlahTemuan > 0 && (
-                      <span className="rounded-full border border-danger/30 bg-danger/10 px-2 py-0.5 text-xs font-semibold text-danger">
-                        {r.jumlahTemuan} temuan
+                      <span
+                        className={cn(
+                          'rounded-full border px-2 py-0.5 text-xs font-semibold',
+                          aktif
+                            ? 'border-success/30 bg-success/10 text-success'
+                            : 'border-border bg-muted text-muted-foreground',
+                        )}
+                      >
+                        {aktif ? 'Berlaku' : kepala.status === 'HILANG' ? 'Hilang' : 'Batal'}
                       </span>
-                    )}
+                      {aktif && aktif.cekChecker.some((c) => c.hasil !== 'SESUAI') && (
+                        <span className="rounded-full border border-danger/30 bg-danger/10 px-2 py-0.5 text-xs font-semibold text-danger">
+                          {aktif.cekChecker.filter((c) => c.hasil !== 'SESUAI').length} temuan
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs text-muted-foreground">
+                      {formatWita(kepala.createdAt)} - {kepala.diterbitkanOleh || '-'}
+                    </span>
                   </div>
-                  <span className="text-xs text-muted-foreground">
-                    {formatWita(r.createdAt)} - {r.diterbitkanOleh || '-'}
-                  </span>
-                </div>
 
-                <div className="mt-1 grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
-                  <span>Surat jalan: {r.nomorSj || '-'}</span>
-                  <span>Faktur: {r.nomorFaktur || '-'}</span>
-                </div>
-
-                {/* Cetak hanya untuk dokumen yang BERLAKU. Mencetak dokumen BATAL
-                    berbahaya: kertasnya akan tampak sah padahal sudah digantikan,
-                    dan checker bisa memeriksa terhadap nomor yang salah. */}
-                {r.status === 'AKTIF' && (
-                  <div className="mt-2">
-                    <TombolCetak dok={buatDokumenCetak(r)} item={itemCetak} />
+                  <div className="mt-1 grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
+                    <span>Nomor: {kepala.nomorSj || '-'}</span>
+                    <span>
+                      No transaksi: {kepala.nomorTransaksi || '-'} - {kepala.item.length} baris
+                    </span>
                   </div>
-                )}
 
-                {r.status === 'BATAL' && (
-                  <p className="mt-2 rounded border border-warning/30 bg-warning/10 p-2 text-xs text-warning">
-                    Dibatalkan {r.dibatalkanOleh ? 'oleh ' + r.dibatalkanOleh : ''}
-                    {r.dibatalkanAt ? ' pada ' + formatWita(r.dibatalkanAt) : ''}:{' '}
-                    {r.alasanBatal || 'tanpa alasan tercatat'}
-                  </p>
-                )}
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    {/* Cetak hanya lembar yang BERLAKU. Mencetak kertas BATAL
+                        berbahaya: kertasnya tampak sah padahal sudah digantikan,
+                        dan checker bisa memeriksa terhadap nomor yang salah. */}
+                    {aktif && <TombolCetak lembar={[buatLembarCetak(aktif)]} label="Cetak lembar ini" />}
 
-                {r.pemeriksaan.length > 0 && (
-                  <div className="mt-2 overflow-x-auto">
-                    <table className="w-full text-xs">
-                      <thead>
-                        <tr className="text-left text-muted-foreground">
-                          <th className="py-1 pr-2 font-medium">Barang</th>
-                          <th className="py-1 pr-2 font-medium">Hasil</th>
-                          <th className="py-1 pr-2 font-medium">Surat</th>
-                          <th className="py-1 pr-2 font-medium">Nyata</th>
-                          <th className="py-1 pr-2 font-medium">Selisih</th>
-                          <th className="py-1 font-medium">Catatan</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {r.pemeriksaan.map((c) => (
-                          <tr key={c.id} className="border-t border-border/60">
-                            <td className="py-1 pr-2">{c.nama}</td>
-                            <td
-                              className={cn(
-                                'py-1 pr-2 font-medium',
-                                c.hasil === 'SESUAI' ? 'text-success' : 'text-danger',
-                              )}
-                            >
-                              {LABEL_HASIL[c.hasil] || c.hasil}
-                            </td>
-                            <td className="py-1 pr-2">{c.qtySurat ?? '-'}</td>
-                            <td className="py-1 pr-2">{c.qtyNyata ?? '-'}</td>
-                            <td className="py-1 pr-2">
-                              {c.selisih === null ? '-' : formatSelisih(c.selisih)}
-                            </td>
-                            <td className="py-1">{c.catatan || '-'}</td>
+                    {/* Terbitkan ulang HANYA kertas yang bermasalah (Opsi A2).
+                        Kertas lain tetap berlaku dan tetap bisa dipakai menerima
+                        barang, jadi tidak ada alasan mengganti semuanya. */}
+                    {aktif &&
+                      bolehTerbitkan &&
+                      bolehTerbitkanLembar(data.order.status) &&
+                      aktif.cekChecker.some((c) => c.hasil !== 'SESUAI') && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={sedangProses.has('terbitkan-lembar-' + aktif.id)}
+                          onClick={() => void aksiTerbitkanLembar(aktif.id)}
+                        >
+                          <Icon name="refresh" size={14} className="mr-1.5" />
+                          Terbitkan Ulang Lembar Ini
+                        </Button>
+                      )}
+
+                    {/* QR hilang atau kedaluwarsa pada kertas ini. Tanpa tombol
+                        ini, cabang tidak punya apa pun untuk dipindai. */}
+                    {aktif &&
+                      bolehTerbitkan &&
+                      ['ISSUED', 'CHECKED', 'SHIPPED'].includes(data.order.status) &&
+                      !aktif.qr && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={sedangProses.has('pulihkan-qr')}
+                          onClick={() => void aksiPulihkanQr(aktif.id)}
+                        >
+                          <Icon name="refresh" size={14} className="mr-1.5" />
+                          Pulihkan QR Lembar Ini
+                        </Button>
+                      )}
+
+                    {/* Kertas hilang sesudah berangkat. Barangnya tidak pernah
+                        sampai, jadi pemeriksaannya dicatat server sebagai temuan
+                        agar order tidak bisa ditutup diam-diam. */}
+                    {aktif &&
+                      bolehTerbitkan &&
+                      ['SHIPPED', 'RECEIVED', 'RECEIVED_ISSUE', 'COMPLETED'].includes(
+                        data.order.status,
+                      ) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={sedangProses.has('lembar-hilang-' + aktif.id)}
+                          onClick={() => void aksiTandaiLembarHilang(aktif.id)}
+                        >
+                          <Icon name="triangle-warning" size={14} className="mr-1.5" />
+                          Tandai Lembar Hilang
+                        </Button>
+                      )}
+                  </div>
+
+                  {hilang && (
+                    <p className="mt-2 rounded border border-danger/30 bg-danger/10 p-2 text-xs text-danger">
+                      Lembar ini dinyatakan hilang. Barangnya tercatat sebagai temuan dan order tidak
+                      bisa diselesaikan sebelum admin memutuskan.
+                    </p>
+                  )}
+
+                  {/* Alasan batal juga tampil saat kertas ini TIDAK punya
+                      pengganti (versi tunggal yang dibatalkan). Tanpa itu,
+                      kartu hanya menulis "Batal" tanpa sebab - dan pertanyaan
+                      "kenapa dokumen ini batal" tidak terjawab di layar mana pun. */}
+                  {kepala.status === 'BATAL' && k.versi.length === 1 && (
+                    <p className="mt-2 rounded border border-warning/30 bg-warning/10 p-2 text-xs text-warning">
+                      Dibatalkan {kepala.dibatalkanOleh ? 'oleh ' + kepala.dibatalkanOleh : ''}
+                      {kepala.dibatalkanAt ? ' pada ' + formatWita(kepala.dibatalkanAt) : ''}:{' '}
+                      {kepala.alasanBatal || 'tanpa alasan tercatat'}
+                    </p>
+                  )}
+
+                  {/* Versi lama TIDAK disembunyikan: dialah yang menjelaskan
+                      mengapa kertas berikutnya ada. */}
+                  {k.versi.length > 1 && (
+                    <ul className="mt-2 space-y-1 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+                      {k.versi.map((v) => (
+                        <li key={v.id} className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">{v.nomorSj || '-'}</span>
+                          <span>
+                            {labelRevisi(v.revisiKe) || 'Terbitan pertama'} - {v.status}
+                          </span>
+                          {v.status === 'BATAL' && (
+                            <span className="text-warning">
+                              dibatalkan
+                              {v.dibatalkanOleh ? ' oleh ' + v.dibatalkanOleh : ''}
+                              {v.dibatalkanAt ? ' pada ' + formatWita(v.dibatalkanAt) : ''}:{' '}
+                              {v.alasanBatal || 'tanpa alasan tercatat'}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {aktif && aktif.cekChecker.length > 0 && (
+                    <div className="mt-2 overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="text-left text-muted-foreground">
+                            <th className="py-1 pr-2 font-medium">Barang</th>
+                            <th className="py-1 pr-2 font-medium">Hasil</th>
+                            <th className="py-1 pr-2 font-medium">Surat</th>
+                            <th className="py-1 pr-2 font-medium">Nyata</th>
+                            <th className="py-1 pr-2 font-medium">Selisih</th>
+                            <th className="py-1 font-medium">Catatan</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            ))
+                        </thead>
+                        <tbody>
+                          {aktif.cekChecker.map((c) => (
+                            <tr key={c.id} className="border-t border-border/60">
+                              <td className="py-1 pr-2">{c.nama}</td>
+                              <td
+                                className={cn(
+                                  'py-1 pr-2 font-medium',
+                                  c.hasil === 'SESUAI' ? 'text-success' : 'text-danger',
+                                )}
+                              >
+                                {LABEL_HASIL[c.hasil] || c.hasil}
+                              </td>
+                              <td className="py-1 pr-2">{c.qtySurat ?? '-'}</td>
+                              <td className="py-1 pr-2">{c.qtyNyata ?? '-'}</td>
+                              <td className="py-1 pr-2">
+                                {c.selisih === null ? '-' : formatSelisih(c.selisih)}
+                              </td>
+                              <td className="py-1">{c.catatan || '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })
           )}
         </CardContent>
       </Card>

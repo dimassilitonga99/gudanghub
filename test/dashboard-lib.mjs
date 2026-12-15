@@ -324,6 +324,31 @@ tes('selisihTerpotong: nilai asing tidak jatuh ke "terpotong"', () => {
   }
 });
 
+tes('badgePengiriman menampilkan jumlah lembar saat belum ada revisi', () => {
+  // Angka-angka ini datang MENTAH dari server: `jumlah_lembar` dan `revisi_maks`
+  // (basis 0). Web tidak boleh mengubahnya menjadi "terbitan ke berapa" di sini,
+  // karena badge ini berbicara tentang KERTAS, bukan tentang nomor terbitan.
+  assert.equal(m.badgePengiriman({ jumlah_lembar: 3, revisi_maks: 0 }), '+3 lembar');
+  assert.equal(m.badgePengiriman({ jumlah_lembar: 3, revisi_maks: 2 }), 'revisi 2');
+  // Satu lembar tanpa revisi adalah keadaan normal: tidak ada yang perlu
+  // ditambahkan ke kartu, dan badge kosong berarti kartu tidak merender apa pun.
+  assert.equal(m.badgePengiriman({ jumlah_lembar: 1, revisi_maks: 0 }), '');
+  assert.equal(m.badgePengiriman({}), '');
+  assert.equal(m.badgePengiriman(null), '');
+  assert.equal(m.badgePengiriman(undefined), '');
+  // Nilai tak terbaca TIDAK BOLEH dikarang menjadi angka. `'3'` bukan angka,
+  // dan mencetak "+3 lembar" dari string berarti badge mengklaim sesuatu yang
+  // tidak pernah dikatakan server.
+  assert.equal(m.badgePengiriman({ jumlah_lembar: '3', revisi_maks: 0 }), '');
+  assert.equal(m.badgePengiriman({ jumlah_lembar: 3, revisi_maks: '2' }), '+3 lembar');
+  assert.equal(m.badgePengiriman({ jumlah_lembar: 3, revisi_maks: null }), '+3 lembar');
+  assert.equal(m.badgePengiriman({ jumlah_lembar: Number.NaN, revisi_maks: 0 }), '');
+  // Kendali negatif terhadap `revisi_aktif` (nama field LAMA): field itu sudah
+  // tidak dikirim server, jadi membacanya harus menghasilkan badge kosong -
+  // bukan badge yang tampak benar karena kebetulan ada angka lain.
+  assert.equal(m.badgePengiriman({ revisi_aktif: 2, jumlah_lembar: 1, revisi_maks: 0 }), '');
+});
+
 tes('TabSelisih menerima penanda terbatas dan menyebut daftar dipotong', () => {
   const komponen = readFileSync(resolve(akar, 'src/components/dashboard/tab-selisih.tsx'), 'utf8');
   assert.ok(komponen.includes('selisihTerpotong(terbatas, terbuka, belum.length)'));

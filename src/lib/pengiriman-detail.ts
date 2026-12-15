@@ -20,7 +20,7 @@
  *    datang; menimpa isian itu akan menghapus ketikannya di depan matanya.
  */
 
-/** Satu baris pemeriksaan sebagaimana dikirim server (`pemeriksaan` per revisi). */
+/** Satu baris pemeriksaan sebagaimana dikirim server (`cekChecker` per lembar). */
 export interface BarisCekServer {
   orderItemId: number;
   hasil: string;
@@ -29,11 +29,23 @@ export interface BarisCekServer {
   fotoKey: string;
 }
 
-/** Satu revisi dokumen. Hanya `id`, `status`, dan `pemeriksaan` yang dibaca di sini. */
-export interface RevisiServer {
+/**
+ * Satu lembar surat jalan. Hanya `id`, `status`, `urutan`, `item`, dan
+ * `cekChecker` yang dibaca di sini.
+ *
+ * `item` berisi `orderItemId` saja: isian pemeriksaan hanya perlu tahu barang
+ * mana yang TERCETAK di kertas ini. Nama dan qty dibaca dari `item` order.
+ */
+export interface LembarServer {
   id: number;
+  urutan: number;
   status: string;
-  pemeriksaan: BarisCekServer[];
+  revisiKe?: number;
+  lengkapDiperiksa?: boolean;
+  /** Nomor surat jalan, dipakai layar untuk menyebut kertas yang diperiksa. */
+  nomorSj?: string;
+  item: { orderItemId: number }[];
+  cekChecker: BarisCekServer[];
 }
 
 /** Satu baris laporan picker. */
@@ -50,7 +62,7 @@ export interface LaporanServer {
 /** Bagian data detail yang dibutuhkan untuk mengisi isian. */
 export interface SumberIsian {
   item: { id: number }[];
-  revisi: RevisiServer[];
+  lembar: LembarServer[];
   laporan: LaporanServer[];
   pengiriman: { truk: string; plat: string; supir: string; jumlahKoli: number | null } | null;
 }
@@ -82,10 +94,11 @@ export interface IsianTruk {
 }
 
 /**
- * Penanda "belum ada dokumen terbit". Dipakai sebagai pengganti id revisi supaya
- * kunci tetap berbentuk sama di semua keadaan, tanpa cabang khusus di pemanggil.
+ * Penanda "belum ada lembar aktif". Dipakai sebagai pengganti kunci lembar
+ * supaya kunci tetap berbentuk sama di semua keadaan, tanpa cabang khusus di
+ * pemanggil.
  */
-export const KUNCI_TANPA_REVISI = 'tanpa-revisi';
+export const KUNCI_TANPA_LEMBAR = 'tanpa-lembar';
 
 /** Bawaan hasil pemeriksaan: checker hanya perlu mengubah baris yang bermasalah. */
 export const HASIL_BAWAAN = 'SESUAI';
@@ -111,23 +124,68 @@ function keTeks(nilai: number | null | undefined): string {
 }
 
 /**
+ * Lembar yang masih berlaku, urut menurut `urutan` kertas.
+ *
+ * Urut menurut `urutan` - bukan urutan kiriman server - supaya pemeriksaan
+ * selalu dimulai dari kertas 1, dan tombol "cetak semua" menghasilkan halaman
+ * yang sama urutannya dengan tumpukan kertas di tangan supir.
+ *
+ * Entri null/cacat dilewati: satu baris rusak tidak boleh menjatuhkan halaman
+ * yang sedang dibaca admin.
+ */
+export function lembarAktif(lembar: unknown): LembarServer[] {
+  const daftar = Array.isArray(lembar) ? lembar : [];
+  return daftar
+    .filter((l): l is LembarServer => Boolean(l) && typeof l === 'object' && l.status === 'AKTIF')
+    .slice()
+    .sort((a, b) => Number(a.urutan) - Number(b.urutan));
+}
+
+/**
+ * Lembar yang harus diperiksa berikutnya, atau `null` bila semuanya selesai.
+ *
+ * Checker memeriksa SATU kertas dalam satu waktu. Memilih lembar pertama tanpa
+ * melihat `lengkapDiperiksa` membuat checker yang sudah menyelesaikan kertas 1
+ * disodori kertas 1 lagi, dan kertas 2 tidak pernah diperiksa - order menggantung
+ * di ISSUED tanpa ada yang tahu sebabnya.
+ *
+ * Lembar tanpa item dilewati: server menolak pemeriksaan tanpa baris, jadi
+ * memilihnya membuat tombol simpan selalu gagal.
+ */
+export function lembarUntukDiperiksa(lembar: unknown): LembarServer | null {
+  for (const l of lembarAktif(lembar)) {
+    if (l.lengkapDiperiksa === true) continue;
+    if (!Array.isArray(l.item) || l.item.length === 0) continue;
+    return l;
+  }
+  return null;
+}
+
+/**
  * Kunci revisi: satu-satunya keadaan yang boleh mengisi ulang isian pengguna.
  *
- * `id` revisi dipakai, BUKAN `revisiKe`. `revisiKe` hanya urutan tampilan dan
- * bisa berulang antar dokumen yang berbeda (mis. setelah data diimpor ulang),
- * sedangkan `id` adalah kunci baris `pengiriman_revisi` yang dijamin unik oleh
- * database. Memakai `revisiKe` berarti dua dokumen berbeda bisa dianggap dokumen
- * yang sama, dan isian pemeriksaan untuk kertas lama dipakai memeriksa kertas
- * baru - persis kesalahan yang aturan ini dicegah.
+ * Kuncinya adalah kumpulan `id` lembar AKTIF yang diurutkan. Yang dipakai `id`,
+ * BUKAN `revisiKe`: `revisiKe` hanya urutan tampilan dan bisa berulang antar
+ * lembar yang berbeda (kertas 1 dan kertas 2 sama-sama revisi 0), sehingga dua
+ * dokumen berbeda akan dianggap dokumen yang sama.
  *
- * `orderId` selalu ikut disertakan supaya kunci satu order tidak pernah cocok
- * dengan kunci order lain. Tanpa itu, berpindah dari order A ke order B yang
- * sama-sama belum punya dokumen akan menghasilkan kunci yang sama, dan isian
- * order A tertinggal di layar order B.
+ * SELURUH lembar aktif ikut, bukan hanya yang pertama: dengan Opsi A2 satu
+ * lembar bisa terbit ulang sementara yang lain tetap. Kalau hanya lembar
+ * pertama yang masuk kunci, terbit ulang kertas 2 tidak mengubah kunci - dan
+ * isian pemeriksaan kertas lama tetap terpakai untuk kertas baru.
+ *
+ * `orderId` selalu ikut supaya kunci satu order tidak pernah cocok dengan order
+ * lain. Tanpa itu, berpindah dari order A ke order B yang sama-sama belum punya
+ * dokumen menghasilkan kunci yang sama, dan isian order A tertinggal di layar
+ * order B.
  */
-export function kunciRevisi(orderId: string, revisi: RevisiServer[]): string {
-  const aktif = (Array.isArray(revisi) ? revisi : []).find((r) => r?.status === 'AKTIF');
-  return orderId + ':' + (aktif ? aktif.id : KUNCI_TANPA_REVISI);
+export function kunciRevisi(orderId: string, lembar: unknown): string {
+  const ids = lembarAktif(lembar)
+    .map((l) => Number(l.id))
+    .filter((id) => Number.isFinite(id))
+    .sort((a, b) => a - b)
+    .map((id) => String(id));
+  return orderId + ':' + (ids.length > 0 ? ids.join(',') : KUNCI_TANPA_LEMBAR);
 }
 
 /**
@@ -141,15 +199,34 @@ export function perluIsiUlang(kunciTerisi: string, kunciSekarang: string): boole
   return kunciTerisi !== kunciSekarang;
 }
 
-/** Isian awal form pemeriksaan checker, per `orderItemId`. */
-export function isiCekBaris(sumber: SumberIsian): Record<number, IsianCek> {
-  const revisi = Array.isArray(sumber?.revisi) ? sumber.revisi : [];
-  const item = Array.isArray(sumber?.item) ? sumber.item : [];
-  const aktif = revisi.find((r) => r?.status === 'AKTIF');
+/**
+ * Isian awal form pemeriksaan checker, per `orderItemId`, untuk SATU lembar.
+ *
+ * `lembarId` wajib: pemeriksaan terikat pada kertas yang dipegang checker.
+ * Tanpa lembarId, isian akan memuat barang dari kertas lain - dan checker bisa
+ * melaporkan temuan untuk barang yang tidak pernah ia lihat.
+ *
+ * Lembar yang tidak AKTIF menghasilkan objek kosong. Pemeriksaan atas kertas
+ * BATAL tidak boleh dipakai: kertasnya sudah digantikan, dan mengisinya berarti
+ * memeriksa terhadap nomor yang salah.
+ */
+export function isiCekBaris(sumber: SumberIsian, lembarId?: number | null): Record<number, IsianCek> {
   const hasil: Record<number, IsianCek> = {};
-  for (const it of item) {
-    const lama = (aktif?.pemeriksaan || []).find((c) => c?.orderItemId === it.id);
-    hasil[it.id] = {
+  if (!sumber) return hasil;
+
+  const daftar = Array.isArray(sumber.lembar) ? sumber.lembar : [];
+  const dipilih = daftar.find(
+    (l) => l && l.status === 'AKTIF' && Number(l.id) === Number(lembarId),
+  );
+  if (!dipilih || !Array.isArray(dipilih.item)) return hasil;
+
+  const periksa = Array.isArray(dipilih.cekChecker) ? dipilih.cekChecker : [];
+  for (const it of dipilih.item) {
+    if (!it || typeof it !== 'object') continue;
+    const id = Number(it.orderItemId);
+    if (!Number.isFinite(id)) continue;
+    const lama = periksa.find((c) => c && Number(c.orderItemId) === id);
+    hasil[id] = {
       hasil: lama?.hasil || HASIL_BAWAAN,
       qtyNyata: keTeks(lama?.qtyNyata),
       catatan: lama?.catatan || '',

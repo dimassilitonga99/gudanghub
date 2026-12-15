@@ -487,6 +487,27 @@ tes('isian hanya diisi SEKALI per kunci, bukan setiap data berubah', () => {
   );
 });
 
+tes('kepala Terima menampilkan lembar, bukan dokumen, dan tidak menyebut faktur', () => {
+  // Sejak satu QR membuka SATU kertas, kepala halaman harus menyebut kertas
+  // yang sedang dipegang. Kalau masih membaca `data.dokumen` (bentuk lama),
+  // kepala selalu menulis "Surat jalan belum terbit" padahal kertasnya ada di
+  // tangan supir - dan cabang mengira tidak boleh menerima barang.
+  assert.ok(halaman.includes('data.lembar'), 'kepala wajib membaca data.lembar');
+  assert.ok(!halaman.includes('data.dokumen'), 'kepala masih membaca data.dokumen');
+  assert.ok(!/faktur/i.test(halaman), 'halaman terima tidak boleh menyebut faktur');
+  // Kendali positif: nomor surat jalan benar-benar dirender.
+  assert.ok(
+    halaman.includes('data.lembar.nomorSj'),
+    'nomor surat jalan lembar wajib dirender',
+  );
+  // Label revisi HANYA muncul bila kertas ini benar-benar terbit ulang. Kertas
+  // pertama yang bertuliskan "revisi 0" membuat cabang mencari kertas lain.
+  assert.ok(
+    halaman.includes('data.lembar.revisiKe > 0'),
+    'label revisi wajib memakai ambang > 0, bukan selalu tampil',
+  );
+});
+
 console.log('\nPENJAGA PENGISIAN ULANG');
 
 tes('kunci belum berubah berarti TIDAK diisi ulang', () => {

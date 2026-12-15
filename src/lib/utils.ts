@@ -11,6 +11,49 @@ export function formatRupiah(n: number | string | undefined | null): string {
   return 'Rp ' + num.toLocaleString('id-ID');
 }
 
+/**
+ * Rapikan pemisah pada angka yang sudah diformat: spasi tak-putus menjadi spasi
+ * biasa.
+ *
+ * Kenapa fungsi terpisah, bukan `.replace` di dalam `formatJml`: pada mesin
+ * dengan ICU lengkap `toLocaleString('id-ID')` TIDAK menghasilkan U+00A0,
+ * sehingga `.replace` di sana tidak pernah mengubah apa pun. Penjaganya jadi
+ * kode yang tidak bisa dibuktikan - dan mutan yang menghapusnya LOLOS tanpa
+ * ketahuan. Dengan dipisah, perilakunya diuji langsung memakai masukan
+ * SINTETIS yang memang berisi U+00A0.
+ *
+ * U+202F (narrow no-break space) ikut dirapikan: sebagian versi ICU memakainya
+ * sebagai pemisah ribuan, dan di kertas ia tampak seperti spasi tipis yang
+ * membingungkan saat nomor dibandingkan dengan kertas di tangan.
+ */
+export function rapikanSpasiAngka(teks: string): string {
+  if (typeof teks !== 'string') {
+    throw new Error('Teks angka tidak terbaca: ' + String(teks));
+  }
+  return teks.replace(/[\u00a0\u202f]/g, ' ');
+}
+
+/**
+ * Angka cetak dengan titik ribuan dan DUA desimal: `1144` -> `'1.144,00'`.
+ *
+ * Beda dengan `formatRupiah` yang memaafkan nilai kosong, fungsi ini MENOLAK
+ * nilai yang tidak terbaca. Angka di surat jalan dibandingkan baris per baris
+ * dengan barang fisik; nilai asing yang diam-diam menjadi "0,00" akan membuat
+ * kertas menyatakan barang berjumlah nol, dan kertas itu sudah dipegang supir
+ * sebelum ada yang menyadarinya. Pemanggil yang menangani galatnya.
+ *
+ * @param {number} n
+ * @returns {string}
+ */
+export function formatJml(n: number): string {
+  if (typeof n !== 'number' || !Number.isFinite(n)) {
+    throw new Error('Angka yang akan dicetak tidak terbaca: ' + String(n));
+  }
+  return rapikanSpasiAngka(
+    n.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  );
+}
+
 // Port persis dari utils.js vanilla: string DD-MM-YYYY diinterpretasikan sebagai waktu WITA (+08:00)
 export function formatWita(
   dateLike: string | number | Date | undefined | null,

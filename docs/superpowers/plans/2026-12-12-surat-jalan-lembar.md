@@ -75,7 +75,7 @@ Task 9 membangun `data.lembarAktif` dari hasil `ringkasLembar` **dan** query
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MAKS_ITEM_LEMBAR, periodeDari, susunNomor, bagiLembar, labelRevisi, ringkasLembar,
+  MAKS_ITEM_LEMBAR, periodeDari, susunNomor, bagiLembar, labelRevisi, ringkasLembar, terbitanKe,
 } from '../src/lib/nomor.js';
 
 test('MAKS_ITEM_LEMBAR adalah 16', () => {

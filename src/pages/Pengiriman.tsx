@@ -72,6 +72,19 @@ import { KartuPengiriman } from '@/components/pengiriman/kartu-pengiriman';
 const DAFTAR_KOSONG: DaftarLengkap = { pengiriman: [], items: [] };
 
 /**
+ * Satu kertas surat jalan sebagaimana dikirim API sesudah penerbitan.
+ *
+ * Hanya tiga field yang dipakai layar ini; sisanya (item, QR, pemeriksaan)
+ * hidup di halaman detail. Tipenya sengaja sempit: kartu daftar tidak boleh
+ * mulai membaca isi kertas, karena itu berarti memuat seluruh isi surat jalan
+ * ke daftar yang panjangnya sampai 300 order.
+ */
+interface LembarTerbit {
+  nomorSj?: string;
+  revisiKe?: number;
+}
+
+/**
  * Tambal status satu order di dalam bentuk KANONIK `DaftarLengkap`.
  *
  * `tambalStatus` di `lib/pengiriman.ts` bekerja pada LARIK. Sejak halaman ini
@@ -117,8 +130,7 @@ function tambalanBaris(
 }
 
 /** Seperti `tambalDaftarStatus`, tetapi sekaligus menempelkan nomor dokumen. */
-function tambalDaftarDokumen(
-  lama: DaftarLengkap | undefined,
+function tambalDaftarDokumen(  lama: DaftarLengkap | undefined,
   id: string,
   dokumen: DokumenServer,
 ): DaftarLengkap {
@@ -457,30 +469,34 @@ export default function Pengiriman() {
       efek,
     );
     if (!r) return;
-    // BENTUK RESPONS `terbitkanDokumen` (diverifikasi di ketiga repo):
+    // Bentuk respons `terbitkanDokumen` (diverifikasi di ketiga repo):
     //
-    // - API (`src/routes/pengiriman.js` rute POST `/:orderId/terbitkan`, baris 1754)
-    //   menjawab `c.json({ data: hasil.data, dokumen: hasil.dataSesudah || null })`.
-    //   `hasil.data` adalah BARIS TABEL `orders` (`transisiStatus` mengembalikan
-    //   `data: row` dari `UPDATE orders ... RETURNING *`), dan tabel `orders`
-    //   TIDAK menyimpan nomor dokumen sama sekali - nomor itu hidup di
-    //   `pengiriman_revisi`. Nomor dokumen ada di `dokumen`.
-    // - Worker proxy meneruskan seluruh payload apa adanya, jadi `r.dokumen`
-    //   sampai ke browser.
+    // - API (`src/routes/pengiriman.js`, rute POST `/:orderId/terbitkan`)
+    //   menjawab `{ data, lembar, menggantikan }`. `data` adalah LEMBAR PERTAMA
+    //   (dipakai klien lama), dan `lembar` adalah SEMUA kertas yang terbit.
+    //   `orders` TIDAK menyimpan nomor dokumen sama sekali - nomor itu hidup di
+    //   `pengiriman_surat_jalan`.
+    // - Worker proxy meneruskan seluruh payload apa adanya (`teruskanPayload`),
+    //   jadi `r.lembar` sampai ke browser.
     //
-    // Karena itu nomor dokumen dibaca dari `r.dokumen`, BUKAN `r.data`.
-    const mentah = (r.dokumen as Partial<DokumenServer> | null | undefined) ?? null;
-    const nomorSj = typeof mentah?.nomorSj === 'string' ? mentah.nomorSj.trim() : '';
+    // Nomor yang dipakai kartu adalah kertas PERTAMA; jumlah kertasnya ikut
+    // ditampilkan supaya admin tidak mengira cuma ada satu lembar.
+    const daftarLembar = Array.isArray(r.lembar) ? (r.lembar as LembarTerbit[]) : [];
+    const pertama = daftarLembar[0] ?? (r.data as LembarTerbit | null | undefined) ?? null;
+    const nomorSj = typeof pertama?.nomorSj === 'string' ? pertama.nomorSj.trim() : '';
     const dok: DokumenServer | null = nomorSj
       ? {
           nomorSj,
-          nomorFaktur: typeof mentah?.nomorFaktur === 'string' ? mentah.nomorFaktur : '',
           // Revisi yang tidak terbaca sebagai angka disimpan null, bukan 0:
           // "revisi 0" tidak pernah ada.
           revisiKe:
-            typeof mentah?.revisiKe === 'number' && Number.isFinite(mentah.revisiKe)
-              ? mentah.revisiKe
+            typeof pertama?.revisiKe === 'number' && Number.isFinite(pertama.revisiKe)
+              ? pertama.revisiKe
               : null,
+          // Jumlah lembar dihitung dari larik yang benar-benar dikirim server.
+          // Kalau lariknya tidak ada (klien lama / respons cacat), 1 adalah
+          // tebakan yang jujur: satu nomor berarti satu kertas.
+          jumlahLembar: daftarLembar.length > 0 ? daftarLembar.length : 1,
         }
       : null;
     if (dok) {

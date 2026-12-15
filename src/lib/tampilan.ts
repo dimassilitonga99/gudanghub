@@ -670,8 +670,18 @@ export interface PengirimanRingkas {
   readonly supir?: string;
   readonly jumlahKoli?: number | null;
   readonly nomorSj?: string;
-  readonly nomorFaktur?: string;
+  /**
+   * SEMUA nomor surat jalan yang berlaku untuk pengiriman ini.
+   *
+   * Satu order bisa dipecah menjadi beberapa kertas, dan tiap kertas punya
+   * nomornya sendiri. Pencarian wajib mencocokkan semuanya: supir dan cabang
+   * menyebut kertas yang mereka pegang, dan kertas kedua jarang sekali
+   * bernomor sama dengan yang pertama.
+   */
+  readonly nomorSjSemua?: readonly string[];
   readonly revisiKe?: number | null;
+  /** Jumlah lembar AKTIF. Dipakai kartu untuk menulis "+N lembar". */
+  readonly jumlahLembar?: number;
   readonly temuanChecker?: number;
 }
 
@@ -833,11 +843,20 @@ export function saringBarisTampil(
     if (!b || typeof b !== 'object') return false;
     const induk = b.induk;
     if (induk && typeof induk === 'object') {
+      // SEMUA nomor kertas ikut dicocokkan, bukan hanya yang pertama: supir dan
+      // cabang menyebut kertas yang mereka pegang, dan kertas kedua jarang
+      // sekali bernomor sama dengan yang pertama. Tanpa ini, mencari nomor
+      // kertas kedua tidak menemukan ordernya sama sekali.
+      const daftarNomor = induk.nomorSjSemua as unknown;
+      const semuaNomor: string[] = Array.isArray(daftarNomor)
+        ? daftarNomor.map((n) => String(n ?? '').toLowerCase())
+        : [];
       const indukCocok =
         String(induk.id ?? '').toLowerCase().includes(q) ||
         String(induk.nomor ?? '').toLowerCase().includes(q) ||
         String(induk.cabangId ?? '').toLowerCase().includes(q) ||
         String(induk.nomorSj ?? '').toLowerCase().includes(q) ||
+        semuaNomor.some((n) => n.includes(q)) ||
         String(induk.supir ?? '').toLowerCase().includes(q);
       if (indukCocok) return true;
     }

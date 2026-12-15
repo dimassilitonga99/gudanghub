@@ -173,4 +173,68 @@ tes('semua ikon kategori unik-sesuai-makna, tidak jatuh ke default', () => {
   assert.ok(hasil.size >= 5, `hanya ${hasil.size} ikon berbeda; pemetaan terlalu datar`);
 });
 
+console.log('\nformatJml()');
+// Penjaga keberadaan: `assert.throws` pada fungsi yang BELUM ADA juga melempar
+// TypeError, sehingga tes "menolak nilai tak terbaca" lolos hampa tanpa satu
+// pun perilaku diuji. Baris ini memastikan yang diuji memang fungsi nyata.
+tes('formatJml tersedia', () => {
+  assert.equal(typeof utils.formatJml, 'function');
+});
+
+tes('formatJml memakai titik ribuan dan koma desimal', () => {
+  assert.equal(utils.formatJml(1144), '1.144,00');
+  assert.equal(utils.formatJml(0), '0,00');
+  assert.equal(utils.formatJml(144), '144,00');
+  assert.equal(utils.formatJml(1234567.5), '1.234.567,50');
+  assert.equal(utils.formatJml(0.05), '0,05');
+});
+
+tes('formatJml menolak nilai tak terbaca', () => {
+  // Angka cetak tidak boleh dikarang. Kalau nilai asing diam-diam menjadi
+  // "0,00", surat jalan bisa menyatakan barang berjumlah nol - dan kertas itu
+  // sudah dipegang supir sebelum ada yang menyadarinya.
+  assert.throws(() => utils.formatJml(NaN));
+  assert.throws(() => utils.formatJml(Infinity));
+  assert.throws(() => utils.formatJml(-Infinity));
+  assert.throws(() => utils.formatJml('144'));
+  assert.throws(() => utils.formatJml(null));
+  assert.throws(() => utils.formatJml(undefined));
+});
+
+tes('rapikanSpasiAngka mengubah spasi tak-putus menjadi spasi biasa', () => {
+  // Diuji dengan masukan SINTETIS: pada mesin ber-ICU lengkap,
+  // `toLocaleString('id-ID')` tidak pernah menghasilkan U+00A0, sehingga
+  // penjagaan di dalam `formatJml` tidak bisa dibuktikan lewat angka sungguhan.
+  // Tanpa tes ini, menghapus `replace` tidak menggagalkan satu tes pun - dan
+  // mutannya LOLOS.
+  assert.equal(utils.rapikanSpasiAngka('1\u00a0144,00'), '1 144,00');
+  assert.equal(utils.rapikanSpasiAngka('1\u202f144,00'), '1 144,00');
+  assert.equal(utils.rapikanSpasiAngka('1 144,00'), '1 144,00');
+  assert.equal(utils.rapikanSpasiAngka(''), '');
+  // Nilai bukan teks DITOLAK, bukan dikonversi diam-diam: angka yang dicetak
+  // tidak boleh berasal dari nilai yang bentuknya tidak dikenal.
+  //
+  // Pesannya DIPERIKSA, bukan sekadar "melempar". Tanpa itu, `null.replace(...)`
+  // yang melempar TypeError juga lolos - dan penjagaan `typeof` yang sebenarnya
+  // bisa dihapus tanpa satu tes pun gagal. Mutannya terbukti tertangkap hanya
+  // kalau tes membedakan PENOLAKAN yang disengaja dari CRASH.
+  for (const buruk of [144, null, undefined, {}, []]) {
+    assert.throws(
+      () => utils.rapikanSpasiAngka(buruk),
+      /Teks angka tidak terbaca/,
+      'nilai ' + String(buruk) + ' harus ditolak dengan pesan yang jelas',
+    );
+  }
+});
+
+tes('formatJml tidak pernah memuat spasi tak-putus', () => {
+  // Penjaga ujung-ke-ujung: apa pun yang dilakukan ICU host, hasil `formatJml`
+  // tidak boleh memuat U+00A0/U+202F. Kertas dan pembandingan dengan kertas di
+  // tangan memakai spasi biasa.
+  for (const n of [0, 144, 1144, 1234567.5, 0.05]) {
+    const teks = utils.formatJml(n);
+    assert.ok(!/[\u00a0\u202f]/.test(teks), 'formatJml(' + n + ') memuat spasi tak-putus');
+  }
+});
+
 console.log('\n' + lulus + ' tes lulus' + (process.exitCode ? ' (ada yang gagal)' : ''));

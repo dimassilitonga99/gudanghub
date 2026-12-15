@@ -1,250 +1,290 @@
-﻿// Cetak faktur dan surat jalan untuk satu revisi dokumen.
+﻿// Cetak SURAT JALAN saja. Faktur resmi dikeluarkan iPOS di komputer lain, jadi
+// tidak ada satu pun bagian di berkas ini yang menyusun dokumen keuangan.
 //
 // Kenapa dicetak dari data server, bukan disusun di layar: checker membandingkan
 // barang fisik dengan KERTAS yang sudah di tangannya. Kalau nomor di kertas
 // berbeda dengan yang tercatat di server, seluruh pemeriksaan menjadi tidak sah
-// dan tidak ada yang bisa membuktikannya kemudian.
+// dan tidak ada yang bisa membuktikannya kemudian. Karena itu semua yang
+// tercetak diambil dari `LembarCetak` yang sudah jadi: nomor surat jalan, kode
+// toko, waktu terbit, penerbit, dan qty per baris. Nomor transaksi DITURUNKAN
+// dari nomor surat jalan (kode tokonya dibuang), bukan dibaca dari field kedua.
+// Tidak ada satu angka pun yang dihitung ulang dari data lain di sini.
 //
-// Karena itu semua yang tercetak diambil dari `revisi` yang tersimpan: nomor
-// surat jalan, nomor faktur, nomor revisi, data truk, dan qty per baris. Tidak
-// ada satu angka pun yang dihitung ulang di sini.
-//
-// Halaman ini membuka jendela baru lalu memanggil `window.print()`. Jendela
-// terpisah dipakai supaya tata letak cetak tidak bertabrakan dengan tata letak
-// aplikasi, dan supaya pengguna bisa mencetak ulang tanpa menutup aplikasi.
+// Satu lembar kertas berdiri sendiri (Opsi A): nomor sendiri, QR sendiri. Kalau
+// satu lembar bermasalah, hanya lembar itu yang terbit ulang (Opsi A2) - karena
+// itu fungsi di bawah menerima DAFTAR lembar dan mencetaknya sebagai halaman
+// terpisah, bukan menggabungkannya menjadi satu dokumen.
 import { useCallback, useState } from 'react';
+import QRCode from 'qrcode';
 import { Icon } from '@/components/ui/icon';
 import { Button } from '@/components/ui/button';
-import { formatRupiah, formatWita } from '@/lib/utils';
+import { escapeHtml, formatJml, parseAnyDate } from '@/lib/utils';
+import { nomorTransaksiDari } from '@/lib/pengiriman';
+import { APP } from '@/lib/config';
 
+/** Satu baris barang yang tercetak di kertas. Tanpa harga: kertas ini ikut ke jalan. */
 export interface ItemCetak {
-  id: number;
   kodeBarang: string;
   nama: string;
   qty: number;
   satuan: string;
-  harga: number;
-  subtotal: number;
 }
-
-export interface DokumenCetak {
-  revisiKe: number;
-  nomorSj: string;
-  nomorFaktur: string;
-  truk: string;
-  plat: string;
-  supir: string;
-  jumlahKoli: number | null;
-  cabangNama: string;
-  cabangId: string;
-  tanggal: string;
-  catatan: string;
-  /**
-   * Token penerimaan yang tercetak sebagai QR di surat jalan.
-   *
-   * Hanya bermakna untuk SURAT_JALAN: faktur adalah dokumen keuangan yang
-   * disimpan di kantor, sedangkan surat jalan ikut supir ke jalan dan
-   * dipegang cabang saat truk tiba. Kalau QR ikut tercetak di faktur, kertas
-   * faktur yang tersimpan bisa dipakai orang lain untuk menerima barang.
-   */
-  qrToken?: string;
-}
-
-import QRCode from 'qrcode';
-
-const escape = (s: unknown): string =>
-  String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 
 /**
- * Bangun HTML satu lembar dokumen.
+ * Satu lembar surat jalan, sudah dalam bentuk siap cetak.
  *
- * `jenis` menentukan judul dan kolom harga: faktur memuat harga (dokumen
- * keuangan), surat jalan TIDAK memuat harga sama sekali - supir dan cabang tidak
- * perlu tahu nilai barang, dan kertas yang hilang di jalan tidak membocorkan
- * harga ke orang yang salah.
+ * Pemetaan dari payload server dikerjakan pemanggil (`PengirimanDetail.tsx`);
+ * komponen ini tidak pernah membaca API sendiri. Kalau ia memanggil API, ada
+ * saat di mana kertas tercetak dengan data setengah jadi - dan kertas itu sudah
+ * dipegang supir sebelum ada yang menyadarinya.
  */
-function bangunLembar(
-  jenis: 'FAKTUR' | 'SURAT_JALAN',
-  dok: DokumenCetak,
-  item: ItemCetak[],
-  qrDataUrl?: string,
-): string {
-  const judul = jenis === 'FAKTUR' ? 'FAKTUR' : 'SURAT JALAN';
-  const nomor = jenis === 'FAKTUR' ? dok.nomorFaktur : dok.nomorSj;
-  const total = item.reduce((n, it) => n + Number(it.subtotal || 0), 0);
-  const totalQty = item.reduce((n, it) => n + Number(it.qty || 0), 0);
+export interface LembarCetak {
+  urutan: number;
+  /** Basis 0: kertas pertama = 0. Label "Revisi 1" baru muncul saat >= 1. */
+  revisiKe: number;
+  /**
+   * Nomor surat jalan lengkap, mis. `ELT 000187-0926`.
+   *
+   * Ini SATU-SATUNYA nomor yang diterima komponen ini. Nomor transaksi yang
+   * tercetak di kolom sebelahnya DITURUNKAN dari nomor ini (kode toko dibuang),
+   * bukan dikirim sebagai field kedua: dua field untuk satu nomor bisa
+   * menyimpang, dan kertas yang mencetak dua nomor berbeda untuk satu dokumen
+   * tidak bisa dipertanggungjawabkan.
+   */
+  nomorSj: string;
+  kodeToko: string;
+  tanggal: string;
+  kasir: string;
+  pelanggan: string;
+  alamat: string;
+  catatan: string;
+  qrToken?: string;
+  item: ItemCetak[];
+}
 
-  const baris = item
-    .map((it, i) => {
-      const harga =
-        jenis === 'FAKTUR'
-          ? `<td class="num">${escape(formatRupiah(it.harga))}</td><td class="num">${escape(
-              formatRupiah(it.subtotal),
-            )}</td>`
-          : '';
-      return `<tr>
-        <td class="num">${i + 1}</td>
-        <td class="kode">${escape(it.kodeBarang)}</td>
-        <td>${escape(it.nama)}</td>
-        <td class="num">${escape(it.qty)}</td>
-        <td>${escape(it.satuan)}</td>
-        ${harga}
-      </tr>`;
-    })
+/**
+ * Jumlah baris per halaman.
+ *
+ * Server sudah memecah order menjadi lembar maksimal 16 baris, jadi angka ini
+ * normalnya tidak pernah terpakai. Ia ada sebagai penjaga: kalau data lama atau
+ * kesalahan suatu hari mengirim 17 baris dalam satu lembar, kertasnya harus
+ * pecah menjadi dua halaman - bukan meluber ke halaman berikutnya yang kosong
+ * atau terpotong di printer.
+ */
+const MAKS_BARIS_HALAMAN = 16;
+
+const pad2 = (x: number) => String(x).padStart(2, '0');
+
+/**
+ * Waktu terbit dalam WITA, dalam dua bentuk seperti foto acuan:
+ * kepala kertas `DD/MM/YYYY HH.mm.ss` (titik pada jam), cap bawah `DD/MM/YYYY HH:mm`.
+ *
+ * Waktu yang tak terbaca MENOLAK. Kertas yang mencetak tanggal karangan lebih
+ * buruk daripada kertas yang gagal dicetak: tanggal itu dipakai untuk
+ * mempertanggungjawabkan kapan barang keluar gudang.
+ */
+function waktuCetak(tanggal: string): { kepala: string; kaki: string } {
+  const d = parseAnyDate(tanggal);
+  if (!d) {
+    throw new Error('Waktu terbit surat jalan tidak terbaca: ' + String(tanggal));
+  }
+  const w = new Date(d.getTime() + APP.timezoneOffset * 60 * 60 * 1000);
+  const tgl = `${pad2(w.getUTCDate())}/${pad2(w.getUTCMonth() + 1)}/${w.getUTCFullYear()}`;
+  const jam = `${pad2(w.getUTCHours())}.${pad2(w.getUTCMinutes())}.${pad2(w.getUTCSeconds())}`;
+  const jamPendek = `${pad2(w.getUTCHours())}:${pad2(w.getUTCMinutes())}`;
+  return { kepala: `${tgl} ${jam}`, kaki: `${tgl} ${jamPendek}` };
+}
+
+/**
+ * Label revisi. HANYA muncul bila kertas ini benar-benar terbit ulang.
+ *
+ * Kertas pertama yang bertuliskan "Revisi 1" membuat cabang mengira ada dokumen
+ * lain yang harus dicari, dan surat jalan yang dianggap tidak lengkap bisa
+ * ditolak di pintu gudang.
+ */
+function labelRevisi(revisiKe: number): string {
+  if (!Number.isFinite(revisiKe) || revisiKe < 1) return '';
+  return 'Revisi ' + String(Math.trunc(revisiKe));
+}
+
+function bagiHalaman(item: ItemCetak[]): ItemCetak[][] {
+  const halaman: ItemCetak[][] = [];
+  for (let i = 0; i < item.length; i += MAKS_BARIS_HALAMAN) {
+    halaman.push(item.slice(i, i + MAKS_BARIS_HALAMAN));
+  }
+  return halaman.length > 0 ? halaman : [[]];
+}
+
+function bangunHalaman(
+  lembar: LembarCetak,
+  barisHalaman: ItemCetak[],
+  qrDataUrl: string | undefined,
+  nomorHalaman: number,
+  jumlahHalaman: number,
+): string {
+  const { kepala, kaki } = waktuCetak(lembar.tanggal);
+  const revisi = labelRevisi(lembar.revisiKe);
+  // Nomor transaksi DITURUNKAN dari nomor surat jalan: kode tokonya dibuang,
+  // sisanya dicetak. Satu nomor, satu sumber kebenaran.
+  const nomorTransaksi = nomorTransaksiDari(lembar.nomorSj, lembar.kodeToko);
+
+  const baris = barisHalaman
+    .map(
+      (it, i) => `<tr>
+        <td class="no">${i + 1}</td>
+        <td class="kode">${escapeHtml(it.kodeBarang)}</td>
+        <td>${escapeHtml(it.nama)}</td>
+        <td class="num">${escapeHtml(formatJml(it.qty))}</td>
+        <td>${escapeHtml(it.satuan)}</td>
+      </tr>`,
+    )
     .join('');
 
-  const kolomHarga =
-    jenis === 'FAKTUR'
-      ? '<th class="num">Harga</th><th class="num">Subtotal</th>'
-      : '';
-  // QR penerimaan HANYA di surat jalan. Faktur disimpan di kantor dan
-  // tidak ikut ke jalan; kalau QR-nya ikut tercetak di sana, salinan
-  // faktur yang tersimpan bisa dipakai siapa pun untuk menerima barang.
-  const qrBlok =
-    jenis === 'SURAT_JALAN' && qrDataUrl
-      ? `<div class="qr"><img src="${qrDataUrl}" alt="QR penerimaan" />
-         <p>Pindai untuk menerima barang</p></div>`
-      : '';
+  const totalItem = barisHalaman.reduce((n, it) => n + it.qty, 0);
 
-  const barisTotal =
-    jenis === 'FAKTUR'
-      ? `<tr class="total"><td colspan="5">TOTAL</td>
-         <td class="num" colspan="2">${escape(formatRupiah(total))}</td></tr>`
-      : '';
+  // QR hanya disisipkan bila tokennya ada. Tanpa token, TIDAK boleh ada elemen
+  // gambar kosong: kertas dengan kotak QR kosong akan dipindai sia-sia di cabang.
+  const qrBlok = qrDataUrl
+    ? `<div class="qr">
+         <img src="${qrDataUrl}" alt="QR penerimaan" />
+         <p class="qr-teks">Pindai untuk menerima barang</p>
+       </div>`
+    : '<div class="qr"></div>';
+
+  const halamanInfo =
+    jumlahHalaman > 1 ? `<p class="halaman">Halaman ${nomorHalaman} dari ${jumlahHalaman}</p>` : '';
 
   return `<section class="lembar">
-    <header>
-      <div>
-        <h1>${judul}</h1>
-        <p class="nomor">${escape(nomor)}</p>
-        <p class="revisi">Revisi ke-${escape(dok.revisiKe)}</p>
+    <div class="kepala">
+      <div class="kiri">
+        <h1>SURAT JALAN</h1>
+        <p class="nomor-sj">${escapeHtml(lembar.nomorSj)}</p>
+        <p class="sales">Sales : ${escapeHtml(lembar.kodeToko)}</p>
+        ${revisi ? `<p class="revisi">${escapeHtml(revisi)}</p>` : ''}
+        ${halamanInfo}
+      </div>
+      <div class="tengah">
+        <p>No Transaksi : ${escapeHtml(nomorTransaksi)}</p>
+        <p>Tanggal : ${escapeHtml(kepala)}</p>
+        <p class="pelanggan">Pelanggan : ${escapeHtml(lembar.pelanggan)}</p>
       </div>
       <div class="kanan">
-        <p><strong>PT Central Perabut Utama</strong></p>
-        <p>Tanggal: ${escape(formatWita(dok.tanggal))}</p>
-      </div>
-    </header>
-
-    <div class="tujuan">
-      <div>
-        <p class="label">Kepada</p>
-        <p><strong>${escape(dok.cabangNama || dok.cabangId)}</strong></p>
-        <p class="kecil">${escape(dok.cabangId)}</p>
-      </div>
-      <div>
-        <p class="label">Pengiriman</p>
-        <p>Truk: ${escape(dok.truk || '-')} / ${escape(dok.plat || '-')}</p>
-        <p>Supir: ${escape(dok.supir || '-')}</p>
-        <p>Jumlah koli: ${escape(dok.jumlahKoli ?? '-')}</p>
+        <p>Kasir : ${escapeHtml(lembar.kasir)}</p>
+        ${lembar.alamat ? `<p class="alamat">${escapeHtml(lembar.alamat)}</p>` : ''}
       </div>
     </div>
 
     <table>
       <thead>
         <tr>
-          <th class="num">No</th>
-          <th>Kode</th>
-          <th>Nama Barang</th>
-          <th class="num">Qty</th>
+          <th class="no">No.</th>
+          <th class="kode">Kode</th>
+          <th>Nama Item</th>
+          <th class="num">Jml</th>
           <th>Satuan</th>
-          ${kolomHarga}
         </tr>
       </thead>
       <tbody>${baris}</tbody>
-      <tfoot>
-        <tr class="total">
-          <td colspan="3">JUMLAH</td>
-          <td class="num">${escape(totalQty)}</td>
-          <td colspan="${jenis === 'FAKTUR' ? 3 : 1}"></td>
-        </tr>
-        ${barisTotal}
-      </tfoot>
     </table>
 
-    ${qrBlok}
+    <p class="total-item">Total Item : ${escapeHtml(formatJml(totalItem))}</p>
 
-    ${dok.catatan ? `<p class="catatan">Catatan: ${escape(dok.catatan)}</p>` : ''}
+    <p class="keterangan">Keterangan : ${escapeHtml(lembar.catatan || '')}</p>
 
-    <div class="ttd">
-      <div><p>Checker</p><div class="garis"></div></div>
-      <div><p>Supir</p><div class="garis"></div></div>
-      <div><p>Penerima Cabang</p><div class="garis"></div></div>
+    <div class="kaki-lembar">
+      <div class="ttd">
+        <div><p>Diperiksa oleh</p><p class="titik">(....................)</p></div>
+        <div><p>Mengetahui</p><p class="titik">(....................)</p></div>
+        <div><p>Penerima</p><p class="titik">(....................)</p><p class="manager">MANAGER</p></div>
+      </div>
+      ${qrBlok}
     </div>
 
-    <p class="kaki">
-      Dokumen ini sah hanya bila nomor dan revisinya sesuai dengan yang tercatat di sistem.
-      Periksa setiap baris terhadap barang fisik sebelum menandatangani.
-    </p>
+    <p class="cap">${escapeHtml(kaki)}</p>
   </section>`;
 }
 
 /**
- * Buka jendela cetak berisi faktur dan surat jalan.
+ * Bangun HTML satu lembar surat jalan (satu atau beberapa `<section class="lembar">`
+ * bila barisnya melebihi kapasitas satu halaman).
  *
- * Keduanya dicetak dalam SATU jendela, satu lembar per halaman, karena checker
- * memerlukan keduanya sekaligus dan mencetak dua kali memisahkan kertas yang
- * seharusnya dibaca berdampingan.
+ * @param lembar data siap cetak, sudah dipetakan dari payload server
+ * @param qrDataUrl data URL QR penerimaan; tanpa ini QR tidak dicetak sama sekali
  */
-export async function cetakDokumen(dok: DokumenCetak, item: ItemCetak[]): Promise<boolean> {
-  // QR dibuat di sini, bukan di layar: hanya dokumen yang benar-benar
-  // dicetak yang perlu membawa QR, dan hanya surat jalan yang membawanya.
-  const qrDataUrl = dok.qrToken
-    ? await QRCode.toDataURL(dok.qrToken, { margin: 1, width: 220, errorCorrectionLevel: 'M' })
-    : undefined;
+export function bangunSuratJalan(lembar: LembarCetak, qrDataUrl?: string): string {
+  const halaman = bagiHalaman(lembar.item);
+  return halaman
+    .map((baris, i) => bangunHalaman(lembar, baris, qrDataUrl, i + 1, halaman.length))
+    .join('');
+}
 
-  const isi = [
-    bangunLembar('FAKTUR', dok, item),
-    bangunLembar('SURAT_JALAN', dok, item, qrDataUrl),
-  ].join('');
-
-  const html = `<!doctype html><html lang="id"><head><meta charset="utf-8">
-<title>${escape(dok.nomorSj || dok.nomorFaktur)}</title>
-<style>
-  @page { size: A4 portrait; margin: 12mm; }
+/** CSS cetak. A4 LANDSCAPE margin 8 mm, satu lembar per halaman. */
+const GAYA = `
+  @page { size: A4 landscape; margin: 8mm; }
   * { box-sizing: border-box; }
   body {
-    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-family: Arial, Helvetica, ui-sans-serif, system-ui, sans-serif;
     font-size: 11px; color: #111; margin: 0; padding: 0;
   }
-  .lembar {
-    page-break-after: always;
-    padding: 0 0 4mm 0;
-  }
+  .lembar { page-break-after: always; padding: 0 0 2mm 0; }
   .lembar:last-child { page-break-after: auto; }
-  header {
-    display: flex; justify-content: space-between; align-items: flex-start;
-    border-bottom: 2px solid #111; padding-bottom: 6px; margin-bottom: 10px;
-  }
-  h1 { font-size: 18px; margin: 0; letter-spacing: 1px; }
-  .nomor { font-size: 13px; font-weight: 700; margin: 2px 0 0; font-family: ui-monospace, monospace; }
-  .revisi { font-size: 10px; margin: 2px 0 0; color: #555; }
-  .kanan { text-align: right; font-size: 11px; }
-  .kanan p { margin: 1px 0; }
-  .tujuan { display: flex; gap: 24px; margin-bottom: 10px; }
-  .tujuan p { margin: 1px 0; }
-  .label { font-size: 9px; text-transform: uppercase; color: #666; letter-spacing: 0.5px; }
-  .kecil { font-size: 10px; color: #555; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { border: 1px solid #999; padding: 4px 5px; text-align: left; vertical-align: top; }
-  th { background: #eee; font-size: 10px; text-transform: uppercase; letter-spacing: 0.3px; }
-  .num { text-align: right; white-space: nowrap; }
-  .kode { font-family: ui-monospace, monospace; font-size: 10px; white-space: nowrap; }
-  tfoot .total { font-weight: 700; background: #f5f5f5; }
-  .catatan { margin: 8px 0 0; font-size: 10px; }
-  .ttd { display: flex; justify-content: space-between; gap: 20px; margin-top: 18px; }
-  .ttd div { flex: 1; text-align: center; }
-  .ttd p { margin: 0 0 28px; font-size: 10px; }
-  .garis { border-top: 1px solid #111; margin: 0 8px; }
-  .qr { margin-top: 10px; text-align: center; }
-  .qr img { width: 26mm; height: 26mm; image-rendering: pixelated; }
-  .qr p { margin: 2px 0 0; font-size: 8px; color: #555; }
-  .kaki { margin-top: 14px; font-size: 9px; color: #666; text-align: center; }
+  .kepala { display: flex; justify-content: space-between; align-items: flex-start; gap: 10mm; }
+  .kiri { flex: 0 0 auto; }
+  .tengah { flex: 1 1 auto; padding-left: 4mm; }
+  .kanan { flex: 0 0 auto; text-align: right; }
+  .kiri h1 { font-size: 17px; margin: 0; letter-spacing: 0.5px; }
+  .nomor-sj { font-size: 12px; font-weight: 700; margin: 2px 0 0; font-family: ui-monospace, monospace; }
+  .sales { margin: 6px 0 0; }
+  .revisi { margin: 2px 0 0; font-weight: 700; }
+  .halaman { margin: 2px 0 0; font-size: 9px; color: #555; }
+  .tengah p, .kanan p { margin: 1px 0; }
+  .pelanggan { font-weight: 700; text-transform: uppercase; }
+  .alamat { text-transform: uppercase; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { border: 1px solid #333; padding: 3px 5px; text-align: left; vertical-align: top; }
+  th { font-size: 10px; font-weight: 700; }
+  th.no, td.no { width: 10mm; }
+  th.kode, td.kode { width: 28mm; font-family: ui-monospace, monospace; }
+  th.num, td.num { width: 26mm; text-align: right; white-space: nowrap; }
+  td:nth-child(5) { width: 20mm; }
+  .total-item { text-align: right; font-weight: 700; margin: 6px 0 0; }
+  .keterangan { margin: 10px 0 0; }
+  .kaki-lembar { display: flex; justify-content: space-between; align-items: flex-end; gap: 10mm; margin-top: 10mm; }
+  .ttd { display: flex; gap: 12mm; flex: 1; }
+  .ttd div { text-align: center; min-width: 34mm; }
+  .ttd p { margin: 0; }
+  .ttd .titik { margin-top: 14mm; }
+  .ttd .manager { margin-top: 2px; font-weight: 700; }
+  .qr { text-align: right; }
+  .qr img { width: 22mm; height: 22mm; image-rendering: pixelated; }
+  .qr-teks { margin: 1px 0 0; font-size: 8px; color: #333; }
+  .cap { margin: 3mm 0 0; font-size: 9px; color: #333; }
   @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
-</style></head><body>${isi}
+`;
+
+/**
+ * Buka jendela cetak berisi SEMUA lembar yang diberikan, satu lembar per halaman.
+ *
+ * Mengembalikan `false` bila jendela diblokir peramban - pemanggil yang
+ * menampilkan pesannya, karena hanya di layar pengguna tahu apa yang harus
+ * dilakukan (izinkan pop-up).
+ */
+export async function cetakSuratJalan(lembar: LembarCetak[]): Promise<boolean> {
+  const isi: string[] = [];
+  for (const l of lembar) {
+    // QR dibuat dari TOKEN, bukan dari nomor surat jalan. QR berisi nomor bisa
+    // ditebak siapa pun yang memotret kertas dan dipakai membuka penerimaan
+    // order yang bukan haknya.
+    const qrDataUrl = l.qrToken
+      ? await QRCode.toDataURL(l.qrToken, { margin: 1, width: 220, errorCorrectionLevel: 'M' })
+      : undefined;
+    isi.push(bangunSuratJalan(l, qrDataUrl));
+  }
+
+  const judul = lembar.length === 1 ? lembar[0].nomorSj : 'Surat Jalan';
+  const html = `<!doctype html><html lang="id"><head><meta charset="utf-8">
+<title>${escapeHtml(judul)}</title>
+<style>${GAYA}</style></head><body>${isi.join('')}
 <script>
   window.addEventListener('load', function () {
     setTimeout(function () { try { window.print(); } catch (e) {} }, 350);
@@ -252,7 +292,7 @@ export async function cetakDokumen(dok: DokumenCetak, item: ItemCetak[]): Promis
 </script>
 </body></html>`;
 
-  const w = window.open('', '_blank', 'width=900,height=1000');
+  const w = window.open('', '_blank', 'width=1100,height=800');
   if (!w) return false;
   w.document.open();
   w.document.write(html);
@@ -261,27 +301,31 @@ export async function cetakDokumen(dok: DokumenCetak, item: ItemCetak[]): Promis
   return true;
 }
 
-/** Tombol cetak untuk satu revisi dokumen. */
+/** Tombol cetak untuk satu lembar atau seluruh lembar aktif sekaligus. */
 export function TombolCetak({
-  dok,
-  item,
-  label = 'Cetak Faktur + Surat Jalan',
+  lembar,
+  label = 'Cetak Surat Jalan',
 }: {
-  dok: DokumenCetak;
-  item: ItemCetak[];
+  lembar: LembarCetak[];
   label?: string;
 }) {
   const [gagal, setGagal] = useState('');
 
   const klik = useCallback(async () => {
     setGagal('');
-    const berhasil = await cetakDokumen(dok, item);
-    if (!berhasil) {
-      // Jendela baru diblokir peramban. Ini sering terjadi dan pesannya harus
-      // menjelaskan apa yang harus dilakukan, bukan sekadar "gagal".
-      setGagal('Jendela cetak diblokir peramban. Izinkan pop-up untuk situs ini, lalu coba lagi.');
+    try {
+      const berhasil = await cetakSuratJalan(lembar);
+      if (!berhasil) {
+        // Jendela baru diblokir peramban. Ini sering terjadi dan pesannya harus
+        // menjelaskan apa yang harus dilakukan, bukan sekadar "gagal".
+        setGagal('Jendela cetak diblokir peramban. Izinkan pop-up untuk situs ini, lalu coba lagi.');
+      }
+    } catch (e) {
+      // Waktu terbit atau angka yang tak terbaca dilempar dari penyusun HTML.
+      // Menelannya membuat tombol tampak berhasil sementara tidak ada kertas.
+      setGagal(e instanceof Error ? e.message : String(e));
     }
-  }, [dok, item]);
+  }, [lembar]);
 
   return (
     <div className="space-y-1">

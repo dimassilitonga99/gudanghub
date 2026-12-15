@@ -146,10 +146,16 @@ export function KartuPengiriman({
               {namaCabang} - {formatWita(d.tanggal)} - {d.jumlahItem ?? 0} baris /{' '}
               {d.totalQty ?? 0} qty
             </p>
-            {(d.nomorSj || d.nomorFaktur) && (
+            {(d.nomorSj || (d.jumlahLembar ?? 0) > 0) && (
               <p className="text-xs text-muted-foreground">
-                Surat jalan {d.nomorSj || '-'} - Faktur {d.nomorFaktur || '-'}
-                {typeof d.revisiKe === 'number' ? ' (revisi ' + d.revisiKe + ')' : ''}
+                Surat jalan {d.nomorSj || '-'}
+                {/* Satu order bisa dipecah jadi beberapa kertas. Menampilkan
+                    nomor pertama saja membuat admin mengira cuma ada satu
+                    kertas dan tidak mencetak yang lain. */}
+                {(d.jumlahLembar ?? 0) > 1 ? ' (+' + ((d.jumlahLembar ?? 1) - 1) + ' lembar)' : ''}
+                {typeof d.revisiKe === 'number' && d.revisiKe > 0
+                  ? ' (revisi ' + d.revisiKe + ')'
+                  : ''}
               </p>
             )}
             {(d.truk || d.plat || d.supir) && (
@@ -162,7 +168,8 @@ export function KartuPengiriman({
               <p className="text-xs font-semibold text-success">
                 <Icon name="file" size={12} className="mr-1" />
                 Dokumen terbit: {dokumenBaru.nomorSj}
-                {typeof dokumenBaru.revisiKe === 'number'
+                {dokumenBaru.jumlahLembar > 1 ? ' (+' + (dokumenBaru.jumlahLembar - 1) + ' lembar)' : ''}
+                {typeof dokumenBaru.revisiKe === 'number' && dokumenBaru.revisiKe > 0
                   ? ' (revisi ' + dokumenBaru.revisiKe + ')'
                   : ''}
                 . Buka detail untuk mencetak.

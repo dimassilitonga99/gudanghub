@@ -310,8 +310,120 @@ export function perluTindakan(status: string): boolean {
  */
 export function ruteTerbitkan(status: string): 'terbitkan' | 'terbitkan-revisi' | null {
   if (status === 'PROBLEM') return 'terbitkan-revisi';
-  if (status === 'PREPARED' || status === 'REVISI_DOKUMEN') return 'terbitkan';
+  // Hanya PREPARED. Sejak satu lembar berdiri sendiri, kertas yang bermasalah
+  // (REVISI_DOKUMEN), salah cetak (ISSUED), atau sudah diperiksa (CHECKED)
+  // diterbitkan ulang PER LEMBAR lewat `terbitkan-lembar` - rute yang tidak
+  // memindahkan status dan tidak memaksa seluruh lembar ikut terbit ulang.
+  if (status === 'PREPARED') return 'terbitkan';
   return null;
+}
+
+/**
+ * Boleh-tidaknya menawarkan "Terbitkan ulang lembar ini".
+ *
+ * Empat status ini sama-sama punya lembar yang bisa diganti tanpa mengulang
+ * rantai: dokumen direvisi (REVISI_DOKUMEN), salah cetak sesudah terbit
+ * (ISSUED), salah cetak sesudah diperiksa (CHECKED), dan order yang dibuka
+ * kembali (PROBLEM).
+ *
+ * Ini hanya menentukan tombolnya MUNCUL; boleh-tidaknya tetap diputuskan server,
+ * yang menolak dengan pesan yang menyebut sebabnya.
+ */
+export function bolehTerbitkanLembar(status: string): boolean {
+  return (
+    status === 'REVISI_DOKUMEN' ||
+    status === 'ISSUED' ||
+    status === 'CHECKED' ||
+    status === 'PROBLEM'
+  );
+}
+
+/**
+ * Nomor transaksi satu lembar, DITURUNKAN dari nomor surat jalannya.
+ *
+ * Aturannya satu: nomor transaksi adalah nomor surat jalan yang sama dengan kode
+ * toko di depannya dibuang. `ELT 000187-0926` menjadi `000187-0926`. Karena itu
+ * fungsi ini tidak menerima nomor transaksi dari server sebagai masukan
+ * terpisah - kalau server mengirim dua nilai, keduanya bisa menyimpang dan
+ * kertas akan mencetak dua nomor berbeda untuk satu dokumen yang sama.
+ *
+ * BEDA dengan `nomorTransaksiDari` di `src/lib/nomor.js` API, yang MELEMPAR
+ * untuk nilai asing: API harus menolak sebelum menulis, sedangkan web hanya
+ * menghias layar. Di sini nilai asing menghasilkan string kosong, sehingga
+ * kertas mencetak kolom kosong - terlihat jelas sebagai data belum lengkap,
+ * bukan nomor karangan yang tampak sah.
+ *
+ * @param nomorSj nomor surat jalan lengkap, mis. `ELT 000187-0926`
+ * @param kodeToko kode toko yang menempel di depannya, mis. `ELT`
+ */
+export function nomorTransaksiDari(nomorSj: unknown, kodeToko: unknown): string {
+  if (typeof nomorSj !== 'string' || typeof kodeToko !== 'string') return '';
+  const nomor = nomorSj.trim();
+  const kode = kodeToko.trim();
+  if (nomor === '' || kode === '') return '';
+  // Kode toko yang tidak menempel di depan TIDAK dipotong diam-diam: memotong
+  // nomor yang tidak cocok menghasilkan nomor transaksi karangan.
+  if (!nomor.startsWith(kode + ' ')) return '';
+  return nomor.slice(kode.length + 1).trim();
+}
+
+/**
+ * Label revisi untuk satu lembar: `Revisi 1`, `Revisi 2`, atau kosong.
+ *
+ * BEDA dengan `labelRevisi` di `src/lib/nomor.js` API, yang MELEMPAR untuk nilai
+ * asing. Perbedaan itu disengaja: API harus menolak data tidak sah SEBELUM
+ * menulis, sedangkan web hanya menghias layar - satu nilai aneh tidak boleh
+ * menjatuhkan seluruh halaman yang sedang dibaca admin.
+ *
+ * Kertas pertama (basis 0) TIDAK berlabel. Kertas bertuliskan "Revisi 0" membuat
+ * cabang mengira ada dokumen lain yang harus dicari.
+ */
+export function labelRevisi(revisiKe: unknown): string {
+  if (typeof revisiKe !== 'number' || !Number.isInteger(revisiKe) || revisiKe < 1) return '';
+  return 'Revisi ' + String(revisiKe);
+}
+
+/**
+ * Ringkasan lembar untuk kartu daftar: berapa kertas aktif, revisi tertinggi,
+ * dan nomor kertas aktif pertama.
+ *
+ * Hanya lembar AKTIF yang dihitung. Lembar BATAL sudah digantikan dan lembar
+ * HILANG tidak lagi sah dipegang supir; menghitungnya membuat kartu menampilkan
+ * "+3 lembar" padahal yang berlaku hanya satu.
+ */
+export function ringkasLembar(lembar: unknown): {
+  jumlahAktif: number;
+  revisiMaks: number;
+  nomorPertama: string;
+} {
+  const daftar = Array.isArray(lembar) ? lembar : [];
+  const aktif = daftar.filter((l) => l && typeof l === 'object' && l.status === 'AKTIF');
+
+  let revisiMaks = 0;
+  for (const l of aktif) {
+    const r = (l as { revisi_ke?: unknown }).revisi_ke;
+    if (typeof r === 'number' && Number.isInteger(r) && r > revisiMaks) revisiMaks = r;
+  }
+
+  // Nomor diambil dari lembar ber-`urutan` TERKECIL, bukan elemen pertama larik:
+  // urutan kiriman server tidak dijamin, dan nomor kertas BATAL tidak boleh
+  // menjadi nomor yang ditampilkan.
+  let pertama: { urutan: number; nomor: string } | null = null;
+  for (const l of aktif) {
+    const urutan = (l as { urutan?: unknown }).urutan;
+    const nomor = (l as { nomor_sj?: unknown }).nomor_sj;
+    if (typeof urutan !== 'number' || !Number.isFinite(urutan)) continue;
+    if (typeof nomor !== 'string') continue;
+    if (pertama === null || urutan < pertama.urutan) {
+      pertama = { urutan, nomor };
+    }
+  }
+
+  return {
+    jumlahAktif: aktif.length,
+    revisiMaks,
+    nomorPertama: pertama ? pertama.nomor.trim() : '',
+  };
 }
 
 /**
@@ -384,11 +496,21 @@ export function tambalStatus<T extends { id: string; status: string }>(
   });
 }
 
-/** Nomor dokumen satu order, sebagaimana dilaporkan server. */
+/**
+ * Nomor surat jalan satu order, sebagaimana dilaporkan server.
+ *
+ * `nomorFaktur` TIDAK ada di sini dan tidak akan pernah ada: faktur resmi
+ * dikeluarkan iPOS di komputer lain, dan web hanya mencetak surat jalan.
+ * Membiarkan field itu bertipe string kosong berarti layar punya tempat untuk
+ * nomor yang tidak pernah terbit.
+ *
+ * `revisiKe` dan `jumlahLembar` melengkapi nomor: satu order bisa dipecah
+ * menjadi beberapa kertas, dan tiap kertas bisa terbit ulang sendiri-sendiri.
+ */
 export interface DokumenServer {
   nomorSj: string;
-  nomorFaktur: string;
   revisiKe: number | null;
+  jumlahLembar: number;
 }
 
 /**
@@ -425,8 +547,6 @@ export function tambalDokumen<T extends DokumenServer & { id: string }>(
   const asli: T[] = Array.isArray(daftar) ? daftar : [];
 
   const nomorSj = typeof dokumen?.nomorSj === 'string' ? dokumen.nomorSj.trim() : '';
-  const nomorFaktur =
-    typeof dokumen?.nomorFaktur === 'string' ? dokumen.nomorFaktur.trim() : '';
   // Revisi yang tidak terbaca sebagai angka disimpan sebagai null, bukan 0:
   // "revisi 0" tidak pernah ada, dan angka palsu di layar lebih menyesatkan
   // daripada tanda "-" yang jujur.
@@ -434,12 +554,21 @@ export function tambalDokumen<T extends DokumenServer & { id: string }>(
     typeof dokumen?.revisiKe === 'number' && Number.isFinite(dokumen.revisiKe)
       ? dokumen.revisiKe
       : null;
+  // Jumlah lembar menentukan apakah kartu menulis "+2 lembar". Angka karangan di
+  // sini membuat admin mencari kertas yang tidak ada, jadi nilai tak terbaca
+  // jatuh ke 0 - yang berarti "tidak diketahui", bukan "satu".
+  const jumlahLembar =
+    typeof dokumen?.jumlahLembar === 'number' &&
+    Number.isInteger(dokumen.jumlahLembar) &&
+    dokumen.jumlahLembar > 0
+      ? dokumen.jumlahLembar
+      : 0;
 
   return asli.map((baris) => {
     // API bisa mengembalikan elemen kosong. Satu elemen null tidak boleh
     // menjatuhkan seluruh daftar, dan elemen itu dipertahankan apa adanya.
     if (!baris || typeof baris !== 'object') return baris;
-    return baris.id === id ? { ...baris, nomorSj, nomorFaktur, revisiKe } : baris;
+    return baris.id === id ? { ...baris, nomorSj, revisiKe, jumlahLembar } : baris;
   });
 }
 

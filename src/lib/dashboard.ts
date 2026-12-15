@@ -96,6 +96,46 @@ export function selisihTerpotong(
 }
 
 /**
+ * Badge ringkas jumlah kertas surat jalan pada satu baris pengiriman.
+ *
+ * Kenapa di sini, bukan di JSX: keputusan bercabang di dalam komponen tidak
+ * bisa diuji tanpa merender seluruh halaman, dan itulah kelas cacat yang
+ * berulang di proyek ini. Fungsi ini murni supaya bisa diuji langsung.
+ *
+ * Aturan, semuanya disengaja:
+ *
+ *  - `revisi_maks` (basis 0) MENANG atas jumlah lembar. Kertas yang pernah
+ *    terbit ulang adalah hal yang paling perlu diketahui admin: nomornya
+ *    berubah, dan kertas lama sudah tidak berlaku.
+ *  - Tanpa revisi dan hanya SATU lembar, badge kosong. Satu kertas adalah
+ *    keadaan normal; menuliskannya di setiap kartu hanya menambah kebisingan.
+ *  - Nilai yang tidak terbaca menghasilkan badge kosong, BUKAN angka karangan.
+ *    `'3'` bukan angka: mencetak "+3 lembar" dari string berarti badge
+ *    mengklaim sesuatu yang tidak pernah dikatakan server.
+ *  - Field lama `revisi_aktif` tidak dibaca sama sekali. Server sudah tidak
+ *    mengirimnya; membacanya akan membuat badge tampak benar karena kebetulan
+ *    ada angka lain di baris yang sama.
+ */
+export function badgePengiriman(baris: unknown): string {
+  if (!baris || typeof baris !== 'object') return '';
+  const r = baris as { jumlah_lembar?: unknown; revisi_maks?: unknown };
+
+  const revisi = r.revisi_maks;
+  // `revisi_maks` yang terbaca sebagai bilangan bulat >= 0 berarti kertas ini
+  // pernah terbit ulang. `null` (belum ada lembar aktif) BUKAN revisi.
+  if (typeof revisi === 'number' && Number.isInteger(revisi) && revisi > 0) {
+    return 'revisi ' + revisi;
+  }
+
+  const jumlah = r.jumlah_lembar;
+  if (typeof jumlah === 'number' && Number.isInteger(jumlah) && jumlah > 1) {
+    return '+' + jumlah + ' lembar';
+  }
+
+  return '';
+}
+
+/**
  * Nilai yang dikirim saat menyimpan pengaturan dashboard.
  *
  * Selalu lewat `rapikanPreferensiKlien`: tab wajib dikeluarkan dari daftar

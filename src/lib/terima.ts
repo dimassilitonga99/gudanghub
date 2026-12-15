@@ -67,7 +67,24 @@ export interface DataTerima {
     jumlahKoli: number | null;
     berangkatAt: string | null;
   };
-  dokumen: { revisiKe: number; nomorSj: string; nomorFaktur: string } | null;
+  /**
+   * Lembar surat jalan yang dipindai QR-nya. `null` hanya untuk data lama
+   * sebelum fase lembar; server sekarang SELALU mengirim lembar karena token
+   * terikat pada satu kertas.
+   *
+   * Bentuknya objek tunggal, bukan larik: satu QR membuka satu kertas, dan
+   * halaman ini hanya boleh menerima barang yang tercetak di kertas itu.
+   */
+  lembar: {
+    id: number;
+    urutan: number;
+    /** Basis 0: kertas pertama = 0, jadi label "Revisi 1" baru muncul saat >= 1. */
+    revisiKe: number;
+    nomorSj: string;
+    nomorTransaksi: string;
+    kodeToko: string;
+    tanggal: string;
+  } | null;
   baris: BarisSuratTerima[];
   ttd: TtdServerTerima[];
   cek: CekServerTerima[];
@@ -130,17 +147,17 @@ export const PERAN_TTD_TERIMA = ['SUPIR', 'PENERIMA'] as const;
  * Kenapa BUKAN field lain di `DataTerima`:
  *
  * - `order.status` selalu `SHIPPED` selama halaman ini bisa dipakai; rute buka
- *   menolak token bila status bukan `SHIPPED` (`pengiriman.js` baris
- *   2198-2207), dan satu-satunya perubahan berikutnya adalah penerimaan final
- *   yang langsung mengganti layar dengan "selesai".
- * - `dokumen.revisiKe` berubah saat admin menerbitkan revisi, tetapi
+ *   menolak token bila status bukan `SHIPPED`, dan satu-satunya perubahan
+ *   berikutnya adalah penerimaan final yang langsung mengganti layar dengan
+ *   "selesai".
+ * - `lembar.revisiKe` berubah saat admin menerbitkan ulang kertas itu, tetapi
  *   pemeriksaan penerimaan TIDAK terikat pada revisi: baris `pengiriman_cek`
- *   tahap PENERIMA disimpan dengan `revisi_id` NULL (`pengiriman.js` baris
- *   2547-2553; nilai `NULL`-nya di baris 2551). Memakai revisi sebagai kunci
- *   berarti menerbitkan dokumen baru menghapus hasil periksa barang yang sudah
- *   diketik cabang, padahal barang fisiknya tidak berubah.
- * - `cek` hanya ditulis saat penerimaan final (`pengiriman.js` baris 2541-2553),
- *   yaitu tepat sebelum halaman berganti ke layar "selesai".
+ *   tahap PENERIMA disimpan dengan `lembar_id` kertas yang dipegang, bukan
+ *   `revisi_ke`. Memakai nomor revisi sebagai kunci berarti menerbitkan kertas
+ *   baru menghapus hasil periksa barang yang sudah diketik cabang, padahal
+ *   barang fisiknya tidak berubah.
+ * - `cek` hanya ditulis saat penerimaan final, yaitu tepat sebelum halaman
+ *   berganti ke layar "selesai".
  * - `baris` hanya berubah bila susunan barangnya berubah, dan itulah satu-satunya
  *   perubahan bentuk yang memang menuntut isian baru.
  *
