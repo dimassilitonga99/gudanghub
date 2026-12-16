@@ -10,14 +10,20 @@ Seluruh rantai pengiriman digital **sudah selesai, teruji, ter-commit,
 ter-push, dan ter-deploy ke produksi**. Tidak ada pekerjaan setengah jadi dan
 tidak ada perubahan belum-commit di ketiga repo.
 
-| Repo | Path | Branch | HEAD | Deploy |
-|---|---|---|---|---|
-| web | `C:\Users\kassa\gudanghub` | `main` | `7a1b169` | Cloudflare Pages `https://gudanghub.pages.dev` |
-| API | `C:\Users\kassa\Documents\gudanghub-api` | `main` | `04a8ad0` | Vercel `https://gudanghub-api-rosy.vercel.app/api` |
-| Worker | `C:\Users\kassa\Documents\cf-workers\gudanghub-proxy` | `master` | `0a55f98` | `https://gudanghub-api-proxy.silitongadimas.workers.dev` |
+| Repo | Path | Branch | Deploy |
+|---|---|---|---|
+| web | `C:\Users\kassa\gudanghub` | `main` | Cloudflare Pages `https://gudanghub.pages.dev` |
+| API | `C:\Users\kassa\Documents\gudanghub-api` | `main` | Vercel `https://gudanghub-api-rosy.vercel.app/api` |
+| Worker | `C:\Users\kassa\Documents\cf-workers\gudanghub-proxy` | `master` | `https://gudanghub-api-proxy.silitongadimas.workers.dev` |
 
-Ketiga HEAD sudah sama dengan `origin`. Migrasi `db/migrasi-fase4.sql` sudah
-diterapkan ke schema `public` produksi.
+JANGAN percaya nomor commit yang tertulis di dokumen mana pun (termasuk dokumen
+ini) - nomor selalu basi. Selalu jalankan `git log --oneline -3` dan
+`git status` di tiap repo untuk keadaan sebenarnya.
+
+Keadaan per 2026-12-16: fitur surat jalan per lembar sudah ter-deploy, dan di
+atasnya ada satu commit `docs:` berisi dokumen serah-terima ini yang **belum
+di-push**. Migrasi `db/migrasi-fase4.sql` sudah diterapkan ke schema `public`
+produksi.
 
 **JEBAKAN**: `C:\Users\kassa\Documents\gudanghub` juga ada - direktori LAIN,
 salah sasaran. Selalu pakai `C:\Users\kassa\gudanghub`.
@@ -120,6 +126,17 @@ $env:JWT_SECRET = (Get-Content .env | Where-Object { $_ -match '^JWT_SECRET=' })
 
 ## 8. Jebakan lingkungan
 
+- **Codex CLI di mesin ini TIDAK BISA memakai sandbox.** Windows 10 build 17763
+  (`MXC availability: false`, `Windows sandbox selection: disabled`), akibatnya
+  mode `read-only` MAUPUN `workspace-write` menolak SEMUA perintah shell
+  ("blocked by policy") sehingga agent tidak bisa membaca berkas apa pun.
+  Satu-satunya cara yang bekerja:
+  `codex exec -C C:\Users\kassa\gudanghub --add-dir C:\Users\kassa\Documents\gudanghub-api --add-dir C:\Users\kassa\Documents\cf-workers\gudanghub-proxy --dangerously-bypass-approvals-and-sandbox "<prompt>"`.
+  Karena itu aturan izin commit/push di AGENTS.md WAJIB dipatuhi manual - tidak
+  ada sandbox yang menahan agent.
+- Tiga repo berada di tiga direktori berbeda. Codex hanya menganggap SATU
+  direktori sebagai workspace; dua lainnya wajib lewat `--add-dir` atau agent
+  tidak bisa menulis ke sana.
 - Shell hanya PowerShell (tidak ada bash). Jangan memipa proses panjang lewat
   `Select-Object`; jangan pakai `node -e` (backtick/kutip merusak perintah) -
   tulis berkas skrip.
