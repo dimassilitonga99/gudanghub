@@ -5,7 +5,7 @@ import { orders as ordersApi } from '@/lib/api';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
 import { SETTINGS, KELAS_BADGE, getStatusInfo, type Order } from '@/lib/config';
 import { STATUS_PENGIRIMAN, LABEL_STATUS, TAHAP_TAB, perluTindakan, type StatusPengiriman } from '@/lib/pengiriman';
-import { formatRupiah, formatWita, parseAnyDate, cn, cabangMilikSaya, witaDayRange, todayWita } from '@/lib/utils';
+import { formatHargaOrder, totalItemBerharga, formatWita, parseAnyDate, cn, cabangMilikSaya, witaDayRange, todayWita } from '@/lib/utils';
 import { KUNCI } from '@/lib/data-cache';
 import { useResource } from '@/lib/use-resource';
 import { keadaanLaporan, headerSudahSiap, saringOrder } from '@/lib/laporan';
@@ -21,7 +21,7 @@ interface DetailItem {
   KODE_BARANG?: string;
   QTY?: number | string;
   SATUAN?: string;
-  HARGA_SATUAN?: number | string;
+  HARGA_SATUAN?: number | string | null;
   ITEM_STATUS?: string;
   REASON?: string;
 }
@@ -77,11 +77,11 @@ function rekapKelompok(orders: Order[]) {
   return hasil;
 }
 
-function calcTotal(order: Order): number {
+function calcTotal(order: Order) {
   const details = (order.DETAIL as DetailItem[] | undefined) || [];
-  return details
+  return totalItemBerharga(details
     .filter((d) => String(d.ITEM_STATUS || 'APPROVED').toUpperCase() === 'APPROVED')
-    .reduce((s, d) => s + (Number(d.QTY) || 0) * (Number(d.HARGA_SATUAN) || 0), 0);
+    .map(d => ({ qty: d.QTY ?? 0, harga: d.HARGA_SATUAN })));
 }
 
 function formatDateOnly(value: string | undefined | null): string {
@@ -669,7 +669,7 @@ export default function Laporan() {
                       const status = String(order.STATUS || 'PENDING').toUpperCase();
                       const branch = cabangById(cabangMap, order.ID_CABANG) || { pic: '-' };
                       const itemCount = (order.DETAIL as DetailItem[] | undefined)?.length || 0;
-                      const total = calcTotal(order);
+                      const { total, parsial } = calcTotal(order);
                       // Label, ikon, dan warna status diambil dari satu sumber
                       // (getStatusInfo) supaya tidak ada lagi cabang `else` yang
                       // menebak status tak dikenal sebagai "Tertunda".
@@ -698,7 +698,8 @@ export default function Laporan() {
                           </td>
                           <td className="px-3.5 py-3 text-right tabular-nums">{itemCount}</td>
                           <td className="px-3.5 py-3 text-right font-bold text-primary tabular-nums">
-                            {formatRupiah(total)}
+                             {parsial && <span className="block text-xs font-normal">Item berharga</span>}
+                             {formatHargaOrder(total)}
                           </td>
                         </tr>
                       );

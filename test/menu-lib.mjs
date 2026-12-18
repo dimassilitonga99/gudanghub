@@ -38,9 +38,9 @@ const tes = (nama, fn) => {
 
 const PERAN = ['admin', 'cabang', 'picker', 'checker'];
 
-tes('menu Katalog iPos tersedia hanya untuk admin dan cabang', () => {
+tes('menu Katalog iPos terpisah hanya untuk admin', () => {
   const punyaKatalog = (peran) => m.itemMenuUntukPeran(peran).some(item => item.to === '/katalog-ipos');
-  assert.deepEqual(PERAN.filter(punyaKatalog), ['admin', 'cabang']);
+  assert.deepEqual(PERAN.filter(punyaKatalog), ['admin']);
 });
 
 // ---------------------------------------------------------------------------

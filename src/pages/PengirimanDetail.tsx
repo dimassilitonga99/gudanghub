@@ -46,7 +46,7 @@ import {
   lembarUntukDiperiksa,
   perluIsiUlang,
 } from '@/lib/pengiriman-detail';
-import { cn, formatWita, formatRupiah } from '@/lib/utils';
+import { cn, formatWita, formatHargaOrder } from '@/lib/utils';
 import { toastError, toastSuccess } from '@/lib/toast';
 import { useDialog } from '@/lib/dialog';
 import { Icon } from '@/components/ui/icon';
@@ -170,8 +170,9 @@ interface DetailPengiriman {
     nama: string;
     qty: number;
     satuan: string;
-    harga: number;
-    subtotal: number;
+    harga: number | null;
+    subtotal: number | null;
+    sumberKatalog?: 'toko' | 'cp' | null;
     originalQty: number | null;
     reason: string;
     catatan: string;
@@ -1029,6 +1030,7 @@ export default function PengirimanDetail() {
     if (!data) return;
     const baris = data.item
       .map((it) => {
+        if (it.sumberKatalog) return null;
         const k = koreksiBaris[it.id];
         if (!k) return null;
         if (k.stokSesudah === '' || !Number.isFinite(Number(k.stokSesudah))) return null;
@@ -2123,6 +2125,9 @@ export default function PengirimanDetail() {
                     dibiarkan kosong tidak ikut diajukan.
                   </p>
                   {data.item.map((it) => {
+                    if (it.sumberKatalog) return (
+                      <p key={it.id} className="text-xs">{it.kodeBarang} - {it.nama}: koreksi stok di iPos {it.sumberKatalog === 'cp' ? 'Central Perabot' : 'toko'}.</p>
+                    );
                     const k = koreksiBaris[it.id] || { stokSesudah: '', alasan: '' };
                     const ubah = (patch: Partial<typeof k>) =>
                       setKoreksiBaris((s) => ({ ...s, [it.id]: { ...k, ...patch } }));
@@ -2147,14 +2152,14 @@ export default function PengirimanDetail() {
                       </div>
                     );
                   })}
-                  <Button
+                  {data.item.some(it => !it.sumberKatalog) && <Button
                     size="sm"
                     disabled={sedangProses.has('koreksi')}
                     onClick={() => void aksiAjukanKoreksi()}
                   >
                     <Icon name="pencil" size={14} className="mr-1.5" />
                     Ajukan Koreksi Stok
-                  </Button>
+                  </Button>}
                 </div>
               )}
 
@@ -2616,8 +2621,8 @@ export default function PengirimanDetail() {
                     <td className="py-1.5 pr-2">
                       {it.qty} {it.satuan}
                     </td>
-                    <td className="py-1.5 pr-2">{formatRupiah(it.harga)}</td>
-                    <td className="py-1.5 pr-2">{formatRupiah(it.subtotal)}</td>
+                     <td className="py-1.5 pr-2">{formatHargaOrder(it.harga)}</td>
+                     <td className="py-1.5 pr-2">{formatHargaOrder(it.subtotal)}</td>
                     <td className="py-1.5 text-xs text-muted-foreground">
                       {l
                         ? [

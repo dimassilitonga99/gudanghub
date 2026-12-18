@@ -33,6 +33,7 @@ function Protected({ children, roles }: { children: React.ReactNode; roles?: str
 }
 
 export default function App() {
+  const { session } = useAuth();
   return (
     <Routes>
       <Route path={ROUTES.landing} element={<Landing />} />
@@ -52,7 +53,7 @@ export default function App() {
         element={
           <Protected roles={['admin', 'cabang']}>
             <AppShell>
-              <Order />
+              <Order key={JSON.stringify([session?.username, session?.idCabang, session?.role, session?.loginAt])} />
             </AppShell>
           </Protected>
         }
@@ -121,9 +122,9 @@ export default function App() {
         path={ROUTES.katalogIpos}
         element={
           <Protected roles={['admin', 'cabang']}>
-            <AppShell>
-              <KatalogIpos />
-            </AppShell>
+            {session?.role === 'cabang'
+              ? <Navigate to={ROUTES.order} replace />
+              : <AppShell><KatalogIpos /></AppShell>}
           </Protected>
         }
       />

@@ -8,6 +8,7 @@ export interface ApiResult<T = unknown> {
   status: 'ok' | 'error';
   message?: string;
   code?: string;
+  hppTerbaru?: { kode: string; harga: number | null }[];
   data?: T;
   // Kunci tingkat atas yang dikirim backend di luar `data`. Worker meneruskan
   // seluruh payload apa adanya (`teruskanPayload`), jadi kunci ini benar-benar
@@ -682,6 +683,7 @@ export const auth = {
 };
 
 export type JenisKatalogIpos = 'toko' | 'cp';
+export type StatusKatalogToko = 'ada' | 'belum_ada' | 'perlu_cek' | 'belum_bisa_cek';
 
 export interface HalamanKatalogIpos {
   items: {
@@ -692,17 +694,21 @@ export interface HalamanKatalogIpos {
     stok: number | null;
     harga: number | null;
     harga2: number | null;
+    hpp?: number | null;
+    stokToko?: number | null;
+    statusToko?: StatusKatalogToko;
   }[];
   cabangId: string | null;
   nama: string;
   tersinkronAt: string | null;
+  tokoTersinkronAt?: string | null;
   basi: boolean;
   adaLagi: boolean;
 }
 
 export const katalogIpos = {
-  get(params: { jenis: JenisKatalogIpos; cabangId?: string; q: string; halaman: number }) {
-    return callApi('getKatalogIpos', params, {
+  get({ order, ...params }: { jenis: JenisKatalogIpos; cabangId?: string; q: string; halaman: number; order?: boolean }) {
+    return callApi('getKatalogIpos', { ...params, ...(order ? { order: 1 } : {}) }, {
       cache: false, dedupe: false, timeout: 15_000, maxRetries: 1,
     }) as Promise<ApiResult<HalamanKatalogIpos>>;
   },

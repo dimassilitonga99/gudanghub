@@ -388,7 +388,8 @@ export interface DetailItem {
   QTY?: number | string;
   ORIGINAL_QTY?: number | string;
   SATUAN?: string;
-  HARGA_SATUAN?: number | string;
+  HARGA_SATUAN?: number | string | null;
+  SUMBER_KATALOG?: 'toko' | 'cp' | null;
   ITEM_STATUS?: string;
   REASON?: string;
   STOK_GUDANG?: number | string;

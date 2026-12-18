@@ -523,3 +523,21 @@ export async function downloadJpgPages(
     if (i < total - 1) await new Promise((r) => setTimeout(r, 600));
   }
 }
+
+export function totalItemBerharga(items: { qty: number | string; harga?: number | string | null }[]) {
+  let total: number | null = items.length ? null : 0;
+  let parsial = false;
+  for (const { qty, harga } of items) {
+    if (harga === null) {
+      parsial = true;
+    } else {
+      total = (total ?? 0) + (Number(qty) || 0) * (Number(harga) || 0);
+    }
+  }
+  return { total, parsial };
+}
+
+export function formatHargaOrder(harga: number | string | null | undefined): string {
+  if (harga === null) return '–';
+  return 'Rp ' + (Number(harga) || 0).toLocaleString('id-ID', { maximumFractionDigits: 12 });
+}

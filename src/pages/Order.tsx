@@ -5,7 +5,8 @@ import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
 import { toastError, toastSuccess } from '@/lib/toast';
 
-import { katalog as katalogApi, orders as ordersApi, cart as cartApi, scan as scanApi, callApi, subscribeCatalog } from '@/lib/api';
+import { katalog as katalogApi, orders as ordersApi, cart as cartApi, scan as scanApi, callApi, subscribeCatalog, type JenisKatalogIpos } from '@/lib/api';
+import { KatalogUntukOrder, type ItemKatalogIpos } from './KatalogIpos';
 import { useAuth } from '@/context/AuthContext';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
 import {
@@ -22,6 +23,8 @@ import {
 import {
   cn,
   formatRupiah,
+  formatHargaOrder,
+  totalItemBerharga,
   formatWita,
   parseAnyDate,
   getSequentialNumber,
@@ -59,12 +62,17 @@ interface CartItem {
   kategori: string;
   qty: number;
   satuan: string;
-  harga: number;
+  harga: number | null;
   stokSistem: number | '';
   stokGudang: number | '';
   stokToko: number | '';
   isManual?: boolean;
   catatanItem?: string;
+  sumberKatalog?: JenisKatalogIpos;
+  cabangKatalog?: string;
+  stokTokoReferensi?: number;
+  stokTokoDicekAt?: string;
+  stokTokoDiisi?: boolean;
 }
 
 // Kompres foto (maks sisi maxSide, JPEG) agar ringan dikirim ke OCR.
@@ -134,30 +142,38 @@ function cartStorageKey(username: string): string {
   return u ? `${CART_STORAGE_KEY}_${u}` : CART_STORAGE_KEY;
 }
 
-function loadCartLocal(username: string): Record<string, CartItem> {
+function bacaKeranjang(raw: string, cabang: string): Record<string, CartItem> {
   try {
-    const raw = localStorage.getItem(cartStorageKey(username));
-    if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, CartItem>;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     const out: Record<string, CartItem> = {};
     for (const [k, v] of Object.entries(parsed)) {
       if (!v || typeof v !== 'object') continue;
+      if (v.sumberKatalog && v.cabangKatalog !== cabang) continue;
       out[k] = {
+        ...v,
         kode: String(v.kode || k),
         nama: String(v.nama || ''),
         kategori: String(v.kategori || ''),
         qty: Math.max(1, toInt(v.qty) || 1),
         satuan: String(v.satuan || 'PCS'),
-        harga: Number(v.harga) || 0,
-        stokSistem: v.stokSistem !== undefined && v.stokSistem !== '' ? toInt(v.stokSistem) : '',
-        stokGudang: v.stokGudang !== undefined && v.stokGudang !== '' ? toInt(v.stokGudang) : '',
-        stokToko: v.stokToko !== undefined && v.stokToko !== '' ? toInt(v.stokToko) : '',
+        harga: v.sumberKatalog === 'cp' || v.harga === null ? null : Number(v.harga) || 0,
+        stokSistem: isEmpty(v.stokSistem) ? '' : toInt(v.stokSistem),
+        stokGudang: isEmpty(v.stokGudang) ? '' : toInt(v.stokGudang),
+        stokToko: isEmpty(v.stokToko) ? '' : toInt(v.stokToko),
         isManual: Boolean(v.isManual),
         catatanItem: String(v.catatanItem || ''),
       };
     }
     return out;
+  } catch {
+    return {};
+  }
+}
+
+function loadCartLocal(username: string, cabang: string): Record<string, CartItem> {
+  try {
+    return bacaKeranjang(localStorage.getItem(cartStorageKey(username)) || '{}', cabang);
   } catch {
     return {};
   }
@@ -765,11 +781,11 @@ function CartSheet({
     if (items.length === 0) setCartNote('');
   }, [items.length]);
 
-  const gudangMissing = items.filter((i) => !i.isManual && isEmpty(i.stokGudang)).length;
-  const tokoMissing = items.filter((i) => !i.isManual && isEmpty(i.stokToko)).length;
+  const gudangMissing = items.filter((i) => !i.isManual && i.sumberKatalog !== 'cp' && isEmpty(i.stokGudang)).length;
+  const tokoMissing = items.filter((i) => !i.isManual && i.sumberKatalog !== 'cp' && isEmpty(i.stokToko)).length;
   const valid = items.length > 0 && gudangMissing === 0 && tokoMissing === 0;
 
-  const total = items.reduce((s, i) => s + i.qty * i.harga, 0);
+  const { total, parsial } = totalItemBerharga(items);
   const totalQty = items.reduce((s, i) => s + i.qty, 0);
 
   useEffect(() => {
@@ -849,10 +865,11 @@ function CartSheet({
                       )}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                      {item.kode}
+                      {item.kode}{item.sumberKatalog && ` · ${namaSumber(item.sumberKatalog)}`}
                       {!item.isManual && (
                         <span className={cn('rounded-full px-1.5 py-0.5 font-bold', stokSistemCls)}>
-                          {stokSistem === '' || stokSistem === 0 ? 'Habis' : `Stok Sistem: ${stokSistem}`}
+                          {stokSistem === '' && item.sumberKatalog ? 'Stok toko: –'
+                            : stokSistem === '' || stokSistem === 0 ? 'Habis' : `Stok Sistem: ${stokSistem}`}
                         </span>
                       )}
                     </div>
@@ -872,20 +889,20 @@ function CartSheet({
                           <Icon name="plus" size={12} />
                         </Button>
                       </div>
-                      <select
+                      <select disabled={Boolean(item.sumberKatalog)}
                         value={item.satuan}
                         onChange={(e) => onSetSatuan(key, e.target.value)}
                         className="h-7 rounded-md border border-input bg-background px-1 text-xs"
                       >
-                        {SATUAN_OPTIONS.map((s) => (
+                        {(item.sumberKatalog ? [item.satuan] : SATUAN_OPTIONS).map((s) => (
                           <option key={s} value={s}>
                             {s}
                           </option>
                         ))}
                       </select>
-                      <span className="text-xs text-muted-foreground">× {formatRupiah(item.harga)}</span>
+                      <span className="text-xs text-muted-foreground">× {formatHargaOrder(item.harga)}</span>
                       <span className="text-xs">=</span>
-                      <span className="text-sm font-bold">{formatRupiah(item.qty * item.harga)}</span>
+                      <span className="text-sm font-bold">{formatHargaOrder(item.harga === null ? null : item.qty * item.harga)}</span>
                     </div>
 
                     {noteVisible && (
@@ -914,7 +931,7 @@ function CartSheet({
                       <label
                         className={cn(
                           'flex items-center gap-1 rounded-lg border border-border bg-background px-2 py-1',
-                          isEmpty(item.stokGudang) && 'border-danger/50',
+                          item.sumberKatalog !== 'cp' && isEmpty(item.stokGudang) && 'border-danger/50',
                         )}
                         title="Stok Gudang"
                       >
@@ -933,7 +950,7 @@ function CartSheet({
                       <label
                         className={cn(
                           'flex items-center gap-1 rounded-lg border border-border bg-background px-2 py-1',
-                          isEmpty(item.stokToko) && 'border-danger/50',
+                          item.sumberKatalog !== 'cp' && isEmpty(item.stokToko) && 'border-danger/50',
                         )}
                         title="Stok Toko"
                       >
@@ -991,8 +1008,8 @@ function CartSheet({
             <span className="font-semibold">{totalQty} item</span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-sm text-muted-foreground">Total Order</span>
-            <span className="text-lg font-bold text-brand">{formatRupiah(total)}</span>
+            <span className="text-sm text-muted-foreground">{parsial ? 'Total item berharga' : 'Total Order'}</span>
+            <span className="text-lg font-bold text-brand">{formatHargaOrder(total)}</span>
           </div>
           <Textarea
             value={cartNote}
@@ -1134,6 +1151,7 @@ function PreOrderDialog({
   const cabang = cabangById(cabangMap, branchId) || { nama: '-', pic: '-' };
   const pic = String(cabang.pic || 'SUPERVISOR').toUpperCase();
   const tgl = formatTanggalCetak(tanggalOrder);
+  const ringkasanHarga = totalItemBerharga(items);
 
   return (
     <>
@@ -1156,6 +1174,17 @@ function PreOrderDialog({
         </DialogHeader>
 
         <div className="p-4">
+          {items.some(i => i.sumberKatalog) && (
+            <div className="mb-4 space-y-1 rounded-lg border bg-background p-3 text-sm">
+              {items.map((i, idx) => (
+                <div key={`${i.kode}-${idx}`} className="flex flex-wrap justify-between gap-x-4">
+                  <span>{i.nama} · {namaSumber(i.sumberKatalog)}</span>
+                  <span>{i.qty} × {formatHargaOrder(i.harga)} = {formatHargaOrder(i.harga === null ? null : i.qty * i.harga)}</span>
+                </div>
+              ))}
+              <p className="font-semibold">{ringkasanHarga.parsial ? 'Total item berharga' : 'Total Order'}: {formatHargaOrder(ringkasanHarga.total)}</p>
+            </div>
+          )}
           <div className="mb-4 grid grid-cols-1 gap-4 rounded-xl border border-border bg-background p-4 sm:grid-cols-2">
             <div className="space-y-2">
               <label className="flex items-center gap-1 text-xs font-bold uppercase tracking-wide text-brand">
@@ -1315,9 +1344,10 @@ function PreOrderDialog({
                       {pageItems.map((item, idx) => {
                         const qty = item.qty;
                         const sat = String(item.satuan || 'PCS').toUpperCase();
-                        const stokS = item.stokSistem === '' ? '0' : String(item.stokSistem);
-                        const stokG = item.stokGudang === '' ? '0' : String(item.stokGudang);
-                        const stokR = item.stokToko === '' ? '0' : String(item.stokToko);
+                        const kosong = item.sumberKatalog ? '–' : '0';
+                        const stokS = item.stokSistem === '' ? kosong : String(item.stokSistem);
+                        const stokG = item.stokGudang === '' ? kosong : String(item.stokGudang);
+                        const stokR = item.stokToko === '' ? kosong : String(item.stokToko);
                         const jenis = String(item.kategori || '-').toUpperCase();
                         const cell = {
                           padding: '5px 4px',
@@ -1449,6 +1479,7 @@ function buildOptimisticOrder(
       QTY: i.qty,
       SATUAN: i.satuan,
       HARGA_SATUAN: i.harga,
+      SUMBER_KATALOG: i.sumberKatalog,
       ITEM_STATUS: 'APPROVED',
       ORIGINAL_QTY: i.qty,
       STOK_GUDANG: i.stokGudang,
@@ -1720,7 +1751,7 @@ function HistoryTab({
             const info = getStatusInfo(st);
             const details: DetailItem[] = (o.DETAIL as DetailItem[] | undefined) || [];
             const approved = details.filter((d) => String(d.ITEM_STATUS || 'APPROVED').toUpperCase() === 'APPROVED');
-            const totalHarga = approved.reduce((s, d) => s + (Number(d.QTY) || 0) * (Number(d.HARGA_SATUAN) || 0), 0);
+            const { total: totalHarga, parsial } = totalItemBerharga(approved.map(d => ({ qty: d.QTY ?? 0, harga: d.HARGA_SATUAN })));
             const catatanClean = cleanCatatan(o.CATATAN);
             return (
               <Card key={String(o.ORDER_ID)}>
@@ -1747,6 +1778,7 @@ function HistoryTab({
                         ? details.slice(0, 3).map((d, di) => (
                             <span key={`${String(d.KODE_BARANG)}-${di}`}>
                               {displayKode(d.KODE_BARANG)} × {d.QTY}
+                              {d.SUMBER_KATALOG && ` (${namaSumber(d.SUMBER_KATALOG)}: ${formatHargaOrder(d.HARGA_SATUAN)})`}
                               {d.CATATAN_ITEM && (
                                 <span className="italic text-danger"> ({d.CATATAN_ITEM})</span>
                               )}
@@ -1757,8 +1789,8 @@ function HistoryTab({
                       {details.length > 3 && <span className="text-muted-foreground">+{details.length - 3} lagi</span>}
                     </span>
                   </div>
-                  {totalHarga > 0 && (
-                    <div className="text-sm font-bold text-brand">Total: {formatRupiah(totalHarga)}</div>
+                  {(parsial || (totalHarga ?? 0) > 0) && (
+                    <div className="text-sm font-bold text-brand">{parsial ? 'Total item berharga' : 'Total'}: {formatHargaOrder(totalHarga)}</div>
                   )}
                   {catatanClean && (
                     <div className="flex items-start gap-1 rounded bg-muted/50 px-2 py-1 text-xs">
@@ -2146,7 +2178,13 @@ function MassOrderTab({
    MAIN PAGE
    ═══════════════════════════════════════════════════════════════════ */
 
-type OrderTab = 'katalog' | 'mass' | 'take' | 'history';
+type OrderTab = 'katalog' | 'cp' | 'mass' | 'take' | 'history';
+
+function namaSumber(sumber?: JenisKatalogIpos) {
+  if (sumber === 'cp') return 'Central Perabot';
+  if (sumber === 'toko') return 'Katalog Toko';
+  return 'katalog lama atau barang manual';
+}
 
 export default function Order() {
   const { session } = useAuth();
@@ -2154,19 +2192,23 @@ export default function Order() {
   const dragTabs = useDragScrollX();
   const cabangMap = useCabangMap();
   const username = session?.username || '';
+  const katalogCabang = session?.role === 'cabang';
   const branchId = String(session?.idCabang || '').trim().toUpperCase();
   const branchPic =
     session?.nama || cabangById(cabangMap, branchId)?.pic || '-';
 
   const [tab, setTab] = useState<OrderTab>(() => {
     const h = window.location.hash.replace('#', '');
-    return h === 'history' || h === 'mass' || h === 'take' ? h : 'katalog';
+    return h === 'history' || h === 'mass' || h === 'take' || (katalogCabang && h === 'cp') ? h : 'katalog';
   });
   const [katalogList, setKatalogList] = useState<Barang[]>([]);
   const [loading, setLoading] = useState(true);
-  const [cart, setCart] = useState<Record<string, CartItem>>(() => loadCartLocal(username));
+  const [cart, setCart] = useState<Record<string, CartItem>>(() => loadCartLocal(username, branchId));
+  const [manualTerbuka, setManualTerbuka] = useState(false);
+  const [editingManual, setEditingManual] = useState<string | null>(null);
+  const [versiKatalog, setVersiKatalog] = useState(0);
   const [cartOpen, setCartOpen] = useState(false);
-  const [preOrder, setPreOrder] = useState<{ items: CartItem[]; catatan: string } | null>(null);
+  const [preOrder, setPreOrder] = useState<{ items: CartItem[]; catatan: string; massal: boolean; clientId: string } | null>(null);
   const [history, setHistory] = useState<Order[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const historyRef = useRef<Order[]>([]);
@@ -2259,17 +2301,12 @@ export default function Order() {
   }, [loadData, loadHistory, session?.refreshToken, session?.token]);
 
   useEffect(() => {
+    let aktif = true;
     void cartApi
       .get(username)
       .then((result) => {
-        if (result.status !== 'ok' || !result.cart) return;
-        let serverCart: Record<string, CartItem> = {};
-        try {
-          const parsed = JSON.parse(String(result.cart)) as Record<string, CartItem>;
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) serverCart = parsed;
-        } catch {
-          return;
-        }
+        if (!aktif || result.status !== 'ok' || !result.cart) return;
+        const serverCart = bacaKeranjang(String(result.cart), branchId);
         const serverKeys = Object.keys(serverCart);
         if (!serverKeys.length) return;
         const localKeys = Object.keys(cartRef.current);
@@ -2288,7 +2325,8 @@ export default function Order() {
       .catch(() => {
         /* abaikan */
       });
-  }, [username, persistCart]);
+    return () => { aktif = false; };
+  }, [username, branchId, persistCart]);
 
   useEffect(() => {
     return () => {
@@ -2298,7 +2336,7 @@ export default function Order() {
 
   const cartItems = useMemo(() => Object.values(cart), [cart]);
   const cartCount = cartItems.reduce((s, i) => s + i.qty, 0);
-  const cartTotal = cartItems.reduce((s, i) => s + i.qty * i.harga, 0);
+  const cartTotal = totalItemBerharga(cartItems);
 
   /* ── KATALOG ACTIONS ─────────────────────────────────────────────── */
 
@@ -2321,6 +2359,36 @@ export default function Order() {
       },
     });
     if (!existing) toastSuccess('Ditambah ke keranjang.', { duration: 1500 });
+  };
+
+  const tambahIpos = (sumber: JenisKatalogIpos, item: ItemKatalogIpos, waktuToko: string | null) => {
+    const kode = item.kode.trim().toUpperCase();
+    const key = `${sumber}:${kode}`;
+    const next = cartRef.current;
+    const bedaSumber = Object.entries(next).find(([k, i]) => k !== key && i.kode.trim().toUpperCase() === kode);
+    if (bedaSumber) {
+      toast.warning(`${kode} sudah dipilih dari ${namaSumber(bedaSumber[1].sumberKatalog)}. Ubah jumlah atau hapus baris itu dahulu.`);
+      return;
+    }
+    const stokReferensi = sumber === 'toko' ? item.stok : item.stokToko;
+    const existing = next[key];
+    persistCart({
+      ...next,
+      [key]: {
+        kode, nama: item.nama, kategori: item.kategori, satuan: item.satuan,
+        qty: (existing?.qty ?? 0) + 1,
+        harga: sumber === 'toko' ? item.hpp ?? null : null,
+        sumberKatalog: sumber, cabangKatalog: branchId,
+        stokSistem: sumber === 'toko' && stokReferensi != null ? toInt(stokReferensi) : '',
+        stokToko: existing?.stokToko ?? (sumber === 'cp' && item.statusToko === 'belum_ada' ? 0 : ''),
+        stokGudang: existing?.stokGudang ?? '',
+        stokTokoDiisi: existing?.stokTokoDiisi,
+        stokTokoReferensi: stokReferensi == null ? undefined : toInt(stokReferensi),
+        stokTokoDicekAt: waktuToko ?? undefined,
+        catatanItem: existing?.catatanItem,
+      },
+    });
+    toastSuccess('Ditambah ke keranjang.', { duration: 1500 });
   };
 
   const setCartQty = (key: string, qty: number) => {
@@ -2348,7 +2416,7 @@ export default function Order() {
   const setCartStock = (key: string, type: 'gudang' | 'toko', value: number | '') => {
     const next = { ...cartRef.current };
     if (!next[key]) return;
-    next[key] = { ...next[key], [type === 'gudang' ? 'stokGudang' : 'stokToko']: value };
+    next[key] = { ...next[key], ...(type === 'gudang' ? { stokGudang: value } : { stokToko: value, stokTokoDiisi: true }) };
     persistCart(next);
   };
 
@@ -2389,6 +2457,17 @@ export default function Order() {
     let skipped = 0;
     for (const key of Object.keys(next)) {
       const item = next[key];
+      if (item.sumberKatalog) {
+        const segar = item.stokTokoDicekAt && Date.now() - Date.parse(item.stokTokoDicekAt) < 180_000;
+        const stokToko = segar && !item.stokTokoDiisi && isEmpty(item.stokToko)
+          ? item.stokTokoReferensi ?? '' : item.stokToko;
+        const stokGudang = item.sumberKatalog === 'toko' && isEmpty(item.stokGudang) ? 0 : item.stokGudang;
+        if (stokToko !== item.stokToko || stokGudang !== item.stokGudang) {
+          next[key] = { ...item, stokToko, stokGudang };
+          filled++;
+        }
+        continue;
+      }
       const b = item.isManual ? undefined : productByCode[String(item.kode).trim().toUpperCase()];
       if (!b) {
         skipped++;
@@ -2403,8 +2482,8 @@ export default function Order() {
     }
     persistCart(next);
     toastSuccess(
-      `Stok otomatis terisi: ${filled} barang (Gudang 0, Toko = stok sistem).` +
-        (skipped ? ` ${skipped} barang manual dilewati.` : ''),
+      `Stok otomatis terisi: ${filled} barang.` +
+        (skipped ? ` ${skipped} barang tanpa referensi dilewati.` : ''),
     );
   };
 
@@ -2425,7 +2504,9 @@ export default function Order() {
     if (!cartKey || cartKey === '-' || cartKey === '0') {
       cartKey = '_manual_' + Date.now().toString().slice(-8) + '_' + Math.random().toString(36).slice(2, 6);
     }
-    if (data.kode && data.kode !== '-' && data.kode !== '0' && cartRef.current[cartKey]) {
+    if (data.kode && data.kode !== '-' && data.kode !== '0' && Object.values(cartRef.current).some(
+      i => i.kode.trim().toUpperCase() === data.kode.trim().toUpperCase(),
+    )) {
       toast.warning(`Kode "${data.kode}" sudah ada di keranjang.`);
       return;
     }
@@ -2461,7 +2542,7 @@ export default function Order() {
 
   /* ── SUBMIT (dari pre-order dialog) ──────────────────────────────── */
 
-  const submitOrder = async (items: CartItem[], catatan: string, config: { nomorOrder: string; tanggalOrder: Date }) => {
+  const submitOrder = async (items: CartItem[], catatan: string, config: PreOrderConfig, clientId: string) => {
     if (submitting) return;
     setSubmitting(true);
     try {
@@ -2477,7 +2558,7 @@ export default function Order() {
         catatan: fullCatatan,
         // Kunci idempoten: retry jaringan memakai ID sama -> backend tidak
         // membuat order kedua.
-        clientOrderId: clientOrderId(),
+        clientOrderId: clientId,
         items: items.map((i) => ({
           kode: i.kode,
           nama: i.nama,
@@ -2485,6 +2566,7 @@ export default function Order() {
           qty: i.qty,
           satuan: i.satuan,
           harga: i.harga,
+          sumberKatalog: i.sumberKatalog,
           stokGudang: i.isManual && i.stokGudang === '' ? 0 : i.stokGudang === '' ? '' : Number(i.stokGudang),
           stokToko: i.isManual && i.stokToko === '' ? 0 : i.stokToko === '' ? '' : Number(i.stokToko),
           stokSistem: i.stokSistem === '' ? 0 : Number(i.stokSistem),
@@ -2493,6 +2575,13 @@ export default function Order() {
         })),
       });
       if (result.status !== 'ok') {
+        if (result.code === 'HPP_BERUBAH' && Array.isArray(result.hppTerbaru)) {
+          const harga = new Map<string, number | null>(result.hppTerbaru.map(({ kode, harga }) => [kode, harga]));
+          const perbarui = (i: CartItem) => i.sumberKatalog === 'toko' && harga.has(i.kode)
+            ? { ...i, harga: harga.get(i.kode) ?? null } : i;
+          persistCart(Object.fromEntries(Object.entries(cartRef.current).map(([k, i]) => [k, perbarui(i)])));
+          setPreOrder(p => p && { ...p, items: p.items.map(perbarui) });
+        }
         throw new Error(String(result.message || 'Gagal mengirim order.'));
       }
       // Tampilkan INSTAN di riwayat (optimistik), lalu reconcile dengan server
@@ -2505,8 +2594,6 @@ export default function Order() {
         setTab('history');
         void loadHistory();
       }, 1000);
-    } catch (err) {
-      throw err;
     } finally {
       setSubmitting(false);
     }
@@ -2615,7 +2702,8 @@ export default function Order() {
         kategori: String(d.KATEGORI || ''),
         qty: toInt(d.QTY),
         satuan: String(d.SATUAN || 'PCS'),
-        harga: Number(d.HARGA_SATUAN) || 0,
+        harga: d.HARGA_SATUAN === null ? null : Number(d.HARGA_SATUAN) || 0,
+        sumberKatalog: d.SUMBER_KATALOG,
         itemStatus: String(d.ITEM_STATUS || 'APPROVED').toUpperCase(),
         reason: String(d.REASON || ''),
         originalQty: toInt(d.ORIGINAL_QTY) || toInt(d.QTY),
@@ -2645,7 +2733,10 @@ export default function Order() {
               {branchId} · {branchPic}
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={() => void loadData()}>
+          <Button variant="outline" size="sm" onClick={() => {
+            if (katalogCabang && (tab === 'katalog' || tab === 'cp')) setVersiKatalog(v => v + 1);
+            else void loadData();
+          }}>
             <Icon name="refresh" size={16} /> Muat Ulang
           </Button>
         </div>
@@ -2656,8 +2747,11 @@ export default function Order() {
         }}>
           <TabsList className="w-full justify-start overflow-x-auto sm:w-auto" {...dragTabs}>
             <TabsTrigger value="katalog">
-              <RandomLetterSwap label="Katalog" className="text-inherit" staggerDuration={0.025} transition={{ duration: 0.6, type: 'spring' }} />
+              <RandomLetterSwap label={katalogCabang ? 'Katalog Toko' : 'Katalog'} className="text-inherit" staggerDuration={0.025} transition={{ duration: 0.6, type: 'spring' }} />
             </TabsTrigger>
+            {katalogCabang && <TabsTrigger value="cp">
+              <RandomLetterSwap label="Central Perabot" className="text-inherit" staggerDuration={0.025} transition={{ duration: 0.6, type: 'spring' }} />
+            </TabsTrigger>}
             <TabsTrigger value="mass">
               <RandomLetterSwap label="Order Massal" className="text-inherit" staggerDuration={0.025} transition={{ duration: 0.6, type: 'spring' }} />
             </TabsTrigger>
@@ -2670,7 +2764,18 @@ export default function Order() {
           </TabsList>
 
           <TabsContent value="katalog" className="space-y-4">
-            <CatalogTabBody
+            {katalogCabang ? <>
+              <Button variant="outline" size="sm" aria-expanded={manualTerbuka} onClick={() => setManualTerbuka(v => !v)}>Barang Manual</Button>
+              {manualTerbuka ? <ManualForm
+                editingKey={editingManual}
+                cart={cart}
+                onAdd={addManualToCart}
+                onUpdate={(key, data) => { updateManualItem(key, data); setEditingManual(null); }}
+                onDelete={(key) => { removeFromCart(key); setEditingManual(null); }}
+                onStartEdit={setEditingManual}
+                onCancelEdit={() => setEditingManual(null)}
+              /> : <KatalogUntukOrder key={versiKatalog} jenis="toko" onTambah={(item, waktu) => tambahIpos('toko', item, waktu)} />}
+            </> : <CatalogTabBody
               katalogList={katalogList}
               kategoriList={kategoriList}
               loading={loading}
@@ -2688,14 +2793,17 @@ export default function Order() {
               onManualAdd={addManualToCart}
               onManualUpdate={updateManualItem}
               onManualDelete={removeFromCart}
-            />
+            />}
           </TabsContent>
+          {katalogCabang && <TabsContent value="cp" className="space-y-4">
+            <KatalogUntukOrder key={versiKatalog} jenis="cp" onTambah={(item, waktu) => tambahIpos('cp', item, waktu)} />
+          </TabsContent>}
 
           <TabsContent value="mass" className="space-y-4">
             <MassOrderTab
               productByCode={productByCode}
               resetKey={massResetKey}
-              onOpenPreOrder={(items, catatan) => setPreOrder({ items, catatan })}
+              onOpenPreOrder={(items, catatan) => setPreOrder({ items, catatan, massal: true, clientId: clientOrderId() })}
             />
           </TabsContent>
 
@@ -2723,7 +2831,7 @@ export default function Order() {
                   <Icon name="shopping-cart" size={16} /> Lihat Keranjang
                 </span>
                 <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs font-bold">
-                  {cartCount} item · {formatRupiah(cartTotal)}
+                  {cartCount} item · {cartTotal.parsial ? 'Item berharga: ' : ''}{formatHargaOrder(cartTotal.total)}
                 </span>
               </Button>
             </div>
@@ -2744,13 +2852,13 @@ export default function Order() {
           onClear={() => void clearCart()}
           onAutoFill={autoFillCartStock}
           onSubmit={(note) => {
-            const missing = cartItems.filter((i) => isEmpty(i.stokGudang) || isEmpty(i.stokToko)).length;
+            const missing = cartItems.filter(i => i.sumberKatalog !== 'cp' && (isEmpty(i.stokGudang) || isEmpty(i.stokToko))).length;
             if (missing > 0) {
               toast.warning('Isi stok gudang dan stok toko untuk semua barang.', { duration: 4000 });
               return;
             }
             setCartOpen(false);
-            setPreOrder({ items: cartItems, catatan: note });
+            setPreOrder({ items: cartItems, catatan: note, massal: false, clientId: clientOrderId() });
           }}
           submitting={submitting}
         />
@@ -2763,10 +2871,10 @@ export default function Order() {
           onClose={() => setPreOrder(null)}
           onConfirm={async (config) => {
             if (!preOrder) return;
-            if (tab === 'mass') {
+            if (preOrder.massal) {
               await submitMass(preOrder.items, preOrder.catatan, config);
             } else {
-              await submitOrder(preOrder.items, preOrder.catatan, config);
+              await submitOrder(preOrder.items, preOrder.catatan, config, preOrder.clientId);
             }
           }}
         />

@@ -22,7 +22,8 @@ export interface PrintItem {
   kategori: string;
   qty: number;
   satuan: string;
-  harga: number;
+  harga: number | null;
+  sumberKatalog?: 'toko' | 'cp' | null;
   itemStatus: string;
   reason?: string;
   originalQty?: number;
@@ -225,13 +226,14 @@ function buildPage(
         </thead>
         <tbody>
           {pageItems.map((it, i) => {
-            const stokSistem =
-              it.stokSistem !== '' ? toInt(it.stokSistem) : toInt(info.stokLookup?.(it.kode) ?? 0);
+            const kosong = it.sumberKatalog ? '–' : '0';
+            const stokSistem = it.stokSistem !== '' ? toInt(it.stokSistem)
+              : it.sumberKatalog ? kosong : toInt(info.stokLookup?.(it.kode) ?? 0);
             return (
               <tr key={String(it.kode) + i}>
                 <td style={cell}>{stokSistem}</td>
-                <td style={cell}>{it.stokGudang === '' ? '0' : it.stokGudang}</td>
-                <td style={cell}>{it.stokToko === '' ? '0' : it.stokToko}</td>
+                <td style={cell}>{it.stokGudang === '' ? kosong : it.stokGudang}</td>
+                <td style={cell}>{it.stokToko === '' ? kosong : it.stokToko}</td>
                 <td style={{ ...cell, color: '#00B050', fontWeight: 800 }}>
                   {it.qty} {String(it.satuan || 'PCS').toUpperCase()}
                 </td>

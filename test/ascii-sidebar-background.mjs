@@ -99,9 +99,9 @@ tes('stok kosong di halaman Order diperlakukan sebagai 0, bukan NaN', () => {
   assert.match(order, /stokToko: data\.stokToko === '' \? 0 : data\.stokToko/);
 });
 
-tes('baris manual dikecualikan dari pemeriksaan stok wajib', () => {
-  assert.match(order, /items\.filter\(\(i\) => !i\.isManual && isEmpty\(i\.stokGudang\)\)/);
-  assert.match(order, /items\.filter\(\(i\) => !i\.isManual && isEmpty\(i\.stokToko\)\)/);
+tes('baris manual dan CP dikecualikan dari pemeriksaan stok wajib', () => {
+  assert.match(order, /items\.filter\(\(i\) => !i\.isManual && i\.sumberKatalog !== 'cp' && isEmpty\(i\.stokGudang\)\)/);
+  assert.match(order, /items\.filter\(\(i\) => !i\.isManual && i\.sumberKatalog !== 'cp' && isEmpty\(i\.stokToko\)\)/);
 });
 
 tes('tanda wajib pada label formulir Order tetap ada', () => {

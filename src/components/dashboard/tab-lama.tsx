@@ -18,6 +18,8 @@ import { useCabangMap, cabangById, type CabangMap } from '@/lib/cabang-store';
 import {
   cn,
   formatRupiah,
+  formatHargaOrder,
+  totalItemBerharga,
   formatWita,
   getSequentialNumber,
   parseAnyDate,
@@ -620,7 +622,8 @@ interface EditItemState {
   qty: number;
   originalQty: number;
   satuan: string;
-  harga: number;
+  harga: number | null;
+  sumberKatalog?: 'toko' | 'cp' | null;
   itemStatus: string;
   reason: string;
   stokGudang: number | '';
@@ -667,7 +670,8 @@ function EditModal({
         qty: toNum(d.QTY),
         originalQty: toNum(d.ORIGINAL_QTY) || toNum(d.QTY),
         satuan: String(d.SATUAN || 'PCS'),
-        harga: toNum(d.HARGA_SATUAN),
+        harga: d.HARGA_SATUAN === null ? null : toNum(d.HARGA_SATUAN),
+        sumberKatalog: d.SUMBER_KATALOG,
         itemStatus: String(d.ITEM_STATUS || 'APPROVED').toUpperCase(),
         reason: String(d.REASON || ''),
         stokGudang: d.STOK_GUDANG === '' || d.STOK_GUDANG === undefined ? '' : toNum(d.STOK_GUDANG),
@@ -860,23 +864,22 @@ function EditModal({
     const rejected = items.filter((i) => i.itemStatus === 'REJECTED').length;
     const deleted = items.filter((i) => i.itemStatus === 'DELETED').length;
     const edited = items.filter(isEdited).length;
-    const total = items
-      .filter((i) => i.itemStatus === 'APPROVED')
-      .reduce((s, i) => s + i.qty * i.harga, 0);
+    const { total, parsial } = totalItemBerharga(items.filter(i => i.itemStatus === 'APPROVED'));
+    const ringkasan = `${parsial ? 'Total item berharga' : 'Total'}: ${formatHargaOrder(total)}`;
 
     const ok = await confirm(
       sendEmail
         ? {
             icon: 'envelope',
             title: 'Simpan & Kirim Email?',
-            message: `Order ${order.ORDER_ID}\nStatus TETAP - persetujuan lewat rantai pengiriman.\nNotifikasi perubahan item dikirim ke cabang.\n\n${approved} disetujui (${edited} diedit)\n${rejected} ditolak\n${deleted} dihapus\nTotal: ${formatRupiah(total)}`,
+            message: `Order ${order.ORDER_ID}\nStatus TETAP - persetujuan lewat rantai pengiriman.\nNotifikasi perubahan item dikirim ke cabang.\n\n${approved} disetujui (${edited} diedit)\n${rejected} ditolak\n${deleted} dihapus\n${ringkasan}`,
             okText: 'Simpan & Kirim',
             okVariant: 'secondary',
           }
         : {
             icon: 'disk',
             title: 'Simpan Perubahan?',
-            message: `Order ${order.ORDER_ID}\nStatus TETAP - persetujuan lewat rantai pengiriman.\n\n${approved} disetujui (${edited} diedit)\n${rejected} ditolak\n${deleted} dihapus\nTotal: ${formatRupiah(total)}`,
+            message: `Order ${order.ORDER_ID}\nStatus TETAP - persetujuan lewat rantai pengiriman.\n\n${approved} disetujui (${edited} diedit)\n${rejected} ditolak\n${deleted} dihapus\n${ringkasan}`,
             okText: 'Ya, Simpan',
             okVariant: 'secondary',
           },
@@ -897,6 +900,7 @@ function EditModal({
           qty: it.qty,
           satuan: it.satuan,
           harga: it.harga,
+          sumberKatalog: it.sumberKatalog,
           itemStatus: it.itemStatus,
           reason: it.reason,
           originalQty: it.originalQty,
@@ -937,9 +941,7 @@ function EditModal({
     setPrintOpen(true);
   };
 
-  const totalApproved = items
-    .filter((i) => i.itemStatus === 'APPROVED')
-    .reduce((s, i) => s + i.qty * i.harga, 0);
+  const totalApproved = totalItemBerharga(items.filter(i => i.itemStatus === 'APPROVED'));
 
   const printItems: PrintItem[] = items.map((it) => ({
     kode: it.kode,
@@ -948,6 +950,7 @@ function EditModal({
     qty: it.qty,
     satuan: it.satuan,
     harga: it.harga,
+    sumberKatalog: it.sumberKatalog,
     itemStatus: it.itemStatus,
     reason: it.reason,
     originalQty: it.originalQty,
@@ -1055,7 +1058,7 @@ function EditModal({
                         )}
                       </div>
                       <div className="text-xs text-muted-foreground">
-                        {formatRupiah(it.harga)} / {it.satuan}
+                         {formatHargaOrder(it.harga)} / {it.satuan}
                       </div>
                       {(it.stokSistem !== '' || it.stokGudang !== '' || it.stokToko !== '' || pickerVal !== '') && (
                         <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
@@ -1115,7 +1118,7 @@ function EditModal({
                       <div className="w-20 text-right md:w-auto">
                         <div className="text-[11px] text-muted-foreground md:hidden">Subtotal</div>
                         <div className="text-sm font-bold">
-                          {disabled ? '-' : formatRupiah(it.qty * it.harga)}
+                           {disabled ? '–' : formatHargaOrder(it.harga === null ? null : it.qty * it.harga)}
                         </div>
                       </div>
                       <div className="flex flex-col gap-1 md:items-end">
@@ -1203,7 +1206,9 @@ function EditModal({
           {/* Total & catatan */}
           <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2">
             <span className="text-sm font-medium">Total Disetujui</span>
-            <span className="font-display text-lg font-bold">{formatRupiah(totalApproved)}</span>
+             <span className="font-display text-lg font-bold">
+               {totalApproved.parsial && 'Item berharga: '}{formatHargaOrder(totalApproved.total)}
+             </span>
           </div>
           <div>
             <label className="mb-1 block text-sm font-medium">Catatan Admin</label>
@@ -1982,7 +1987,7 @@ export function PanelLama() {
                 loading={loading}
               />
               <LineChartCard
-                title="Tren Nilai Order"
+                 title="Tren Nilai Item Berharga"
                 icon="chart-mixed"
                 series={[{ key: 'nilai', label: 'Nilai (Rp)', color: '#22c55e' }]}
                 classify={classifyNilai}

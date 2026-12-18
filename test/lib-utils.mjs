@@ -8,6 +8,9 @@ import { loadTsModule } from './helpers/load-ts.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const utils = await loadTsModule(resolve(here, '../src/lib/utils.ts'), 'utils.mjs');
+assert.deepEqual(utils.totalItemBerharga([{ qty: 2, harga: null }]), { total: null, parsial: true });
+assert.deepEqual(utils.totalItemBerharga([{ qty: 2, harga: 0 }, { qty: 1, harga: null }]), { total: 0, parsial: true });
+assert.deepEqual(utils.totalItemBerharga([{ qty: 2, harga: '125.5' }, { qty: 1, harga: null }]), { total: 251, parsial: true });
 
 let lulus = 0;
 const tes = (nama, fn) => {

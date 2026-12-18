@@ -51,21 +51,40 @@ test('tab dan pencarian terikat ke sesi; gagal menyegarkan mempertahankan stok y
     '/katalog-uji.js': `import {createElement, useState} from 'react';
       import {createRoot} from 'react-dom/client';
       import KatalogIpos from '@/pages/KatalogIpos';
+      import Order from '@/pages/Order';
       import { Auth } from '/katalog-auth.js';
       function App() {
         const [session, setSession] = useState({username:'akun-a',idCabang:'CB001',role:'cabang',loginAt:'a'});
+        const [order, setOrder] = useState(false);
         window.gantiAkun = () => setSession({username:'akun-b',idCabang:'CB004',role:'cabang',loginAt:'b'});
-        return createElement(Auth.Provider, {value:{session}}, createElement(KatalogIpos));
+        window.bukaOrder = () => setOrder(true);
+        return createElement(Auth.Provider, {value:{session}}, order
+          ? createElement(Order, {key:session.username})
+          : createElement(KatalogIpos));
       }
       createRoot(document.getElementById('root')).render(createElement(App));`,
     '/katalog-auth.js': `import {createContext, useContext} from 'react';
       export const Auth = createContext(null);
       export const useAuth = () => useContext(Auth);`,
-    '/katalog-api.js': `export const katalogIpos = {get: (params) => {
+    '/katalog-api.js': `const ok = async () => ({ status:'ok', data:[] });
+    export const katalog = { getAll: ok };
+    export const cart = { get: ok, sync: ok };
+    export const scan = {};
+    export const storeTakes = {};
+    export const callApi = ok;
+    export const subscribeCatalog = () => () => {};
+    export const orders = { getAll: ok, submit: async (data) => {
+      const permintaan = (window.kiriman ||= []);
+      permintaan.push(data);
+      return permintaan.length === 1
+        ? {status:'error', code:'HPP_BERUBAH', message:'HPP toko telah berubah.', hppTerbaru:[{ kode:'A1', harga:150 }]}
+        : {status:'ok', orderId:'UJI-ORDER'};
+    }};
+    export const katalogIpos = {get: (params) => {
       (window.permintaan ||= []).push(params);
       return new Promise(resolve => { window.jawab = resolve; });
     }};`,
-    '/katalog-cabang.js': 'export const useCabangMap = () => ({});',
+    '/katalog-cabang.js': 'const cabang = {}; export const useCabangMap = () => cabang; export const cabangById = () => undefined;',
   };
   const stub = {
     '@/lib/api': '/katalog-api.js',
@@ -148,6 +167,43 @@ test('tab dan pencarian terikat ke sesi; gagal menyegarkan mempertahankan stok y
       nama: 'Kefamenanu', cabangId: 'CB004', tersinkronAt: null, basi: false, adaLagi: false, items: [],
     } });
     await halaman.getByText('iPos toko belum terhubung atau belum berhasil sinkron.', { exact: true }).waitFor();
+
+    await halaman.evaluate(() => window.bukaOrder());
+    await tunggu(7);
+    const tokoOrder = sukses('Stok toko', 'CB004', 3);
+    tokoOrder.data.items[0].hpp = 137.12501;
+    await jawab(tokoOrder);
+    await halaman.getByRole('cell', { name: 'Rp 137,12501', exact: true }).waitFor();
+    await halaman.getByRole('button', { name: 'Tambah Stok toko' }).click();
+    await halaman.getByRole('tab', { name: 'Central Perabot' }).click();
+    await tunggu(8);
+    const cpOrder = sukses('CP Baru', null, 50);
+    cpOrder.data.tokoTersinkronAt = cpOrder.data.tersinkronAt;
+    Object.assign(cpOrder.data.items[0], { kode: 'C1', harga: null, statusToko: 'belum_ada', stokToko: 0 });
+    await jawab(cpOrder);
+    await halaman.getByRole('cell', { name: '–', exact: true }).waitFor();
+    await halaman.getByRole('cell', { name: 'Belum ada di katalog toko' }).waitFor();
+    await halaman.getByRole('button', { name: 'Tambah CP Baru' }).click();
+    assert.ok(await halaman.evaluate(() => window.permintaan.slice(-2).every(p => p.order === true)));
+    await halaman.getByRole('button', { name: /Lihat Keranjang/ }).click();
+    const cpKartu = halaman.getByRole('article').filter({ hasText: 'CP Baru' });
+    assert.equal(await cpKartu.getByPlaceholder('Toko', { exact: true }).inputValue(), '0');
+    assert.equal(await cpKartu.getByPlaceholder('Gudang', { exact: true }).inputValue(), '');
+    await halaman.getByRole('button', { name: 'Isi Stok Otomatis' }).click();
+    const tokoKartu = halaman.getByRole('article').filter({ hasText: 'Stok tokoA1' });
+    assert.equal(await tokoKartu.getByPlaceholder('Toko', { exact: true }).inputValue(), '3');
+    await cpKartu.getByPlaceholder('Toko', { exact: true }).fill('');
+    await halaman.getByRole('button', { name: 'Kirim Order ke Gudang' }).click();
+    await halaman.getByText('Total item berharga: Rp 137,12501', { exact: true }).waitFor();
+    await halaman.getByRole('button', { name: 'Kirim ke Gudang', exact: true }).click();
+    await halaman.getByText('Total item berharga: Rp 150', { exact: true }).waitFor();
+    await halaman.getByRole('button', { name: 'Kirim ke Gudang', exact: true }).click();
+    await halaman.waitForFunction(() => window.kiriman?.length === 2);
+    const [pertama, kedua] = await halaman.evaluate(() => window.kiriman);
+    assert.equal(pertama.clientOrderId, kedua.clientOrderId);
+    assert.deepEqual(kedua.items.map(i => [i.sumberKatalog, i.kode, i.harga, i.stokToko, i.stokGudang]), [
+      ['toko', 'A1', 150, 3, 0], ['cp', 'C1', null, '', ''],
+    ]);
   } finally {
     await browser?.close();
     server.close();
