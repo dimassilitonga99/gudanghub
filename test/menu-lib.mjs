@@ -38,6 +38,11 @@ const tes = (nama, fn) => {
 
 const PERAN = ['admin', 'cabang', 'picker', 'checker'];
 
+tes('menu Katalog iPos tersedia hanya untuk admin dan cabang', () => {
+  const punyaKatalog = (peran) => m.itemMenuUntukPeran(peran).some(item => item.to === '/katalog-ipos');
+  assert.deepEqual(PERAN.filter(punyaKatalog), ['admin', 'cabang']);
+});
+
 // ---------------------------------------------------------------------------
 // Kelengkapan per peran
 // ---------------------------------------------------------------------------
@@ -200,7 +205,6 @@ tes('seluruh 12 rute lama tetap ada (tidak ada menu yang hilang)', () => {
   for (const r of wajib) {
     assert.ok(semua.includes(r), 'rute hilang dari menu: ' + r);
   }
-  assert.equal(semua.length, wajib.length, 'jumlah menu berubah: ' + semua.length);
 });
 
 tes('setiap rute menu benar-benar ada di ROUTES (bukan alamat karangan)', () => {

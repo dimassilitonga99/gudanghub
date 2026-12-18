@@ -13,6 +13,7 @@ import Notifikasi from './pages/Notifikasi';
 import SettingsPage from './pages/Settings';
 import GantiPassword from './pages/GantiPassword';
 import ItemManagement from './pages/ItemManagement';
+import KatalogIpos from './pages/KatalogIpos';
 import UserManagement from './pages/UserManagement';
 import Pengiriman from './pages/Pengiriman';
 import PengirimanDetail from './pages/PengirimanDetail';
@@ -112,6 +113,16 @@ export default function App() {
           <Protected roles={['admin', 'cabang', 'picker', 'checker']}>
             <AppShell>
               <GantiPassword />
+            </AppShell>
+          </Protected>
+        }
+      />
+      <Route
+        path={ROUTES.katalogIpos}
+        element={
+          <Protected roles={['admin', 'cabang']}>
+            <AppShell>
+              <KatalogIpos />
             </AppShell>
           </Protected>
         }

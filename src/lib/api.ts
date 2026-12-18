@@ -84,7 +84,12 @@ async function refreshAccessToken(): Promise<boolean> {
   return refreshPromise;
 }
 
-async function handleAuthRequired(): Promise<void> {
+function identitasSesi() {
+  const s = getSession();
+  return s ? JSON.stringify([s.username, s.role, s.idCabang, s.loginAt, s.refreshToken || s.token]) : '';
+}
+
+async function handleAuthRequired(sesiPeminta = identitasSesi()): Promise<void> {
   const s = getSession();
   // Sesi login-cached belum punya token asli (verifyInBackground masih berjalan).
   // Jangan logout — token asli akan tersimpan begitu verifikasi selesai,
@@ -98,6 +103,7 @@ async function handleAuthRequired(): Promise<void> {
     console.log('[API] Token refreshed, retrying request');
     return; // Token refreshed, caller should retry
   }
+  if (identitasSesi() !== sesiPeminta) return;
 
   // Refresh failed, clear session and logout
   try {
@@ -473,15 +479,17 @@ export async function callApi(
     return pendingRequests.get(cacheKey)!;
   }
 
+  const sesiPeminta = identitasSesi();
   const promise = executeWithRetry(action, payload, timeout, maxRetries)
     .then(async (result) => {
+      if (identitasSesi() !== sesiPeminta) return result;
       // Sesi diperpanjang hanya saat request benar-benar sah. 403/429 TIDAK
       // boleh memicu logout: itu masalah izin/kuota, bukan sesi mati.
       if (result && result.status === 'ok' && PUBLIC_ACTIONS.indexOf(action) === -1) {
         touchSession();
       }
       if (result && result.code === 'AUTH_REQUIRED' && PUBLIC_ACTIONS.indexOf(action) === -1) {
-        await handleAuthRequired();
+        await handleAuthRequired(sesiPeminta);
       }
       // Write-through: data bersama (getOrders/getBarang/getCabang) selalu
       // disegarkan di cache lokal walau dipanggil dengan cache:false,
@@ -670,6 +678,33 @@ export const auth = {
   },
   forgotPassword(data: Record<string, unknown>): Promise<ApiResult> {
     return callApi('forgotPassword', data, { dedupe: false, timeout: 20000 });
+  },
+};
+
+export type JenisKatalogIpos = 'toko' | 'cp';
+
+export interface HalamanKatalogIpos {
+  items: {
+    kode: string;
+    nama: string;
+    kategori: string;
+    satuan: string;
+    stok: number | null;
+    harga: number | null;
+    harga2: number | null;
+  }[];
+  cabangId: string | null;
+  nama: string;
+  tersinkronAt: string | null;
+  basi: boolean;
+  adaLagi: boolean;
+}
+
+export const katalogIpos = {
+  get(params: { jenis: JenisKatalogIpos; cabangId?: string; q: string; halaman: number }) {
+    return callApi('getKatalogIpos', params, {
+      cache: false, dedupe: false, timeout: 15_000, maxRetries: 1,
+    }) as Promise<ApiResult<HalamanKatalogIpos>>;
   },
 };
 

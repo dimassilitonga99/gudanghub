@@ -305,6 +305,7 @@ export const ROUTES = {
   dashboard: '/dashboard',
   order: '/order',
   itemManagement: '/item-management',
+  katalogIpos: '/katalog-ipos',
   gantiPassword: '/ganti-password',
   laporan: '/laporan',
   profil: '/profil',

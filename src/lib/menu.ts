@@ -104,6 +104,12 @@ export const KELOMPOK_MENU: readonly KelompokMenu[] = [
         roles: ['admin'],
       },
       {
+        to: ROUTES.katalogIpos,
+        label: 'Katalog iPos',
+        ikon: 'boxes',
+        roles: ['admin', 'cabang'],
+      },
+      {
         to: ROUTES.notifikasi,
         label: 'Notifikasi',
         ikon: 'bell',
