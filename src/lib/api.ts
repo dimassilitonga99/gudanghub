@@ -702,12 +702,17 @@ export interface HalamanKatalogIpos {
   nama: string;
   tersinkronAt: string | null;
   tokoTersinkronAt?: string | null;
+  kategori?: string[];
+  jumlah?: number;
   basi: boolean;
   adaLagi: boolean;
 }
 
 export const katalogIpos = {
-  get({ order, ...params }: { jenis: JenisKatalogIpos; cabangId?: string; q: string; halaman: number; order?: boolean }) {
+  get({ order, ...params }: {
+    jenis: JenisKatalogIpos; cabangId?: string; q: string; halaman: number; order?: boolean;
+    kategori?: string; urut?: 'nama' | 'kode'; arah?: 'asc' | 'desc'; batas?: number;
+  }) {
     return callApi('getKatalogIpos', { ...params, ...(order ? { order: 1 } : {}) }, {
       cache: false, dedupe: false, timeout: 15_000, maxRetries: 1,
     }) as Promise<ApiResult<HalamanKatalogIpos>>;

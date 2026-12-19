@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { toastError, toastSuccess } from '@/lib/toast';
 
 import { katalog as katalogApi, orders as ordersApi, cart as cartApi, scan as scanApi, callApi, subscribeCatalog, type JenisKatalogIpos } from '@/lib/api';
-import { KatalogUntukOrder, type ItemKatalogIpos } from './KatalogIpos';
+import { labelToko, StatusKatalogIpos, useKatalogIpos, type ItemKatalogIpos } from './KatalogIpos';
 import { useAuth } from '@/context/AuthContext';
 import { useCabangMap, cabangById } from '@/lib/cabang-store';
 import {
@@ -53,6 +53,7 @@ import PrintFormModal, { type PrintItem } from '@/components/print-form';
 import { StoreTakeTab } from '@/components/store-take';
 
 const ITEMS_PER_PAGE = 40;
+const MAKS_KARTU_IPOS = 20_000;
 const PRINT_ITEMS_PER_PAGE = 20;
 const CART_STORAGE_KEY = 'gudanghub_cart';
 
@@ -62,6 +63,7 @@ interface CartItem {
   kategori: string;
   qty: number;
   satuan: string;
+  satuanPilihan?: string;
   harga: number | null;
   stokSistem: number | '';
   stokGudang: number | '';
@@ -171,6 +173,20 @@ function bacaKeranjang(raw: string, cabang: string): Record<string, CartItem> {
   }
 }
 
+type ProdukOrder = Barang & { ipos?: ItemKatalogIpos };
+
+function pilihanSatuan(...nilai: string[]) {
+  return [...new Set([...SATUAN_OPTIONS, ...nilai.filter(Boolean)])];
+}
+
+function fotoProdukCocok(product: ProdukOrder, master?: Barang) {
+  if (!product.ipos) return true;
+  const normalNama = (nama: string) => nama.trim().replace(/\s+/g, ' ').toLowerCase();
+  const normalSatuan = (satuan?: string) => String(satuan || 'PCS').trim().toUpperCase();
+  return Boolean(master && normalNama(master.NAMA_BARANG) === normalNama(product.ipos.nama)
+    && normalSatuan(master.SATUAN) === normalSatuan(product.ipos.satuan));
+}
+
 function loadCartLocal(username: string, cabang: string): Record<string, CartItem> {
   try {
     return bacaKeranjang(localStorage.getItem(cartStorageKey(username)) || '{}', cabang);
@@ -257,6 +273,8 @@ function ProductImage({ kode, nama, kategori }: { kode: string; nama: string; ka
 
 function ProductCard({
   product,
+  sumber,
+  fotoCocok,
   inCart,
   cartQty,
   cartSatuan,
@@ -266,7 +284,9 @@ function ProductCard({
   onSetQty,
   onSetSatuan,
 }: {
-  product: Barang;
+  product: ProdukOrder;
+  sumber?: JenisKatalogIpos;
+  fotoCocok: boolean;
   inCart: boolean;
   cartQty: number;
   cartSatuan: string;
@@ -281,9 +301,11 @@ function ProductCard({
   const kategori = String(product.KATEGORI || '');
   const unit = String(product.SATUAN || 'PCS').toUpperCase();
   const harga = Number(product.HARGA) || 0;
-  const stock = toInt(product.STOK);
-  const stockCls = stock === 0 ? 'bg-danger/15 text-danger' : stock <= 5 ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success';
-  const stockText = stock === 0 ? 'Habis' : stock <= 5 ? `Sisa ${stock}` : `Stok: ${stock}`;
+  const stock = product.ipos ? product.ipos.stok : toInt(product.STOK);
+  const stockCls = stock === null ? 'bg-muted text-muted-foreground'
+    : stock === 0 ? 'bg-danger/15 text-danger' : stock <= 5 ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success';
+  const stockText = stock === null ? 'Stok belum diketahui'
+    : stock === 0 ? 'Habis' : stock <= 5 ? `Sisa ${stock}` : `Stok: ${stock}`;
 
   return (
     <article
@@ -296,15 +318,24 @@ function ProductCard({
         {stockText}
       </span>
       <div className="h-24 w-full">
-        <ProductImage kode={kode} nama={nama} kategori={kategori} />
+        {fotoCocok ? <ProductImage kode={kode} nama={nama} kategori={kategori} /> : (
+          <div className="flex h-full w-full items-center justify-center rounded-lg bg-muted/40 text-muted-foreground/50" aria-label={nama}>
+            <Icon name={getKategoriIconName(kategori)} size={34} />
+          </div>
+        )}
       </div>
       <div className="min-w-0">
         <div className="truncate text-[11px] font-bold tracking-wide text-muted-foreground">{kode}</div>
         <div className="line-clamp-2 min-h-10 text-sm font-semibold leading-tight">{nama}</div>
         <div className="mt-0.5 truncate text-xs text-muted-foreground">{kategori}</div>
+        {sumber === 'cp' && <div className="mt-1 text-xs font-medium text-muted-foreground">
+          {labelToko[product.ipos?.statusToko ?? 'belum_bisa_cek']}
+        </div>}
       </div>
       <div className="flex items-center justify-between">
-        <span className="text-sm font-bold text-brand">{formatRupiah(harga)}</span>
+        <span className="text-sm font-bold text-brand">
+          {sumber ? formatHargaOrder(sumber === 'toko' ? product.ipos?.hpp ?? null : null) : formatRupiah(harga)}
+        </span>
         <span className="text-[11px] text-muted-foreground">per {unit}</span>
       </div>
 
@@ -333,11 +364,12 @@ function ProductCard({
       <div className="flex items-center gap-1 text-[11px]">
         <span className="text-muted-foreground">Satuan:</span>
         <select
+          aria-label={`Satuan ${nama}`}
           value={cartSatuan}
           onChange={(e) => onSetSatuan(e.target.value)}
           className="h-7 flex-1 rounded-md border border-input bg-background px-1 text-xs"
         >
-          {SATUAN_OPTIONS.map((s) => (
+          {pilihanSatuan(unit, cartSatuan).map((s) => (
             <option key={s} value={s}>
               {s}
             </option>
@@ -345,7 +377,8 @@ function ProductCard({
         </select>
       </div>
 
-      <Button size="sm" variant={inCart ? 'secondary' : 'default'} onClick={onAdd}>
+      <Button size="sm" variant={inCart ? 'secondary' : 'default'} onClick={onAdd}
+        aria-label={inCart ? `${nama} di keranjang` : `Tambah ${nama}`}>
         {/* ponytail: stok 0 tetap boleh order (request user); upgrade path: warning konfirmasi jika mau pembatasan */}
         {inCart ? (
           <>
@@ -889,12 +922,12 @@ function CartSheet({
                           <Icon name="plus" size={12} />
                         </Button>
                       </div>
-                      <select disabled={Boolean(item.sumberKatalog)}
+                      <select aria-label={`Satuan ${item.nama}`}
                         value={item.satuan}
                         onChange={(e) => onSetSatuan(key, e.target.value)}
                         className="h-7 rounded-md border border-input bg-background px-1 text-xs"
                       >
-                        {(item.sumberKatalog ? [item.satuan] : SATUAN_OPTIONS).map((s) => (
+                        {pilihanSatuan(item.satuan).map((s) => (
                           <option key={s} value={s}>
                             {s}
                           </option>
@@ -2204,8 +2237,6 @@ export default function Order() {
   const [katalogList, setKatalogList] = useState<Barang[]>([]);
   const [loading, setLoading] = useState(true);
   const [cart, setCart] = useState<Record<string, CartItem>>(() => loadCartLocal(username, branchId));
-  const [manualTerbuka, setManualTerbuka] = useState(false);
-  const [editingManual, setEditingManual] = useState<string | null>(null);
   const [versiKatalog, setVersiKatalog] = useState(0);
   const [cartOpen, setCartOpen] = useState(false);
   const [preOrder, setPreOrder] = useState<{ items: CartItem[]; catatan: string; massal: boolean; clientId: string } | null>(null);
@@ -2361,7 +2392,7 @@ export default function Order() {
     if (!existing) toastSuccess('Ditambah ke keranjang.', { duration: 1500 });
   };
 
-  const tambahIpos = (sumber: JenisKatalogIpos, item: ItemKatalogIpos, waktuToko: string | null) => {
+  const tambahIpos = (sumber: JenisKatalogIpos, item: ItemKatalogIpos, waktuToko: string | null, qty: number, satuanPilihan?: string) => {
     const kode = item.kode.trim().toUpperCase();
     const key = `${sumber}:${kode}`;
     const next = cartRef.current;
@@ -2375,8 +2406,8 @@ export default function Order() {
     persistCart({
       ...next,
       [key]: {
-        kode, nama: item.nama, kategori: item.kategori, satuan: item.satuan,
-        qty: (existing?.qty ?? 0) + 1,
+        kode, nama: item.nama, kategori: item.kategori, qty,
+        satuan: satuanPilihan || item.satuan.toUpperCase(), satuanPilihan,
         harga: sumber === 'toko' ? item.hpp ?? null : null,
         sumberKatalog: sumber, cabangKatalog: branchId,
         stokSistem: sumber === 'toko' && stokReferensi != null ? toInt(stokReferensi) : '',
@@ -2388,7 +2419,7 @@ export default function Order() {
         catatanItem: existing?.catatanItem,
       },
     });
-    toastSuccess('Ditambah ke keranjang.', { duration: 1500 });
+    if (!existing) toastSuccess('Ditambah ke keranjang.', { duration: 1500 });
   };
 
   const setCartQty = (key: string, qty: number) => {
@@ -2409,7 +2440,7 @@ export default function Order() {
   const setCartSatuan = (key: string, satuan: string) => {
     const next = { ...cartRef.current };
     if (!next[key]) return;
-    next[key] = { ...next[key], satuan };
+    next[key] = { ...next[key], satuan, ...(next[key].sumberKatalog ? { satuanPilihan: satuan } : {}) };
     persistCart(next);
   };
 
@@ -2565,6 +2596,7 @@ export default function Order() {
           kategori: i.kategori,
           qty: i.qty,
           satuan: i.satuan,
+          satuanPilihan: i.satuanPilihan,
           harga: i.harga,
           sumberKatalog: i.sumberKatalog,
           stokGudang: i.isManual && i.stokGudang === '' ? 0 : i.stokGudang === '' ? '' : Number(i.stokGudang),
@@ -2721,6 +2753,11 @@ export default function Order() {
     () => [...new Set(katalogList.map((b) => String(b.KATEGORI || '').trim()).filter(Boolean))].sort(),
     [katalogList],
   );
+  const propsKatalog = {
+    katalogList, kategoriList, loading, cart, productByCode, onAdd: addToCart,
+    onSetQty: setCartQty, onSetSatuan: setCartSatuan,
+    onManualAdd: addManualToCart, onManualUpdate: updateManualItem, onManualDelete: removeFromCart,
+  };
 
   return (
     <>
@@ -2764,39 +2801,12 @@ export default function Order() {
           </TabsList>
 
           <TabsContent value="katalog" className="space-y-4">
-            {katalogCabang ? <>
-              <Button variant="outline" size="sm" aria-expanded={manualTerbuka} onClick={() => setManualTerbuka(v => !v)}>Barang Manual</Button>
-              {manualTerbuka ? <ManualForm
-                editingKey={editingManual}
-                cart={cart}
-                onAdd={addManualToCart}
-                onUpdate={(key, data) => { updateManualItem(key, data); setEditingManual(null); }}
-                onDelete={(key) => { removeFromCart(key); setEditingManual(null); }}
-                onStartEdit={setEditingManual}
-                onCancelEdit={() => setEditingManual(null)}
-              /> : <KatalogUntukOrder key={versiKatalog} jenis="toko" onTambah={(item, waktu) => tambahIpos('toko', item, waktu)} />}
-            </> : <CatalogTabBody
-              katalogList={katalogList}
-              kategoriList={kategoriList}
-              loading={loading}
-              cart={cart}
-              productByCode={productByCode}
-              onAdd={(b, qty, satuan) => addToCart(b, qty, satuan)}
-              onSetQty={(b, qty) => {
-                const kode = String(b.KODE_BARANG);
-                if (cartRef.current[kode]) setCartQty(kode, qty);
-              }}
-              onSetSatuan={(b, satuan) => {
-                const kode = String(b.KODE_BARANG);
-                if (cartRef.current[kode]) setCartSatuan(kode, satuan);
-              }}
-              onManualAdd={addManualToCart}
-              onManualUpdate={updateManualItem}
-              onManualDelete={removeFromCart}
-            />}
+            <CatalogTabBody {...propsKatalog}
+              ipos={katalogCabang ? { jenis: 'toko', versi: versiKatalog, onAdd: tambahIpos } : undefined} />
           </TabsContent>
           {katalogCabang && <TabsContent value="cp" className="space-y-4">
-            <KatalogUntukOrder key={versiKatalog} jenis="cp" onTambah={(item, waktu) => tambahIpos('cp', item, waktu)} />
+            <CatalogTabBody {...propsKatalog}
+              ipos={{ jenis: 'cp', versi: versiKatalog, onAdd: tambahIpos }} />
           </TabsContent>}
 
           <TabsContent value="mass" className="space-y-4">
@@ -2907,11 +2917,11 @@ export default function Order() {
    ═══════════════════════════════════════════════════════════════════ */
 
 function CatalogTabBody({
-  katalogList,
-  kategoriList,
+  katalogList, kategoriList,
   loading,
   cart,
   productByCode,
+  ipos,
   onAdd,
   onSetQty,
   onSetSatuan,
@@ -2924,9 +2934,14 @@ function CatalogTabBody({
   loading: boolean;
   cart: Record<string, CartItem>;
   productByCode: Record<string, Barang>;
+  ipos?: {
+    jenis: JenisKatalogIpos;
+    versi: number;
+    onAdd: (jenis: JenisKatalogIpos, item: ItemKatalogIpos, waktu: string | null, qty: number, satuanPilihan?: string) => void;
+  };
   onAdd: (b: Barang, qty: number, satuan: string) => void;
-  onSetQty: (b: Barang, qty: number) => void;
-  onSetSatuan: (b: Barang, satuan: string) => void;
+  onSetQty: (key: string, qty: number) => void;
+  onSetSatuan: (key: string, satuan: string) => void;
   onManualAdd: (data: { nama: string; kode: string; kategori: string; qty: number; satuan: string; stokGudang: number | ''; stokToko: number | '' }, opts?: { silent?: boolean }) => void;
   onManualUpdate: (key: string, data: { nama: string; kategori: string; qty: number; satuan: string; stokGudang: number | ''; stokToko: number | '' }) => void;
   onManualDelete: (key: string) => void;
@@ -2942,9 +2957,21 @@ function CatalogTabBody({
   const [satuanMap, setSatuanMap] = useState<Record<string, string>>({});
 
   const isManual = category === '__MANUAL__';
+  const sumber = ipos?.jenis;
+  const { data, galat, basi, waktuToko, kategoriTersedia, menyegarkan } = useKatalogIpos({
+    jenis: sumber, versi: ipos?.versi ?? 0, order: true, halaman: 1,
+    q: search.trim(), kategori: isManual ? '' : category,
+    urut: sortBy === 'none' ? undefined : sortBy, arah: sortDir, batas: visibleCount,
+  });
 
-  const filtered = useMemo(() => {
+  const filtered = useMemo<ProdukOrder[]>(() => {
     if (isManual) return [];
+    if (sumber) {
+      return (data?.items ?? []).map(item => ({
+        KODE_BARANG: item.kode, NAMA_BARANG: item.nama, KATEGORI: item.kategori, SATUAN: item.satuan,
+        ipos: sumber === 'cp' && !waktuToko ? { ...item, statusToko: 'belum_bisa_cek', stokToko: null } : item,
+      }));
+    }
     const q = search.trim().toLowerCase();
     const list = katalogList.filter((b) => {
       if (category && String(b.KATEGORI || '').trim() !== category) return false;
@@ -2968,10 +2995,12 @@ function CatalogTabBody({
       );
     }
     return list;
-  }, [katalogList, search, category, isManual, sortBy, sortDir]);
+  }, [katalogList, search, category, isManual, sortBy, sortDir, sumber, data, waktuToko]);
 
   const visible = filtered.slice(0, visibleCount);
-  const remaining = filtered.length - visible.length;
+  const jumlah = sumber ? data?.jumlah ?? visible.length : filtered.length;
+  const remaining = jumlah - visible.length;
+  const memuat = sumber ? !data && !galat : loading;
 
   const resetFilter = () => {
     setSearch('');
@@ -2998,28 +3027,14 @@ function CatalogTabBody({
     setVisibleCount(ITEMS_PER_PAGE);
   };
 
-  const getQty = (kode: string) => {
-    const cartItem = cart[kode];
-    if (cartItem) return cartItem.qty;
-    return qtyMap[kode] || 1;
+  const setQtyLocal = (key: string, qty: number) => {
+    setQtyMap(prev => ({ ...prev, [key]: qty }));
+    if (cart[key]) onSetQty(key, qty);
   };
 
-  const setQtyLocal = (kode: string, qty: number) => {
-    setQtyMap((prev) => ({ ...prev, [kode]: qty }));
-    const item = cart[kode];
-    if (item) onSetQty(productByCode[String(kode).toUpperCase()], qty);
-  };
-
-  const getSatuan = (b: Barang) => {
-    const kode = String(b.KODE_BARANG);
-    return cart[kode]?.satuan || satuanMap[kode] || String(b.SATUAN || 'PCS').toUpperCase();
-  };
-
-  // Draft satuan pra-keranjang: pilihan tetap tersimpan sebelum item ditambahkan
-  const setSatuanLocal = (b: Barang, satuan: string) => {
-    const kode = String(b.KODE_BARANG);
-    setSatuanMap((prev) => ({ ...prev, [kode]: satuan }));
-    if (cart[kode]) onSetSatuan(b, satuan);
+  const setSatuanLocal = (key: string, satuan: string) => {
+    setSatuanMap(prev => ({ ...prev, [key]: satuan }));
+    if (cart[key]) onSetSatuan(key, satuan);
   };
 
   return (
@@ -3032,6 +3047,7 @@ function CatalogTabBody({
             onChange={(e) => handleSearch(e.target.value)}
             placeholder="Cari kode atau nama barang..."
             type="search"
+            maxLength={sumber ? 100 : undefined}
             className="pl-9"
           />
         </div>
@@ -3075,7 +3091,7 @@ function CatalogTabBody({
         >
           <Icon name="list" size={14} /> Semua
         </button>
-        <button
+        {sumber !== 'cp' && <button
           type="button"
           onClick={() => {
             setCategory('__MANUAL__');
@@ -3087,8 +3103,8 @@ function CatalogTabBody({
           )}
         >
           <Icon name="edit" size={14} /> Barang Manual
-        </button>
-        {kategoriList.map((k) => (
+        </button>}
+        {(sumber ? kategoriTersedia ?? [] : kategoriList).map((k) => (
           <button
             key={k}
             type="button"
@@ -3124,17 +3140,18 @@ function CatalogTabBody({
         />
       ) : (
         <>
+          {sumber && <StatusKatalogIpos jenis={sumber} data={data} galat={galat} basi={basi} />}
           <div className="text-sm font-semibold text-muted-foreground">
-            Katalog Barang · {filtered.length} item
+            Katalog Barang · {jumlah} item
           </div>
 
-          {loading ? (
+          {memuat ? (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
               {[...Array(8)].map((_, i) => (
                 <Skeleton key={i} className="h-48 w-full" />
               ))}
             </div>
-          ) : filtered.length === 0 ? (
+          ) : sumber && !data?.tersinkronAt ? null : filtered.length === 0 ? (
             <div className="rounded-xl border border-border p-10 text-center">
               <Icon name="search" size={40} className="mx-auto mb-2 text-muted" />
               <p className="text-sm text-muted-foreground">Barang tidak ditemukan.</p>
@@ -3147,29 +3164,39 @@ function CatalogTabBody({
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
               {visible.map((b) => {
-                const kode = String(b.KODE_BARANG);
-                const inCart = Boolean(cart[kode]);
+                const key = sumber ? `${sumber}:${b.KODE_BARANG}` : b.KODE_BARANG;
+                const itemCart = cart[key];
+                const qty = itemCart?.qty ?? qtyMap[key] ?? 1;
+                const satuan = itemCart?.satuan || satuanMap[key] || String(b.SATUAN || 'PCS').toUpperCase();
                 return (
                   <ProductCard
-                    key={kode}
+                    key={key}
                     product={b}
-                    inCart={inCart}
-                    cartQty={getQty(kode)}
-                    cartSatuan={getSatuan(b)}
-                    onAdd={() => onAdd(b, getQty(kode), getSatuan(b))}
-                    onIncrease={() => setQtyLocal(kode, getQty(kode) + 1)}
-                    onDecrease={() => setQtyLocal(kode, Math.max(1, getQty(kode) - 1))}
-                    onSetQty={(qty) => setQtyLocal(kode, qty)}
-                    onSetSatuan={(satuan) => setSatuanLocal(b, satuan)}
+                    sumber={sumber}
+                    fotoCocok={fotoProdukCocok(b, productByCode[b.KODE_BARANG.toUpperCase()])}
+                    inCart={Boolean(itemCart)}
+                    cartQty={qty}
+                    cartSatuan={satuan}
+                    onAdd={() => {
+                      if (ipos && b.ipos) {
+                        const referensi = sumber === 'toko' ? data?.tersinkronAt ?? null : waktuToko;
+                        ipos.onAdd(ipos.jenis, b.ipos, referensi, qty, itemCart ? itemCart.satuanPilihan : satuanMap[key]);
+                      } else onAdd(b, qty, satuan);
+                    }}
+                    onIncrease={() => setQtyLocal(key, qty + 1)}
+                    onDecrease={() => setQtyLocal(key, Math.max(1, qty - 1))}
+                    onSetQty={qtyBaru => setQtyLocal(key, qtyBaru)}
+                    onSetSatuan={satuanBaru => setSatuanLocal(key, satuanBaru)}
                   />
                 );
               })}
             </div>
           )}
 
-          {remaining > 0 && (
+          {remaining > 0 && (!sumber || visibleCount < MAKS_KARTU_IPOS) && (
             <div className="py-4 text-center">
-              <Button variant="outline" size="sm" onClick={() => setVisibleCount((c) => c + ITEMS_PER_PAGE)}>
+              <Button variant="outline" size="sm" disabled={Boolean(sumber && menyegarkan)}
+                onClick={() => setVisibleCount(c => sumber ? Math.min(c + ITEMS_PER_PAGE, MAKS_KARTU_IPOS) : c + ITEMS_PER_PAGE)}>
                 <Icon name="angle-small-down" size={16} /> Tampilkan {remaining} lainnya
               </Button>
             </div>

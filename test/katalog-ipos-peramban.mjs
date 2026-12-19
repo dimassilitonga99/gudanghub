@@ -67,7 +67,12 @@ test('tab dan pencarian terikat ke sesi; gagal menyegarkan mempertahankan stok y
       export const Auth = createContext(null);
       export const useAuth = () => useContext(Auth);`,
     '/katalog-api.js': `const ok = async () => ({ status:'ok', data:[] });
-    export const katalog = { getAll: ok };
+    export const katalog = { getAll: async () => ({ status: 'ok', data: [
+      { KODE_BARANG: 'A1', NAMA_BARANG: 'Stok toko', SATUAN: 'PCS' },
+      { KODE_BARANG: 'C1', NAMA_BARANG: 'Nama lain', SATUAN: 'PCS' },
+    ] }), getGambar: async () => ({
+      status: 'ok', data: { gambar: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="12" height="12"%3E%3Crect width="12" height="12"/%3E%3C/svg%3E' },
+    }) };
     export const cart = { get: ok, sync: ok };
     export const scan = {};
     export const storeTakes = {};
@@ -129,7 +134,7 @@ test('tab dan pencarian terikat ke sesi; gagal menyegarkan mempertahankan stok y
     const tunggu = (n) => halaman.waitForFunction(n => window.permintaan?.length === n, n);
     const jawab = (data) => halaman.evaluate(data => window.jawab(data), data);
     const sukses = (nama, cabangId, stok, adaLagi = false) => ({ status: 'ok', data: {
-      nama, cabangId, tersinkronAt: new Date().toISOString(), basi: false, adaLagi,
+      nama, cabangId, tersinkronAt: new Date().toISOString(), basi: false, adaLagi, kategori: ['Dapur'], jumlah: 1,
       items: [{ kode: 'A1', nama, kategori: 'Dapur', satuan: 'PCS', stok, harga: 1000, harga2: null }],
     } });
     await tunggu(1);
@@ -173,36 +178,58 @@ test('tab dan pencarian terikat ke sesi; gagal menyegarkan mempertahankan stok y
     const tokoOrder = sukses('Stok toko', 'CB004', 3);
     tokoOrder.data.items[0].hpp = 137.12501;
     await jawab(tokoOrder);
-    await halaman.getByRole('cell', { name: 'Rp 137,12501', exact: true }).waitFor();
-    await halaman.getByRole('button', { name: 'Tambah Stok toko' }).click();
-    await halaman.getByRole('tab', { name: 'Central Perabot' }).click();
+    const kartuToko = halaman.getByRole('article').filter({ hasText: 'Stok toko' });
+    await kartuToko.getByText('Rp 137,12501', { exact: true }).waitFor();
+    await kartuToko.locator('img[src^="data:image/"]').waitFor();
+    await halaman.getByRole('button', { name: 'Dapur', exact: true }).click();
     await tunggu(8);
+    await jawab(tokoOrder);
+    await halaman.getByRole('button', { name: 'Nama', exact: true }).click();
+    await tunggu(9);
+    await jawab(tokoOrder);
+    assert.deepEqual(await halaman.evaluate(() => window.permintaan.slice(7, 9).map(p => [p.kategori, p.urut])), [
+      ['Dapur', undefined], ['Dapur', 'nama'],
+    ]);
+    await kartuToko.getByRole('button', { name: 'Tambah qty' }).click();
+    await kartuToko.getByRole('combobox').selectOption('DUS');
+    await kartuToko.getByRole('button', { name: 'Tambah Stok toko' }).click();
+    await halaman.getByRole('tab', { name: 'Central Perabot' }).click();
+    await tunggu(10);
     const cpOrder = sukses('CP Baru', null, 50);
     cpOrder.data.tokoTersinkronAt = cpOrder.data.tersinkronAt;
     Object.assign(cpOrder.data.items[0], { kode: 'C1', harga: null, statusToko: 'belum_ada', stokToko: 0 });
+    cpOrder.data.items.push({ ...cpOrder.data.items[0], kode: 'A1', nama: 'Stok toko', statusToko: 'ada', stokToko: 3 });
+    cpOrder.data.jumlah = 2;
     await jawab(cpOrder);
-    await halaman.getByRole('cell', { name: '–', exact: true }).waitFor();
-    await halaman.getByRole('cell', { name: 'Belum ada di katalog toko' }).waitFor();
-    await halaman.getByRole('button', { name: 'Tambah CP Baru' }).click();
+    const kartuCP = halaman.getByRole('article').filter({ hasText: 'CP Baru' });
+    await kartuCP.getByText('–', { exact: true }).waitFor();
+    await kartuCP.getByText('Belum ada di katalog toko', { exact: true }).waitFor();
+    assert.equal(await kartuCP.locator('img').count(), 0);
+    await halaman.getByText('Sudah ada di katalog toko', { exact: true }).waitFor();
+    await halaman.getByRole('button', { name: 'Tambah Stok toko', exact: true }).click();
+    await kartuCP.getByRole('button', { name: 'Tambah CP Baru' }).click();
     assert.ok(await halaman.evaluate(() => window.permintaan.slice(-2).every(p => p.order === true)));
     await halaman.getByRole('button', { name: /Lihat Keranjang/ }).click();
-    const cpKartu = halaman.getByRole('article').filter({ hasText: 'CP Baru' });
+    const keranjang = halaman.getByRole('region', { name: 'Keranjang order' });
+    const cpKartu = keranjang.getByRole('article').filter({ hasText: 'CP Baru' });
     assert.equal(await cpKartu.getByPlaceholder('Toko', { exact: true }).inputValue(), '0');
     assert.equal(await cpKartu.getByPlaceholder('Gudang', { exact: true }).inputValue(), '');
     await halaman.getByRole('button', { name: 'Isi Stok Otomatis' }).click();
-    const tokoKartu = halaman.getByRole('article').filter({ hasText: 'Stok tokoA1' });
+    assert.equal(await cpKartu.getByPlaceholder('Toko', { exact: true }).inputValue(), '0');
+    await cpKartu.getByRole('combobox').selectOption('SET');
+    const tokoKartu = keranjang.getByRole('article').filter({ has: halaman.getByText('Stok toko', { exact: true }) });
     assert.equal(await tokoKartu.getByPlaceholder('Toko', { exact: true }).inputValue(), '3');
     await cpKartu.getByPlaceholder('Toko', { exact: true }).fill('');
     await halaman.getByRole('button', { name: 'Kirim Order ke Gudang' }).click();
-    await halaman.getByText('Total item berharga: Rp 137,12501', { exact: true }).waitFor();
+    await halaman.getByText('Total item berharga: Rp 274,25002', { exact: true }).waitFor();
     await halaman.getByRole('button', { name: 'Kirim ke Gudang', exact: true }).click();
-    await halaman.getByText('Total item berharga: Rp 150', { exact: true }).waitFor();
+    await halaman.getByText('Total item berharga: Rp 300', { exact: true }).waitFor();
     await halaman.getByRole('button', { name: 'Kirim ke Gudang', exact: true }).click();
     await halaman.waitForFunction(() => window.kiriman?.length === 2);
     const [pertama, kedua] = await halaman.evaluate(() => window.kiriman);
     assert.equal(pertama.clientOrderId, kedua.clientOrderId);
-    assert.deepEqual(kedua.items.map(i => [i.sumberKatalog, i.kode, i.harga, i.stokToko, i.stokGudang]), [
-      ['toko', 'A1', 150, 3, 0], ['cp', 'C1', null, '', ''],
+    assert.deepEqual(kedua.items.map(i => [i.sumberKatalog, i.kode, i.qty, i.satuanPilihan, i.harga, i.stokToko, i.stokGudang]), [
+      ['toko', 'A1', 2, 'DUS', 150, 3, 0], ['cp', 'C1', 1, 'SET', null, '', ''],
     ]);
   } finally {
     await browser?.close();

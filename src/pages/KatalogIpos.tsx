@@ -4,38 +4,20 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { katalogIpos, type HalamanKatalogIpos, type JenisKatalogIpos, type StatusKatalogToko } from '@/lib/api';
 import { useCabangMap } from '@/lib/cabang-store';
-import { formatHargaOrder, formatRupiah } from '@/lib/utils';
+import { formatRupiah } from '@/lib/utils';
 
 const angka = new Intl.NumberFormat('id-ID');
 const waktu = new Intl.DateTimeFormat('id-ID', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Makassar',
 });
 const BASI_MS = 3 * 60_000;
-const labelToko: Record<StatusKatalogToko, string> = {
+export const labelToko: Record<StatusKatalogToko, string> = {
   ada: 'Sudah ada di katalog toko',
   belum_ada: 'Belum ada di katalog toko',
   perlu_cek: 'Perlu cek',
   belum_bisa_cek: 'Belum bisa dicek',
 };
 export type ItemKatalogIpos = HalamanKatalogIpos['items'][number];
-
-export function KatalogUntukOrder({ jenis, onTambah }: {
-  jenis: JenisKatalogIpos;
-  onTambah: (item: ItemKatalogIpos, tokoTersinkronAt: string | null) => void;
-}) {
-  const [q, setQ] = useState('');
-  const [halaman, setHalaman] = useState(1);
-  return (
-    <>
-      <label className="grid w-full max-w-sm gap-1 text-sm">
-        Cari nama atau kode barang
-        <Input type="search" value={q} maxLength={100} onChange={event => { setQ(event.target.value); setHalaman(1); }} />
-      </label>
-      <DaftarKatalog key={JSON.stringify([jenis, q.trim(), halaman])} jenis={jenis} q={q.trim()} halaman={halaman}
-        setHalaman={setHalaman} onTambah={onTambah} />
-    </>
-  );
-}
 
 export default function KatalogIpos() {
   const { session } = useAuth();
@@ -105,23 +87,22 @@ function PilihanKatalog({ admin }: { admin: boolean }) {
   );
 }
 
-function DaftarKatalog({ jenis, cabangId, q, halaman, setHalaman, onTambah }: {
-  jenis: JenisKatalogIpos;
-  cabangId?: string;
-  q: string;
-  halaman: number;
-  setHalaman: (halaman: number) => void;
-  onTambah?: (item: ItemKatalogIpos, tokoTersinkronAt: string | null) => void;
-}) {
-  const [data, setData] = useState<HalamanKatalogIpos>();
-  const [galat, setGalat] = useState('');
+type ParameterKatalog = Parameters<typeof katalogIpos.get>[0];
+
+export function useKatalogIpos({
+  jenis, cabangId, q, halaman, order, kategori, urut, arah, batas, versi,
+}: Omit<ParameterKatalog, 'jenis'> & { jenis?: JenisKatalogIpos; versi: number }) {
+  const kunci = JSON.stringify([jenis, cabangId, q, halaman, kategori, urut, arah]);
+  const [hasil, setHasil] = useState<{
+    kunci: string; data?: HalamanKatalogIpos; galat: string; kategoriTersedia?: string[];
+  }>();
+  const data = hasil?.kunci === kunci ? hasil.data : undefined;
+  const galat = hasil?.kunci === kunci ? hasil.galat : '';
   const [menyegarkan, setMenyegarkan] = useState(true);
-  const [versi, setVersi] = useState(0);
   const [snapshotBasi, setSnapshotBasi] = useState<string>();
   const [tokoBasi, setTokoBasi] = useState<string>();
   const waktuSnapshot = data?.tersinkronAt;
   const waktuToko = data?.tokoTersinkronAt;
-  const modeOrder = Boolean(onTambah);
   useEffect(() => {
     if (!waktuToko) return;
     const timer = setTimeout(() => setTokoBasi(waktuToko), Math.max(0, Date.parse(waktuToko) + BASI_MS - Date.now()));
@@ -136,6 +117,11 @@ function DaftarKatalog({ jenis, cabangId, q, halaman, setHalaman, onTambah }: {
   }, [waktuSnapshot]);
 
   useEffect(() => {
+    if (!jenis) return;
+    const params: ParameterKatalog = {
+      jenis, q, halaman, ...(cabangId ? { cabangId } : {}),
+      ...(order ? { order, kategori, urut, arah, batas } : {}),
+    };
     let aktif = true;
     let timer: ReturnType<typeof setTimeout>;
     const jadwalkan = () => { timer = setTimeout(muat, 60_000); };
@@ -145,28 +131,38 @@ function DaftarKatalog({ jenis, cabangId, q, halaman, setHalaman, onTambah }: {
         return;
       }
       setMenyegarkan(true);
-      const hasil = await katalogIpos.get({ jenis, ...(cabangId ? { cabangId } : {}), q, halaman,
-        ...(modeOrder ? { order: true } : {}),
-      });
+      const jawaban = await katalogIpos.get(params);
       if (!aktif) return;
-      if (hasil.status === 'ok' && hasil.data) {
-        setData(hasil.data);
-        setGalat('');
+      if (jawaban.status === 'ok' && jawaban.data) {
+        setHasil({ kunci, data: jawaban.data, galat: '', kategoriTersedia: jawaban.data.kategori });
       } else {
-        setGalat(hasil.message || 'Katalog iPos gagal dimuat.');
+        setHasil(lama => ({
+          kunci, data: lama?.kunci === kunci ? lama.data : undefined,
+          galat: jawaban.message || 'Katalog iPos gagal dimuat.',
+          kategoriTersedia: lama?.kategoriTersedia,
+        }));
       }
       setMenyegarkan(false);
       jadwalkan();
     }
     timer = setTimeout(muat, q ? 250 : 0);
     return () => { aktif = false; clearTimeout(timer); };
-  }, [jenis, cabangId, q, halaman, versi, modeOrder]);
+  }, [jenis, cabangId, q, halaman, order, kategori, urut, arah, batas, versi, kunci]);
 
-  const judul = modeOrder
-    ? ['Kode', 'Nama barang', 'Kategori', 'Satuan', jenis === 'cp' ? 'Stok CP' : 'Stok Toko',
-      jenis === 'cp' ? 'Harga' : 'HPP', ...(jenis === 'cp' ? ['Katalog Toko'] : []), 'Keranjang']
-    : ['Kode', 'Nama barang', 'Kategori', 'Satuan', 'Stok iPos', 'Harga jual', 'Harga jual 2'];
+  return {
+    data, galat, menyegarkan, kategoriTersedia: hasil?.kategoriTersedia,
+    basi: Boolean(waktuSnapshot && (data?.basi || snapshotBasi === waktuSnapshot)),
+    waktuToko: waktuToko && tokoBasi !== waktuToko ? waktuToko : null,
+  };
+}
 
+export function StatusKatalogIpos({ jenis, data, galat, basi, tindakan }: {
+  jenis: JenisKatalogIpos;
+  data?: HalamanKatalogIpos;
+  galat: string;
+  basi: boolean;
+  tindakan?: React.ReactNode;
+}) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -178,14 +174,12 @@ function DaftarKatalog({ jenis, cabangId, q, halaman, setHalaman, onTambah }: {
             </p>
           )}
         </div>
-        <Button type="button" variant="outline" disabled={menyegarkan} onClick={() => setVersi(v => v + 1)}>
-          Segarkan
-        </Button>
+        {tindakan}
       </div>
       {galat && <p role="alert" className="text-sm text-destructive">
         {galat}{data?.tersinkronAt && ' Data terakhir masih ditampilkan.'}
       </p>}
-      {waktuSnapshot && (data.basi || snapshotBasi === waktuSnapshot) && <p role="status" className="text-sm font-medium">
+      {basi && <p role="status" className="text-sm font-medium">
         Sinkronisasi iPos tertunda. Stok yang ditampilkan berasal dari sinkronisasi terakhir.
       </p>}
       {!data && !galat && <p role="status">Memuat katalog iPos...</p>}
@@ -193,6 +187,23 @@ function DaftarKatalog({ jenis, cabangId, q, halaman, setHalaman, onTambah }: {
         {jenis === 'toko' ? 'iPos toko belum terhubung atau belum berhasil sinkron.' :
           'iPos Central Perabot belum berhasil sinkron.'}
       </p>}
+    </div>
+  );
+}
+
+function DaftarKatalog({ jenis, cabangId, q, halaman, setHalaman }: ParameterKatalog & {
+  setHalaman: (halaman: number) => void;
+}) {
+  const [versi, setVersi] = useState(0);
+  const { data, galat, basi, menyegarkan } = useKatalogIpos({ jenis, cabangId, q, halaman, versi });
+  const judul = ['Kode', 'Nama barang', 'Kategori', 'Satuan', 'Stok iPos', 'Harga jual', 'Harga jual 2'];
+  return (
+    <div className="space-y-3">
+      <StatusKatalogIpos jenis={jenis} data={data} galat={galat} basi={basi} tindakan={
+        <Button type="button" variant="outline" disabled={menyegarkan} onClick={() => setVersi(v => v + 1)}>
+          Segarkan
+        </Button>
+      } />
       {data?.tersinkronAt && data.items.length === 0 && <p>
         {q ? 'Barang tidak ditemukan untuk pencarian ini.' : 'Tidak ada barang di halaman ini.'}
       </p>}
@@ -207,34 +218,17 @@ function DaftarKatalog({ jenis, cabangId, q, halaman, setHalaman, onTambah }: {
               </tr>
             </thead>
             <tbody>
-              {data.items.map(item => {
-                const harga = modeOrder ? (jenis === 'toko' ? item.hpp ?? null : null) : item.harga;
-                const pembandingBasi = !waktuToko || tokoBasi === waktuToko;
-                const status = pembandingBasi ? 'belum_bisa_cek' : item.statusToko ?? 'belum_bisa_cek';
-                return (
+              {data.items.map(item => (
                   <tr key={item.kode} className="border-t">
                     <td className="px-3 py-2">{item.kode}</td>
                     <td className="px-3 py-2">{item.nama}</td>
                     <td className="px-3 py-2">{item.kategori || '–'}</td>
                     <td className="px-3 py-2">{item.satuan}</td>
                     <td className="whitespace-nowrap px-3 py-2">{item.stok === null ? 'Belum diketahui' : angka.format(item.stok)}</td>
-                    <td className="whitespace-nowrap px-3 py-2">{modeOrder ? formatHargaOrder(harga)
-                      : harga === null ? '–' : formatRupiah(harga)}</td>
-                    {!modeOrder && <td className="whitespace-nowrap px-3 py-2">{item.harga2 === null ? '–' : formatRupiah(item.harga2)}</td>}
-                    {modeOrder && jenis === 'cp' && <td className="whitespace-nowrap px-3 py-2">
-                      <span className="rounded bg-muted px-2 py-1">{labelToko[status]}</span>
-                    </td>}
-                    {onTambah && <td className="px-3 py-2">
-                      <Button size="sm" type="button" aria-label={`Tambah ${item.nama}`}
-                        onClick={() => onTambah({ ...item, statusToko: status,
-                          stokToko: status === 'ada' || status === 'belum_ada' ? item.stokToko : null,
-                        }, jenis === 'toko' ? waktuSnapshot ?? null : waktuToko ?? null)}>
-                        Tambah
-                      </Button>
-                    </td>}
+                    <td className="whitespace-nowrap px-3 py-2">{item.harga === null ? '–' : formatRupiah(item.harga)}</td>
+                    <td className="whitespace-nowrap px-3 py-2">{item.harga2 === null ? '–' : formatRupiah(item.harga2)}</td>
                   </tr>
-                );
-              })}
+              ))}
             </tbody>
           </table>
         </div>
